@@ -97,7 +97,7 @@ Changes:
    a new feed kind `repair` with the player, the target's type, the part name and `oid`. Only for a
    `TerritoryFlag` or a building in `DZOAdminRegistry.s_Rebuildables`. Other targets (fences, watchtowers) are
    reported too, without `oid`, so the event feed shows them.
-4. The territory marker (`Flags.c`, `#ifdef EXPANSIONMODBASEBUILDING`) gets two props: `owner_id`, the territory's
+4. The flag marker of a flag with a territory (`Flags.c`, `#ifdef EXPANSIONMODBASEBUILDING`; the overview row is the flag) gets two props: `owner_id`, the territory's
    `GetOwnerID()` (a BI GUID, the hashed Steam ID, as `PlayerIdentity.GetId()` returns), and `owner_name`, the
    name of that member (`GetMember(ownerID).GetName()`, empty when there is no such member). Both are checked
    for null on the way (`GetTerritory()`, `GetMember()`).
@@ -195,7 +195,7 @@ radius. When two territories overlap, the nearest centre wins. `apiclient` gets 
 - `docs/web.rst`: the Bases section and the cleanup owner filter.
 - `docs/api.rst`: the `bases` endpoint.
 - `docs/admin-map.rst` or the mod's README: the `repair` feed kind, `oid`, the `builders` feature, and the
-  `owner_id`/`owner_name` props of the territory marker.
+  `owner_id`/`owner_name` props of the flag marker.
 - `docs/events` page section: the `repair` kind.
 
 ## Left to the builder
