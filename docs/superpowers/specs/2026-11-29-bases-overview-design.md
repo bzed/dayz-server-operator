@@ -25,7 +25,8 @@ item from the first request is dropped.
    - A house inside a territory: that territory's name.
    - Anything else: `Flag` for a flag, or the house's class name (for example `Land_House_1W01`).
 3. After the name: the player and the dates.
-   - Flag: **built by** (player) and **built at** (time).
+   - Flag: **built by** (player) and **built at** (time). A flag with an Expansion territory also shows the
+     **territory owner** (player) in its row.
    - House: **last worked on by** (player), **last worked on at** (time), and whether that was a build or a repair.
    - Then the position as a map link (like the vehicle rows), and what the map already shows: the flag's refresher
      time left (or "expired"), the house's parts `built/total` and the decay time left.
@@ -39,7 +40,7 @@ item from the first request is dropped.
 
 - No history for objects built before the new mod version. They show "unknown" until somebody works on them again.
 - No base cleanup or base deletion actions.
-- No Expansion territory owner or members list. The builder from dzo's records is the player shown.
+- No list of Expansion territory members or invites. Only the territory owner is shown.
 - No change to the player database page.
 - No new map layer. The map popups can show the builder later; that is not part of this work.
 
@@ -96,7 +97,11 @@ Changes:
    a new feed kind `repair` with the player, the target's type, the part name and `oid`. Only for a
    `TerritoryFlag` or a building in `DZOAdminRegistry.s_Rebuildables`. Other targets (fences, watchtowers) are
    reported too, without `oid`, so the event feed shows them.
-4. A new hello feature `builders` tells dzo that the mod sends `oid` on builds and repairs. dzo does not record
+4. The territory marker (`Flags.c`, `#ifdef EXPANSIONMODBASEBUILDING`) gets two props: `owner_id`, the territory's
+   `GetOwnerID()` (a BI GUID, the hashed Steam ID, as `PlayerIdentity.GetId()` returns), and `owner_name`, the
+   name of that member (`GetMember(ownerID).GetName()`, empty when there is no such member). Both are checked
+   for null on the way (`GetTerritory()`, `GetMember()`).
+5. A new hello feature `builders` tells dzo that the mod sends `oid` on builds and repairs. dzo does not record
    builders from a mod without it.
 
 The events go through the existing feed queue. That queue is best effort: if it drops events (`s_Dropped`), a
@@ -157,8 +162,13 @@ returns one item per flag and rebuilt house, built from the hub's markers of the
 {"id":"f1.2.3.4","kind":"flag","name":"Bob's Keep","territory":"Bob's Keep","type":"TerritoryFlag",
  "x":1234,"z":5678,"ttl":86000,"expired":false,
  "built_by":{"steam_id":"7656...","name":"Bob"},"built_at":"...",
+ "owner":{"guid":"<BI GUID>","steam_id":"7656...","name":"Bob"},
  "worked_by":null,"worked_at":null,"work_kind":""}
 ```
+
+`owner` is set for a flag with an Expansion territory. The API resolves the BI GUID to a known player with
+`PlayersByBIGUIDs`, as `resolveGarageOwners` does for the garage. If dzo knows no player with that GUID, `steam_id`
+is empty and `name` is the mod's `owner_name`.
 
 A house gets `kind:"house"`, `parts:"3/7"` and the decay ttl, and `name` follows the rules above. A house is
 inside a territory when its distance on the ground (x/z) from the territory circle's centre is at most the circle's
@@ -167,9 +177,10 @@ radius. When two territories overlap, the nearest centre wins. `apiclient` gets 
 ### dzo: web
 
 - The instance page gets a Bases section, polled like Vehicles (`hx-get .../bases`, `every 15s`). A new template
-  `bases` in `fragments.html`. Columns: Name, Built / last worked on by, When (`ago`, `data-sort` unix),
+  `bases` in `fragments.html`. Columns: Name, Owner (territory flags only, else `-`), Built / last worked on by, When (`ago`, `data-sort` unix),
   Kind (flag/house icon), Position (map link), State (refresher or decay time left, parts). Default sort: Name.
-  The player name links to `/b/<backend>/players/<steamid>`. Unknown is shown as `unknown` (mute).
+  A player name links to `/b/<backend>/players/<steamid>`. An owner dzo does not know shows the mod's name
+  without a link, with the GUID as its title, or `unknown` (mute) when the name is empty too.
 - The section shows only for roles that see the operator layers. Viewers do not see bases.
 - Cleanup: the `cleanup` form gets a select `owner` (`all`, `owned`, `unowned`). The step filters the
   `UnusedVehicles` result in the web handler and keeps `owner` in the preview links and the confirm form. A bad
@@ -180,7 +191,8 @@ radius. When two territories overlap, the nearest centre wins. `apiclient` gets 
 
 - `docs/web.rst`: the Bases section and the cleanup owner filter.
 - `docs/api.rst`: the `bases` endpoint.
-- `docs/admin-map.rst` or the mod's README: the `repair` feed kind, `oid`, and the `builders` feature.
+- `docs/admin-map.rst` or the mod's README: the `repair` feed kind, `oid`, the `builders` feature, and the
+  `owner_id`/`owner_name` props of the territory marker.
 - `docs/events` page section: the `repair` kind.
 
 ## Left to the builder
