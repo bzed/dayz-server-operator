@@ -25,8 +25,8 @@ item from the first request is dropped.
    - A house inside a territory: that territory's name.
    - Anything else: `Flag` for a flag, or the house's class name (for example `Land_House_1W01`).
 3. After the name: the player and the dates.
-   - Flag: **built by** (player) and **built at** (time). A flag with an Expansion territory also shows the
-     **territory owner** (player) in its row.
+   - Flag: **built by** (player) and **built at** (time). For a flag with an Expansion territory, the player
+     cell shows the **territory owner** instead of the builder, marked as owner. The date stays the built-at time.
    - House: **last worked on by** (player), **last worked on at** (time), and whether that was a build or a repair.
    - Then the position as a map link (like the vehicle rows), and what the map already shows: the flag's refresher
      time left (or "expired"), the house's parts `built/total` and the decay time left.
@@ -177,8 +177,11 @@ radius. When two territories overlap, the nearest centre wins. `apiclient` gets 
 ### dzo: web
 
 - The instance page gets a Bases section, polled like Vehicles (`hx-get .../bases`, `every 15s`). A new template
-  `bases` in `fragments.html`. Columns: Name, Owner (territory flags only, else `-`), Built / last worked on by, When (`ago`, `data-sort` unix),
+  `bases` in `fragments.html`. Columns: Name, Player, When (`ago`, `data-sort` unix),
   Kind (flag/house icon), Position (map link), State (refresher or decay time left, parts). Default sort: Name.
+  The Player cell holds, in this order of preference: the territory owner (territory flags, with an `owner`
+  label), else the builder (flags) or the last worker with `built`/`repaired` (houses). The builder of a
+  territory flag stays in the records and in the API, but the table does not show it.
   A player name links to `/b/<backend>/players/<steamid>`. An owner dzo does not know shows the mod's name
   without a link, with the GUID as its title, or `unknown` (mute) when the name is empty too.
 - The section shows only for roles that see the operator layers. Viewers do not see bases.
