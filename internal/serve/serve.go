@@ -30,6 +30,7 @@ import (
 	"github.com/bzed/dayz-server-operator/internal/presence"
 	"github.com/bzed/dayz-server-operator/internal/resolve"
 	"github.com/bzed/dayz-server-operator/internal/site"
+	"github.com/bzed/dayz-server-operator/internal/structures"
 	"github.com/bzed/dayz-server-operator/internal/tlsfiles"
 	"github.com/bzed/dayz-server-operator/internal/vehicles"
 )
@@ -323,6 +324,12 @@ func Run(ctx context.Context, cfg *config.Config, o Options) error {
 	vrec := &vehicles.Recorder{Store: store, Logf: logf, Forget: forget.get}
 	defer func() { vcancel(); vrec.Wait() }()
 	vrec.Set(vctx, vehicles.FromRegistry(reg), reg.Names())
+	// The structure records: who built a flag and who last worked on a rebuilt house, from the feed and the
+	// markers. Stopped before the store closes.
+	sctx, scancel := context.WithCancel(ctx)
+	srec := &structures.Recorder{Store: store, Logf: logf, Forget: forget.get}
+	defer func() { scancel(); srec.Wait() }()
+	srec.Set(sctx, structures.FromRegistry(reg), reg.Names())
 	apiSrv := api.New(cfg.Serve.Installation, o.Version, reg, api.NewTokenStore(APITokens(cfg)), audit)
 	apiSrv.Moderation = svc
 	apiSrv.Vehicles = store
@@ -411,6 +418,7 @@ func Run(ctx context.Context, cfg *config.Config, o Options) error {
 			rec.Set(pctx, presence.FromRegistry(reg), reg.Names())
 			forget.set(cfg, t)
 			vrec.Set(vctx, vehicles.FromRegistry(reg), reg.Names())
+			srec.Set(sctx, structures.FromRegistry(reg), reg.Names())
 			reg.LogTokens()
 			logf("site reloaded")
 		case err := <-errc:
