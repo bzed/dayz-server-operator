@@ -302,8 +302,9 @@ id of the house's own marker. The repair must also raise the health of the part.
 trigger of the probe makes the last check of the bases list. It builds a flag kit with the
 connected player, because dzo keeps the builder of a base only for a valid Steam ID. The bases of
 the instance must list that flag with the player as its builder, with their Steam ID and name, and
-their build as the last work on it. The bases section of the web page needs a login session, and
-``dzo serve`` serves no web interface. ``internal/web/bases_test.go`` therefore covers that row.
+their build as the last work on it. The bases section of the instance page must also name them as
+the builder of that flag. That check is the browser test ``TestLiveBases``, which
+``scripts/test-client.sh`` runs after the two list checks.
 Stashes need a real dig. The probe mod logs what the player has and, on a marker file, seats the
 player in a new car. It is a test
 aid and never part of a release. It needs
@@ -553,6 +554,12 @@ without a browser. The script sets:
 ``DZO_LIVE_PLAYER``
    the client's player name, ``dzotester``; empty with ``--no-client``, which
    skips ``TestLivePlayer``
+
+``DZO_LIVE_BASE_BUILDER``
+   the name of the player who built the flag of the probe's ``base`` trigger. The
+   script sets it for the single ``TestLiveBases`` run after the bases list
+   checks. Without it that test skips, because no flag exists when the other
+   live tests run
 
 What the live run catches that the CI tests did not gets a fake-backed
 regression test in the same commit as the fix. The live tier finds the bug, and

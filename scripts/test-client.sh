@@ -8,7 +8,8 @@
 #   players state, message (three styles, notification fields, expansion refused), teleport, refusal while in a vehicle, spawn_item into the
 #   inventory, the hands and the ground (with a class watch rule on the item), an unknown class, the
 #   crew of a vehicle, and the bases list: the flag kit the client's player built is listed with them as
-#   its builder and their build as the last work on it.
+#   its builder, with their build as the last work on it, and the bases section of the instance page names
+#   them as the builder of that flag.
 # Needs, on a machine that does not run dzo instances: the Steam DayZ Server tool (stable 223350, or
 # --exp 1042420), the DayZ client of the same build, a running logged-in Steam, sway, and the dayz-dev
 # skill's scripts (DAYZ_DEV_SCRIPTS, default ~/.claude/skills/dayz-dev/scripts). One game at a time.
@@ -1066,9 +1067,16 @@ verdict "bases: the last work on it is the player's build" $s
 # The entry as the API lists it, so the log of a run shows what dzo joined: the flag's marker, its record and
 # the player behind it.
 bases | jq -c --arg id "$bid" '.[] | select(.type == "TerritoryFlag" and ((.x - 7300) | fabs) < 10)' | sed -n 1p >&2 || true
-# The bases section of the instance page needs a login session in a browser, and `dzo serve` serves no web
-# interface (only `dzo web` does, against its own session): internal/web/bases_test.go covers the row.
-echo "SKIP bases: the web page names the builder"
+# The bases section of the instance page, in the browser: internal/web/live_test.go logs the admin in and reads
+# the row of that flag, which must name the player as its builder. It runs alone here, because web_tests ran
+# before the probe built the flag, and the test skips without DZO_LIVE_BASE_BUILDER: a skipped test is no check.
+s=0
+DZO_LIVE_API="http://127.0.0.1:$api" DZO_LIVE_TOKEN_FILE="$work/web.token" DZO_LIVE_DB="$work/data/db/dzo.sqlite" \
+	DZO_LIVE_INSTANCE=t1 DZO_LIVE_PLAYER=dzotester DZO_LIVE_BASE_BUILDER="$bname" \
+	go test -tags 'e2e live' -v -count=1 -run '^TestLiveBases$' ./internal/web/ >"$work/base-web.log" 2>&1 || s=$?
+grep -q -- '--- PASS: TestLiveBases' "$work/base-web.log" || s=1
+[ "$s" = 0 ] || cat "$work/base-web.log" >&2
+verdict "bases: the web page shows the builder ($bname)" $s
 # Heal, fix gear and kill, last: a dead player cannot be used for anything after.
 # pfield reads a number of the probe's latest player line; waitpf waits (30 s) for "<field> <test> <value>".
 id=$(dzo player list t1 | awk '/dzotester/{print $1}') # server_tests reuses the variable
