@@ -245,8 +245,18 @@ func (b *browser) release(t *testing.T) {
 	b.run(t, input.DispatchMouseEvent(input.MouseReleased, dragPos[0], dragPos[1]).WithButton(input.Left).WithClickCount(1))
 }
 
-// mapZoom sets the zoom of the map without animation.
+// mapZoom sets the zoom of the map without animation and waits until the map is really there. A zoom that
+// arrives while another one still animates is dropped (Leaflet returns at once then, before it looks at
+// animate:false), so a position computed right after it would belong to the old zoom.
 func (b *browser) mapZoom(t *testing.T, z float64) {
 	t.Helper()
-	b.run(t, chromedp.Evaluate(fmt.Sprintf(`document.getElementById('map')._dzoMap.setZoom(%v,{animate:false});void 0`, z), nil))
+	require.Eventually(t, func() bool {
+		var there bool
+		b.run(t, chromedp.Evaluate(fmt.Sprintf(`(function(){
+			var m = document.getElementById('map')._dzoMap;
+			m.setZoom(%v, {animate: false});
+			return m.getZoom() === %v && !document.querySelector('.leaflet-zoom-anim');
+		})()`, z, z), &there))
+		return there
+	}, 10*time.Second, 50*time.Millisecond, "the map reaches zoom %v", z)
 }
