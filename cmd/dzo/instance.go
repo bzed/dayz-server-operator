@@ -497,7 +497,7 @@ func newInstanceAckFailureCmd() *cobra.Command {
 	var gateFile string
 	cmd := &cobra.Command{
 		Use:   "ack-failure <name>",
-		Short: "Clear the recorded render failure and systemd's start limit, so the next start tries again",
+		Short: "Clear systemd's failed state and start limit so the instance can start again",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := lc.AckFailure(cmd.Context(), args[0]); err != nil {

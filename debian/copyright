@@ -8,7 +8,7 @@ Copyright: 2026 Bernd Zeimetz <bernd@bzed.de>
 License: AGPL-3.0-or-later
 Comment: This matches the SPDX-FileCopyrightText/SPDX-License-Identifier
  header carried by every file in the source tree (REUSE-compliant,
- `reuse lint`, see D15/NFR-09 of IMPLEMENTATION_PLAN.md). Go module
+ checked with `reuse lint`). Go module
  dependencies are downloaded at build time (go.mod/go.sum) and are not
  part of this source package; their licences are checked in CI against
  an AGPL-3.0-compatible allow-list (`make licenses`) instead of being
