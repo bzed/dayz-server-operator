@@ -116,6 +116,10 @@ const FeatureDriver = "driver"
 // FeatureGarage is the hello feature of a mod that reports the vehicles stored in the Expansion virtual garage.
 const FeatureGarage = "garage"
 
+// FeatureBuilders is the hello feature of a mod that sends the object ID (see FeedEvent.OID) of the builds
+// and repairs it reports: without it, a build or a repair names no object and dzo records no builder.
+const FeatureBuilders = "builders"
+
 // GarageOwner is one owner of a garage-stored vehicle: the BI GUID the mod reports and, when a player
 // with that GUID is known, their Steam ID and name. An owner who never connected to these servers has
 // only the GUID.

@@ -74,6 +74,13 @@ func (h *Hub) ReportsDrivers() bool {
 	return h.hello.Has(FeatureDriver)
 }
 
+// ReportsBuilders tells whether the mod announced that it sends the object ID of builds and repairs.
+func (h *Hub) ReportsBuilders() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.hello.Has(FeatureBuilders)
+}
+
 // NotifyTypes are the Expansion notification types a message can use.
 var NotifyTypes = []string{"toast", "baguette", "activity", "killfeed", "market", "garage"}
 

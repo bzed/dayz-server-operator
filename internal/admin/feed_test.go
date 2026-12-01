@@ -89,6 +89,41 @@ func TestAddFeedEmits(t *testing.T) {
 	}
 }
 
+func TestFeedKeepsOID(t *testing.T) {
+	h, _ := testHub()
+	var req SyncRequest
+	require.NoError(t, json.Unmarshal([]byte(`{"protocol":1,"hello":true,"feed":[{"seq":1,"kind":"build","name":"Ann","oid":"f1.2.3.4"}]}`), &req))
+	h.Sync(req)
+	got := h.Feed(0, 0)
+	require.Len(t, got, 1)
+	require.Equal(t, "f1.2.3.4", got[0].OID)
+
+	b, err := json.Marshal(got[0])
+	require.NoError(t, err)
+	require.Contains(t, string(b), `"oid":"f1.2.3.4"`)
+
+	// An ID over the limit names no object, so it is dropped and not cut.
+	h, _ = testHub()
+	h.Sync(SyncRequest{Proto: 1, Hello: true, Feed: []FeedEvent{{Seq: 1, Kind: FeedBuild, OID: strings.Repeat("x", maxFeedOID+1)}}})
+	got = h.Feed(0, 0)
+	require.Len(t, got, 1)
+	require.Empty(t, got[0].OID)
+	require.Empty(t, h.AddFeed(FeedEvent{Kind: FeedBuild, OID: strings.Repeat("x", maxFeedOID+1)}).OID, "AddFeed")
+	require.Equal(t, strings.Repeat("x", maxFeedOID), h.AddFeed(FeedEvent{Kind: FeedBuild, OID: strings.Repeat("x", maxFeedOID)}).OID)
+}
+
+func TestSyncFeedKeepsRepair(t *testing.T) {
+	h, _ := testHub()
+	h.Sync(SyncRequest{Proto: 1, Hello: true, Feed: []FeedEvent{
+		{Seq: 1, Kind: FeedRepair, Name: "Ann", Object: "wall_gate", Text: "TerritoryFlag", OID: "f1.2.3.4"},
+	}})
+	got := h.Feed(0, 0)
+	require.Len(t, got, 1)
+	require.Equal(t, FeedRepair, got[0].Kind)
+	require.Equal(t, "f1.2.3.4", got[0].OID)
+	require.Equal(t, "Ann repaired wall_gate of TerritoryFlag", got[0].Summary())
+}
+
 func TestSyncFeedWithoutHasIgnored(t *testing.T) {
 	h, _ := testHub()
 	req := SyncRequest{Proto: 1, Has: []string{"players"}, Players: []Player{}, Feed: []FeedEvent{{Seq: 1, Kind: FeedConnect}}}
@@ -126,6 +161,7 @@ func TestSummary(t *testing.T) {
 		{"chat without channel", FeedEvent{Kind: FeedChat, Name: "Alice", Text: "hi"}, "Alice: hi"},
 		{"kick", FeedEvent{Kind: FeedKick, Name: "Bob", Text: "Banned"}, "Bob was kicked: Banned"},
 		{"build", FeedEvent{Kind: FeedBuild, Name: "Alice", Object: "wall_base_down", Text: "Fence"}, "Alice built wall_base_down on Fence"},
+		{"repair", FeedEvent{Kind: FeedRepair, Name: "Alice", Object: "wall_gate", Text: "Fence"}, "Alice repaired wall_gate of Fence"},
 		{"dismantle", FeedEvent{Kind: FeedDismantle, Name: "Alice", Object: "wall_base_down", Text: "Fence"}, "Alice dismantled wall_base_down of Fence"},
 		{"destroy", FeedEvent{Kind: FeedDestroy, Name: "Alice", Object: "wall_base_down", Text: "Fence"}, "Alice destroyed wall_base_down of Fence"},
 		{"destroy by nobody", FeedEvent{Kind: FeedDestroy, Object: "wall_base_down", Text: "Fence"}, "wall_base_down of Fence was destroyed"},
@@ -166,7 +202,7 @@ func TestFeedGroups(t *testing.T) {
 			seen[k] = g.ID
 		}
 	}
-	for _, k := range []string{FeedKill, FeedDeath, FeedConnect, FeedDisconnect, FeedBuild, FeedDismantle, FeedDestroy, FeedLockCut, FeedFlagRaised,
+	for _, k := range []string{FeedKill, FeedDeath, FeedConnect, FeedDisconnect, FeedBuild, FeedDismantle, FeedRepair, FeedDestroy, FeedLockCut, FeedFlagRaised,
 		FeedFlagLowered, FeedStashBuried, FeedStashDugUp, FeedDropped, FeedChat, FeedKick, FeedAdmin} {
 		require.NotEmpty(t, seen[k], "kind %s is in no group", k)
 	}
