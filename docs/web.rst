@@ -302,7 +302,8 @@ Instance
    classes. The vehicle list with repair (everything, or only body, parts,
    wheels, fuel or missing parts), flip and delete is the third. Moving a
    vehicle is on the map. The
-   actions open directly under the player or vehicle they apply to.
+   actions open directly under the player or vehicle they apply to. An open panel stays while the list
+   refreshes: the refresh waits for it, and one that was already on its way is dropped.
    The vehicle list also shows who drove each vehicle last. The name
    links to that player, and the Steam ID is in the tooltip. It shows the
    time as "3d 0h ago" with the exact time (UTC) in the tooltip. Only the driver's

@@ -13,6 +13,15 @@
       document.querySelectorAll('.rowpanel').forEach(function (r) { r.remove(); });
     }
   });
+  // A poll that was already on its way when a panel opened cannot be stopped any more; its answer would
+  // replace the table and take the panel with it. The answer is dropped instead, and the next poll brings
+  // the table up to date once the panel is closed.
+  document.addEventListener('htmx:beforeSwap', function (e) {
+    var el = e.detail.target;
+    if (el.hasAttribute && el.hasAttribute('data-poll') && document.querySelector('.rowpanel, td.who.open')) {
+      e.detail.shouldSwap = false;
+    }
+  });
   // Forms that reset (data-reset) or close their dialog (data-close-dialog) once the request went through. The
   // CSP has no 'unsafe-eval', which htmx's hx-on needs to compile its handler, so the page says it with attributes.
   document.addEventListener('htmx:afterRequest', function (e) {
