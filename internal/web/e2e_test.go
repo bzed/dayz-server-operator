@@ -252,11 +252,12 @@ func (b *browser) mapZoom(t *testing.T, z float64) {
 	t.Helper()
 	require.Eventually(t, func() bool {
 		var there bool
-		b.run(t, chromedp.Evaluate(fmt.Sprintf(`(function(){
+		// no b.run here: the condition runs in its own goroutine, which must not fail the test
+		err := chromedp.Run(b.ctx, chromedp.Evaluate(fmt.Sprintf(`(function(){
 			var m = document.getElementById('map')._dzoMap;
 			m.setZoom(%v, {animate: false});
 			return m.getZoom() === %v && !document.querySelector('.leaflet-zoom-anim');
 		})()`, z, z), &there))
-		return there
+		return err == nil && there
 	}, 10*time.Second, 50*time.Millisecond, "the map reaches zoom %v", z)
 }

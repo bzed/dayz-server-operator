@@ -2,23 +2,27 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 // Action panels of the player and vehicle tables open as a row under the one they belong to. The
-// tables reload by polling, which would throw an open panel away, so the polling waits while one is open.
+// tables reload by polling, which would throw an open panel away, so the polling waits while one is open
+// or on its way.
 (function () {
   'use strict';
+  function panelBusy() {
+    return document.querySelector('.rowpanel, td.who.open, [data-rowpanel].htmx-request');
+  }
   document.addEventListener('htmx:beforeRequest', function (e) {
     var el = e.detail.elt;
-    if (el.hasAttribute('data-poll') && document.querySelector('.rowpanel, td.who.open')) {
+    if (el.hasAttribute('data-poll') && panelBusy()) {
       e.preventDefault();
     } else if (el.hasAttribute('data-rowpanel')) {
       document.querySelectorAll('.rowpanel').forEach(function (r) { r.remove(); });
     }
   });
-  // A poll that was already on its way when a panel opened cannot be stopped any more; its answer would
-  // replace the table and take the panel with it. The answer is dropped instead, and the next poll brings
-  // the table up to date once the panel is closed.
+  // A poll that was already on its way when a panel was asked for cannot be stopped any more; its answer
+  // would replace the table and take the panel, or the row it is going to open under, with it. The answer is
+  // dropped instead, and the next poll brings the table up to date once the panel is closed.
   document.addEventListener('htmx:beforeSwap', function (e) {
     var el = e.detail.target;
-    if (el.hasAttribute && el.hasAttribute('data-poll') && document.querySelector('.rowpanel, td.who.open')) {
+    if (el.hasAttribute && el.hasAttribute('data-poll') && panelBusy()) {
       e.detail.shouldSwap = false;
     }
   });
