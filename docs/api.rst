@@ -293,6 +293,9 @@ All paths start with ``/api/v1``. Responses are JSON.
      - persistent vehicles: id, kind (``car``, ``motorbike``, ``boat``, ``bicycle`` or ``helicopter``), class, position, health, fuel, crew, and with DayZ Expansion ``owner`` and ``covered``. Four more fields come from dzo's own vehicle records in ``dzo.sqlite``, not from the mod's snapshot: ``last_driver`` (Steam ID) and ``last_driver_name`` of the last player to take the driver's seat, ``last_driven`` (RFC 3339 time of that drive) and ``first_seen`` (when dzo first saw the vehicle). The three driver fields are left out of a vehicle that was never seen driven (``first_seen`` then dates it), and all four are left out when dzo has no record yet or runs without the database. Passengers do not count as drivers. The list and the ``vehicles`` stream event also carry the mod's raw fields ``driver`` (Steam ID of the driver now or last seen), ``driver_name`` and ``driven_ago`` (seconds since that driver was in the seat, ``0`` while somebody is seated; left out when the mod does not report drivers); dzo turns them into the ``last_*`` fields above. The ``vehicles`` stream event does not carry the four fields from the database. A vehicle stored in the Expansion virtual garage (``stored``) reports the garage as the mod sees it: ``stored_by`` (the BI GUID of the player whose garage holds it), ``territory_id``, ``owners`` (BI GUIDs) and ``broken``; the BI GUID is the hashed Steam ID ``PlayerIdentity.GetId()`` reports, not a plain Steam ID. With the player database three more fields resolve those GUIDs to players: ``stored_by_steam_id`` and ``stored_by_name`` of the garage holder, and ``resolved_owners`` (``guid``, ``steam_id`` and ``name`` per owner, in the order of ``owners``); an owner who never connected to these servers has only the ``guid``, and all three are left out without the database. A failing database read answers 500
    * - ``GET /instances/<i>/events``
      - active events (effect areas, markers from mods)
+   * - ``GET /instances/<i>/bases``
+     - the bases of the instance: its flags and its rebuilt houses, with the players who built them and the
+       ones who last worked on them (see :ref:`bases`)
    * - ``GET /instances/<i>/layers``
      - marker layers you can see
    * - ``GET /instances/<i>/map/markers[?layer=<name>]``
@@ -481,6 +484,73 @@ The kinds:
      - an action of an operator that changes the world, from the audit log: teleport, spawn, vehicle and flag actions, kill, heal and fix gear, and kicks and bans (create, edit, revoke) with their reasons. Messages (private and broadcast), evidence and lookups are not in the feed, because the feed needs only ``view``. They stay in the audit log (``audit.view``). A ban shows only on the feed of its instance; a ban on more than one instance, or a global ban, is only in the audit log
    * - ``dropped``
      - the mod's buffer overflowed; ``text`` is the number of events lost
+
+.. _bases:
+
+Bases
+-----
+
+``GET /instances/<i>/bases`` lists the bases of an instance. One item is one territory flag or one rebuilt
+house. The route needs ``view``. dzo-admin marks a base for operators only, so a viewer gets ``[]``.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 22 78
+
+   * - Field
+     - Meaning
+   * - ``id``
+     - the id of the object on the map: ``f`` and the persistent id of a flag, ``r`` and the persistent id
+       of a house. A flag or a house without a persistent id gets ``f<type>@<x>,<z>`` or ``r<type>@<x>,<z>``
+   * - ``kind``
+     - ``flag`` or ``house``
+   * - ``name``
+     - the name of the base, from the naming rules below
+   * - ``territory``
+     - the name of the Expansion territory the base lies in. Left out when it lies in none
+   * - ``type``
+     - the class of the object: ``TerritoryFlag`` for a flag, the class of the building for a house, for
+       example ``Land_House_1W01``
+   * - ``x``, ``z``
+     - the position of the object on the ground, in map coordinates
+   * - ``ttl``
+     - the time left in seconds. For a flag the refresher time, for a house the time until decay wears its
+       first part down to the floor. Left out when no time is left, or when the object does not decay
+   * - ``expired``
+     - set for a flag whose refresher expired
+   * - ``parts``
+     - for a house, the parts built of the parts of the building, for example ``3/7``
+   * - ``decay``
+     - for a house, ``off`` when the server turns decay off, else ``worn down`` when there is no time to
+       count down
+   * - ``owner``
+     - for a flag with a territory, the owner of the territory: ``guid`` (the BI GUID, the hashed Steam ID
+       the game reports), and ``steam_id`` and ``name`` of that player when the player database knows the
+       GUID. dzo leaves ``steam_id`` out for an owner who never connected to these servers, and then takes
+       the name the mod reports
+   * - ``built_by``, ``built_at``
+     - the player who built the object and the time of that build (RFC 3339), from the structure records
+   * - ``worked_by``, ``worked_at``, ``work_kind``
+     - the player who last built or repaired a part of the object, that time, and ``build`` or ``repair``
+
+The naming rules:
+
+* A flag with a territory takes the name of the territory.
+* A house takes the name of the territory it lies in.
+* Any other flag is a ``Flag``.
+* Any other house takes the class of the building.
+
+A house lies in a territory when the distance on the ground from its position to the centre of the territory
+circle is at most the radius of the circle. When two territories overlap, the nearer centre wins.
+
+dzo sorts the list by ``name``, and by ``id`` when two names are equal. A rebuilt well and a tunnel entrance
+are no bases, and the list leaves them out.
+
+``built_by``, ``built_at``, ``worked_by``, ``worked_at`` and ``work_kind`` come from the structure records in
+``dzo.sqlite``. dzo records them from dzo-admin 0.9.0 on, and only from a mod that reports the ``builders``
+feature. An object that nobody built or repaired since then has no record, and the fields are left out. The
+fields are also left out when ``dzo serve`` runs without the database. A failing read of the records answers
+``500`` with ``the structure records could not be read``.
 
 Bans and evidence
 -----------------

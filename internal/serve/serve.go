@@ -333,6 +333,7 @@ func Run(ctx context.Context, cfg *config.Config, o Options) error {
 	apiSrv := api.New(cfg.Serve.Installation, o.Version, reg, api.NewTokenStore(APITokens(cfg)), audit)
 	apiSrv.Moderation = svc
 	apiSrv.Vehicles = store
+	apiSrv.Structures = store
 	apiSrv.Logf = logf
 	if cfg.Serve.WebURL != "" { // user logins need to know where the web interface lives
 		apiSrv.Accounts = store

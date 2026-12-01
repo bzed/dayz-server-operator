@@ -194,6 +194,12 @@ func (c *Client) Vehicles(ctx context.Context, name string) (out []admin.Vehicle
 	return out, c.get(ctx, inst(name)+"/vehicles", &out)
 }
 
+// Bases returns the bases of an instance: its territory flags and its rebuilt houses, with the players who
+// built them and the ones who last worked on them.
+func (c *Client) Bases(ctx context.Context, name string) (out []api.Base, err error) {
+	return out, c.get(ctx, inst(name)+"/bases", &out)
+}
+
 // Events returns the active in-game events.
 func (c *Client) Events(ctx context.Context, name string) (out []admin.Event, err error) {
 	return out, c.get(ctx, inst(name)+"/events", &out)

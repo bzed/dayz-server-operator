@@ -29,7 +29,8 @@ func setup(t testing.TB) (*apiclient.Client, *admin.Hub, *api.Server) {
 	secret, _, err := srv.Tokens.Create("admin", api.RoleAdmin, nil, true, false, time.Hour)
 	require.NoError(t, err)
 	hub.Sync(admin.SyncRequest{Proto: 1, Hello: true, Players: []admin.Player{{SteamID: "1"}}, Vehicles: []admin.Vehicle{{ID: "v"}},
-		Markers: []admin.Marker{{Layer: "l", ID: "m"}}, Layers: []admin.Layer{{Name: "l"}}, Events: []admin.Event{{ID: "e"}},
+		Markers: []admin.Marker{{Layer: "l", ID: "m"},
+			{Layer: "l", ID: "f1", Source: "flags", Label: "Flag", Visibility: "operator"}}, Layers: []admin.Layer{{Name: "l"}}, Events: []admin.Event{{ID: "e"}},
 		Types: &admin.TypesChunk{Hash: "h", Total: 1, Names: []string{"AKM"}}})
 	return apiclient.New(ts.URL+"/", secret).WithActor("alice", "web"), hub, srv
 }
@@ -86,6 +87,10 @@ func TestReads(t *testing.T) {
 	require.Len(t, ty, 1)
 	_, err = c.Markers(ctx, "alpha", "l")
 	require.NoError(t, err)
+	ba, err := c.Bases(ctx, "alpha")
+	require.NoError(t, err)
+	require.Len(t, ba, 1)
+	require.Equal(t, "Flag", ba[0].Name)
 	_, err = c.Status(ctx, "nope")
 	var ae *apiclient.Error
 	require.ErrorAs(t, err, &ae)
