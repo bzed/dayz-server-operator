@@ -6,8 +6,9 @@
 # with dzo-admin (and the probe servermod testmods/dzo-client-probe), a real `dzo serve`, and the
 # DayZ client started headless (the dayz-dev skill's scripts). Checks, through `dzo player|vehicle`:
 #   players state, message (three styles, notification fields, expansion refused), teleport, refusal while in a vehicle, spawn_item into the
-#   inventory, the hands and the ground (with a class watch rule on the item), an unknown class, and
-#   the crew of a vehicle.
+#   inventory, the hands and the ground (with a class watch rule on the item), an unknown class, the
+#   crew of a vehicle, and the bases list: the flag kit the client's player built is listed with them as
+#   its builder and their build as the last work on it.
 # Needs, on a machine that does not run dzo instances: the Steam DayZ Server tool (stable 223350, or
 # --exp 1042420), the DayZ client of the same build, a running logged-in Steam, sway, and the dayz-dev
 # skill's scripts (DAYZ_DEV_SCRIPTS, default ~/.claude/skills/dayz-dev/scripts). One game at a time.
@@ -1046,6 +1047,28 @@ waitfor 30 "curl -s -H 'Authorization: Bearer $(cat "$work/api.token")' http://1
 verdict "vehicle record: the last driver is kept" $s
 
 server_tests
+# The builder of a base, with the real player: dzo records a builder only for a valid Steam ID
+# (moderation.ValidSteamID), so the probe's "base" trigger builds the flag kit with dzotester, and the bases
+# of the instance must list that flag with them as its builder and their build as the last work on it. The
+# record comes with the next syncs: the events every 5 s, the markers every 10 s.
+bases() { curl -s -H "Authorization: Bearer $(cat "$work/api.token")" "http://127.0.0.1:$api/api/v1/instances/t1/bases"; }
+bid=$(dzo player list t1 | awk '/dzotester/{print $1}')
+bname=$(dzo player list t1 | awk '/dzotester/{print $2}')
+touch "$tree/profiles/dzo_probe/base"
+s=0
+waitfor 120 "grep -q 'DZO-PROBE base: ' '$script' && curl -s -H 'Authorization: Bearer $(cat "$work/api.token")' http://127.0.0.1:$api/api/v1/instances/t1/bases | jq -e --arg id '$bid' --arg n '$bname' '.[] | select(.type == \"TerritoryFlag\" and ((.x - 7300) | fabs) < 10 and .built_by.steam_id == \$id and .built_by.name == \$n)' >/dev/null" || s=1
+[ "$s" = 0 ] || { bases >&2; grep 'DZO-PROBE base' "$script" >&2; }
+verdict "bases: the player's flag is listed with the player as builder ($bname, $bid)" $s
+s=0
+waitfor 60 "curl -s -H 'Authorization: Bearer $(cat "$work/api.token")' http://127.0.0.1:$api/api/v1/instances/t1/bases | jq -e --arg id '$bid' '.[] | select(.type == \"TerritoryFlag\" and ((.x - 7300) | fabs) < 10 and .work_kind == \"build\" and .worked_by.steam_id == \$id)' >/dev/null" || s=1
+[ "$s" = 0 ] || bases >&2
+verdict "bases: the last work on it is the player's build" $s
+# The entry as the API lists it, so the log of a run shows what dzo joined: the flag's marker, its record and
+# the player behind it.
+bases | jq -c --arg id "$bid" '.[] | select(.type == "TerritoryFlag" and ((.x - 7300) | fabs) < 10)' | sed -n 1p >&2 || true
+# The bases section of the instance page needs a login session in a browser, and `dzo serve` serves no web
+# interface (only `dzo web` does, against its own session): internal/web/bases_test.go covers the row.
+echo "SKIP bases: the web page names the builder"
 # Heal, fix gear and kill, last: a dead player cannot be used for anything after.
 # pfield reads a number of the probe's latest player line; waitpf waits (30 s) for "<field> <test> <value>".
 id=$(dzo player list t1 | awk '/dzotester/{print $1}') # server_tests reuses the variable

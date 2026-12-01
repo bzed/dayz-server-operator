@@ -5,8 +5,9 @@
 // player has, as one line
 //   DZO-PROBE player <name> items=<count> chemlight=<count> hands=<type> kit=<Type:Part+Part; of the items that carry attachments> transport=<0|1> crew=<vehicle>/<seat0>
 // followed by hp=<health> blood=<blood> gear=<health of the worst item in percent> alive=<0|1>, a file
-// $profile:dzo_probe/hurt injures the first player (health, blood, every item they carry), and a file $profile:dzo_probe/board puts the first player into the driver seat of a new Offroad_02,
-// so dzo-admin's vehicle crew can be checked. The player is the only thing the probe touches.
+// $profile:dzo_probe/hurt injures the first player (health, blood, every item they carry), a file $profile:dzo_probe/board puts the first player into the driver seat of a new Offroad_02,
+// so dzo-admin's vehicle crew can be checked, and a file $profile:dzo_probe/base builds a flag kit with the
+// first player as its builder, so the bases list names them. The player is the only thing the probe touches.
 modded class MissionServer
 {
 	// How many component indices of an object the part lookup below reads. A component index is not
@@ -147,6 +148,11 @@ modded class MissionServer
 			{
 				DeleteFile("$profile:dzo_probe/board");
 				DZOProbeBoard(p);
+			}
+			if (FileExist("$profile:dzo_probe/base"))
+			{
+				DeleteFile("$profile:dzo_probe/base");
+				DZOProbeBase(p);
 			}
 			array<EntityAI> items = new array<EntityAI>;
 			p.GetInventory().EnumerateInventory(InventoryTraversalType.PREORDER, items);
@@ -521,5 +527,27 @@ modded class MissionServer
 		}
 		p.StartCommand_Vehicle(car, 0, 0);
 		Print("DZO-PROBE board: " + p.GetIdentity().GetName() + " into " + car.GetType());
+	}
+
+	// A base with a builder: dzo records who built a flag part only for a valid Steam ID
+	// (moderation.ValidSteamID), and only a connected player has one, so the flag kit goes up with the client's
+	// own player as the builder. The flag stands at 7300 7400, away from the other probe objects.
+	void DZOProbeBase(PlayerBase p)
+	{
+		vector at = Vector(7300, GetGame().SurfaceY(7300, 7400), 7400);
+		TerritoryFlag flag = TerritoryFlag.Cast(GetGame().CreateObjectEx("TerritoryFlag", at, ECE_PLACE_ON_SURFACE));
+		if (!flag)
+		{
+			Print("DZO-PROBE base: no flag");
+			return;
+		}
+		ConstructionBase cons = flag.GetConstruction();
+		if (!cons)
+		{
+			Print("DZO-PROBE base: " + flag + " has no construction");
+			return;
+		}
+		// The parts go up in the order the parts ask for (see DZOProbeFeed.BuildKit).
+		Print("DZO-PROBE base: " + flag + " " + p.GetIdentity().GetName() + " parts " + DZOProbeFeed.BuildKit(cons, p));
 	}
 }

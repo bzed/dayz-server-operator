@@ -12,6 +12,51 @@ class DZOProbeFeed
 		return PlayerBase.Cast(GetGame().CreatePlayer(null, type, at, 0, "NONE"));
 	}
 
+	// Builds every part of a construction that is not a utility part, with the given player as its builder, and
+	// returns the names of the parts it built. A part goes up only on the parts it needs (the config's
+	// required_parts: base, then support, then pole), which is the other way round from the map's order, so a
+	// part waits until the parts under it are built.
+	static string BuildKit(ConstructionBase cons, Man builder)
+	{
+		map<string, ref ConstructionPart> parts = cons.GetConstructionParts();
+		int todo = 0;
+		foreach (string name, ConstructionPart part : parts)
+		{
+			if (!part.IsUtilityPart())
+				todo++;
+		}
+		string built = "";
+		while (todo > 0)
+		{
+			int round = 0;
+			foreach (string readyName, ConstructionPart readyPart : parts)
+			{
+				if (readyPart.IsUtilityPart() || readyPart.IsBuilt())
+					continue;
+				bool ready = true;
+				array<string> needs = readyPart.GetRequiredParts();
+				if (needs)
+				{
+					foreach (string need : needs)
+					{
+						ConstructionPart below = parts.Get(need);
+						if (below && !below.IsBuilt() && !below.IsUtilityPart())
+							ready = false;
+					}
+				}
+				if (!ready)
+					continue;
+				cons.BuildPartServerEx(builder, readyName, AT_BUILD_PART);
+				built = built + readyName + " ";
+				round++;
+				todo--;
+			}
+			if (round == 0)
+				break; // nothing became ready: a part needs a part the object does not have
+		}
+		return built;
+	}
+
 	static void Run()
 	{
 		vector killerAt = Vector(7000, GetGame().SurfaceY(7000, 7000), 7000);
@@ -75,48 +120,7 @@ class DZOProbeFeed
 		{
 			ConstructionBase kcons = kit.GetConstruction();
 			if (kcons)
-			{
-				// Vanilla raises a part only onto the parts it needs (the config's required_parts: base,
-				// then support, then pole), which is the other way round from the map's order, so a part
-				// waits until the parts under it are built.
-				map<string, ref ConstructionPart> kparts = kcons.GetConstructionParts();
-				int todo = 0;
-				foreach (string kname, ConstructionPart kpart : kparts)
-				{
-					if (!kpart.IsUtilityPart())
-						todo++;
-				}
-				string built = "";
-				while (todo > 0)
-				{
-					int round = 0;
-					foreach (string ready_name, ConstructionPart ready_part : kparts)
-					{
-						if (ready_part.IsUtilityPart() || ready_part.IsBuilt())
-							continue;
-						bool ready = true;
-						array<string> needs = ready_part.GetRequiredParts();
-						if (needs)
-						{
-							foreach (string need : needs)
-							{
-								ConstructionPart below = kparts.Get(need);
-								if (below && !below.IsBuilt() && !below.IsUtilityPart())
-									ready = false;
-							}
-						}
-						if (!ready)
-							continue;
-						kcons.BuildPartServerEx(killer, ready_name, AT_BUILD_PART);
-						built = built + ready_name + " ";
-						round++;
-						todo--;
-					}
-					if (round == 0)
-						break; // nothing became ready: a part needs a part the flag does not have
-				}
-				Print("DZO-PROBE feed: flagkit " + kit + " parts " + built);
-			}
+				Print("DZO-PROBE feed: flagkit " + kit + " parts " + BuildKit(kcons, killer));
 			else
 			{
 				Print("DZO-PROBE feed: flagkit " + kit + " has no construction");

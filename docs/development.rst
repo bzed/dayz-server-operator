@@ -298,8 +298,14 @@ That id must be the id of the flag's own marker on the map, because dzo finds th
 base by it. The probe repairs a built part of the rebuilt house through the repair action. A flag
 has no damage zone for its parts, so the game never offers that repair. A house part has one. The
 repair event must name the part and the house, and it must carry the house's id. That id is the
-id of the house's own marker. The repair must also raise the health of the part. Stashes need a
-real dig. The probe mod logs what the player has and, on a marker file, seats the player in a new car. It is a test
+id of the house's own marker. The repair must also raise the health of the part. The ``base``
+trigger of the probe makes the last check of the bases list. It builds a flag kit with the
+connected player, because dzo keeps the builder of a base only for a valid Steam ID. The bases of
+the instance must list that flag with the player as its builder, with their Steam ID and name, and
+their build as the last work on it. The bases section of the web page needs a login session, and
+``dzo serve`` serves no web interface. ``internal/web/bases_test.go`` therefore covers that row.
+Stashes need a real dig. The probe mod logs what the player has and, on a marker file, seats the
+player in a new car. It is a test
 aid and never part of a release. It needs
 the Steam DayZ Server tool, the client of the same build, a logged-in Steam and one game at a
 time. On a machine that runs dzo instances, run it elsewhere.
