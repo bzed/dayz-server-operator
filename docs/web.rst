@@ -372,15 +372,6 @@ Instance
    most 500 per cleanup: when more match, the preview lists the 500 longest unused
    and says how many match in all. The cleanup then runs again for the rest.
 
-   With a ``dzo-admin`` that reports Expansion (the ``expansion`` feature) the step also offers an
-   owner: **all** (the default), **only owned** or **only unowned**. Owned means that the Expansion
-   keychain of the vehicle has an owner, unowned that it has none. The choice filters the preview, and
-   the confirm form carries it, so a confirm checks the vehicles against the ownership of the preview.
-   A vehicle that got an owner between preview and confirm is skipped with ``owner changed``. Any other
-   value than these three shows ``owner must be all, owned or unowned``. Without Expansion the choice is
-   absent, because no vehicle has an owner then; a request that carries an owner anyway reaches the
-   API.
-
    The API checks every one again at that moment: a vehicle driven or boarded since the preview is
    skipped. The API sends the others to the game, and the page waits for the
    mod's answer (up to 25 seconds). The result reads ``Deleted N vehicles; skipped M:``
@@ -394,6 +385,15 @@ Instance
    ``dzo-admin`` that reports drivers (0.8.0). With an older mod the page shows the API's refusal
    instead of a list, because every vehicle
    would look unused.
+
+   With a ``dzo-admin`` that reports Expansion (the ``expansion`` feature) the step also offers an
+   owner: **all** (the default), **only owned** or **only unowned**. Owned means that the Expansion
+   keychain of the vehicle has an owner, unowned that it has none. The choice filters the preview, and
+   the confirm form carries it, so a confirm checks the vehicles against the ownership of the preview.
+   A vehicle that got an owner between preview and confirm is skipped with ``owner changed``. Any other
+   value than these three shows ``owner must be all, owned or unowned``. Without Expansion the choice is
+   absent, because no vehicle has an owner then; a request that carries an owner anyway reaches the
+   API.
 
    The **Bases** section is below the vehicle list and refreshes every 15 seconds. It has one row per
    territory flag and per rebuilt house. Wells and tunnel entrances are not bases. The columns are
