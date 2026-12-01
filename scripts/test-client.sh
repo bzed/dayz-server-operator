@@ -12,8 +12,8 @@
 # --exp 1042420), the DayZ client of the same build, a running logged-in Steam, sway, and the dayz-dev
 # skill's scripts (DAYZ_DEV_SCRIPTS, default ~/.claude/skills/dayz-dev/scripts). One game at a time.
 # --no-client runs only the checks that need no player (motorbike, event scan, territory flags and their raise, the
-# build of a flag part with the flag's oid and the repair of a part) and starts no game, so it can run while a DayZ
-# client is open. With --expansion it also loads Expansion and checks an Expansion
+# build of a flag part with the flag's oid, the repair of a rebuilt house part with the house's oid) and starts no
+# game, so it can run while a DayZ client is open. With --expansion it also loads Expansion and checks an Expansion
 # territory (made by the probe on the server, no client needed).
 # --bans runs the server with BattlEye and captures how its bans.txt behaves (ban spike V1).
 # --expansion runs the server and the client with DayZ Expansion (CF, Dabs Framework, Expansion Licensed and Bundle
@@ -435,6 +435,37 @@ verdict "rebuilt: the ttl is the time until decay reaches the floor (70% of 2500
 s=0
 curl -s -H "Authorization: Bearer $(cat "$work/api.token")" "http://127.0.0.1:$api/api/v1/instances/t1/layers" | grep -o '{[^{}]*"name":"Rebuilt houses"[^{}]*}' | grep -q '"visibility":"operator"' || s=1
 verdict "rebuilt: the Rebuilt houses layer is defined for operators" $s
+# A built part of that house repaired through the action itself, as vanilla offers it to a player who stands
+# there with a hammer and the materials it takes: the repair event names the part, the house and the house's
+# id, which is the id of its marker, so dzo shows the repair on that house. It comes after the marker's props
+# above, which read the weakest part at 100%: the repair damages the part first.
+rid=$(rb | sed -n 's/.*"id":"\([^"]*\)".*/\1/p' | head -1)
+rtype=$(rb | sed -n 's/.*"k":"type","v":"\([^"]*\)".*/\1/p' | head -1)
+touch "$tree/profiles/dzo_probe/rebuildrepair"
+s=0
+waitfor 40 "grep -q 'DZO-PROBE rebuildrepair: .* hp ' '$script'" || s=1
+# The event reaches dzo with the next sync of the mod's feed (ev counts the feed's kinds only further down, so
+# these read the file).
+waitfor 40 "grep -q '\"kind\":\"repair\"' '$work/events.jsonl'" || s=1
+repairs=$(grep -c '"kind":"repair"' "$work/events.jsonl" || true)
+rrep=$(grep '"kind":"repair"' "$work/events.jsonl" || true)
+[ "$repairs" = 1 ] || s=1
+grep -Eq '"object":"[a-z0-9_]+"' <<<"$rrep" || s=1
+grep -qF "\"text\":\"$rtype\"" <<<"$rrep" || s=1
+grep -qF "\"oid\":\"$rid\"" <<<"$rrep" || s=1
+[ "$s" = 0 ] || { echo "$rrep" >&2; rb >&2; grep 'DZO-PROBE rebuildrepair' "$script" >&2; }
+verdict "rebuilt: a repair of a house part is reported with the house's oid" $s
+# And the repair did something: vanilla raises the zone by one health level, so the probe's own line has more
+# health after the repair than before it.
+rr=$(grep 'DZO-PROBE rebuildrepair: ' "$script" | grep ' hp ' | tail -1 || true)
+before=$(sed -n 's/.* hp \([0-9.]*\) ->.*/\1/p' <<<"$rr")
+after=$(sed -n 's/.* hp [0-9.]* -> \([0-9.]*\)\/.*/\1/p' <<<"$rr")
+s=1
+if [ -n "$before" ] && [ -n "$after" ]; then
+	awk -v b="$before" -v a="$after" 'BEGIN{exit !(a > b)}' && s=0
+fi
+[ "$s" = 0 ] || grep 'DZO-PROBE rebuildrepair' "$script" >&2
+verdict "rebuilt: the repair raised the part's health" $s
 # A well, when the game has one that can be rebuilt (Land_WaterWell_Brick does in 1.30).
 touch "$tree/profiles/dzo_probe/rebuildwell"
 s=0
@@ -528,13 +559,6 @@ if [ "$(fev | wc -l)" -ge 1 ] && [ "$(fev | grep -c '"oid":"' || true)" = "$(fev
 fi
 [ "$s" = 0 ] || { fev >&2; fl >&2; }
 verdict "event feed: a flag part build carries the flag's oid" $s
-# One of those parts repaired through the action itself: the part is in object, the flag in text, and the
-# id is the same one, so the bases page shows the repair on that flag.
-s=0
-[ "$(ev '"kind":"repair"')" = 1 ] || s=1
-[ "$(ev '"kind":"repair".*"object":"(base|support|pole)".*"oid":"'"$foid"'".*"text":"TerritoryFlag"')" = 1 ] || s=1
-[ "$s" = 0 ] || grep '"kind":"repair"' "$work/events.jsonl" >&2
-verdict "event feed: a repair names the part, the flag and its oid" $s
 if [ "$expansion" = 1 ]; then
 	s=0; [ "$(ev '"kind":"kill".*"target_name":"AI \\"[^"\\]+\\"( \([A-Za-z ]+\))?".*"target_ai":true')" -ge 1 ] || s=1
 	[ "$s" = 0 ] || grep '"target_ai"' "$work/events.jsonl" >&2

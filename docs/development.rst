@@ -295,9 +295,11 @@ game events happen without a player. It checks for a rifle shot, a death without
 building, dismantling and destroying a fence, and a flag raised and lowered, each once. The
 probe also builds a flag kit on a new flag. Each build of a flag part must carry the flag's id.
 That id must be the id of the flag's own marker on the map, because dzo finds the builder of a
-base by it. The probe also repairs one of these parts through the repair action. Exactly one
-repair event must name the part, the flag and the same id. Stashes need a real dig. The probe
-mod logs what the player has and, on a marker file, seats the player in a new car. It is a test
+base by it. The probe repairs a built part of the rebuilt house through the repair action. A flag
+has no damage zone for its parts, so the game never offers that repair. A house part has one. The
+repair event must name the part and the house, and it must carry the house's id. That id is the
+id of the house's own marker. The repair must also raise the health of the part. Stashes need a
+real dig. The probe mod logs what the player has and, on a marker file, seats the player in a new car. It is a test
 aid and never part of a release. It needs
 the Steam DayZ Server tool, the client of the same build, a logged-in Steam and one game at a
 time. On a machine that runs dzo instances, run it elsewhere.
