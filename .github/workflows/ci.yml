@@ -471,11 +471,26 @@ jobs:
             --volume "$data":/srv/dzo \
             "ghcr.io/bzed/dzo:$DZO_IMAGE_TAG"
       - name: systemd is running in the appliance
+        # `podman run --detach` returns before systemd in the container has created its bus socket, and
+        # `is-system-running --wait` fails at once while there is none: --wait cannot help before the
+        # bus exists. Wait for the socket with a deadline, then let systemd report its state, also with
+        # a deadline, so a container that never comes up fails here and shows its log.
         run: |
-          state=$(sudo podman exec dzo-appliance-test systemctl is-system-running --wait || true)
+          deadline=$((SECONDS + 60))
+          until sudo podman exec dzo-appliance-test sh -c \
+              'test -e /run/systemd/private || test -e /run/dbus/system_bus_socket'; do
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "systemd created no bus socket in the container within 60 s" >&2
+              sudo podman logs --tail 100 dzo-appliance-test || true
+              exit 1
+            fi
+            sleep 0.2
+          done
+          state=$(sudo podman exec dzo-appliance-test timeout 60 systemctl is-system-running --wait || true)
           echo "systemd: $state"
           if [ "$state" != running ]; then
             sudo podman exec dzo-appliance-test systemctl --failed --no-pager || true
+            sudo podman logs --tail 100 dzo-appliance-test || true
             exit 1
           fi
       - name: The user manager holds CONTAINER_HOST
