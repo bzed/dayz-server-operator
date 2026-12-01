@@ -515,8 +515,8 @@ house. The route needs ``view``. dzo-admin marks a base for operators only, so a
    * - ``territory``
      - the name of the Expansion territory the base lies in. Left out when it lies in none
    * - ``type``
-     - the class of the object: ``TerritoryFlag`` for a flag, the class of the building for a house, for
-       example ``Land_House_1W01``
+     - the class of the object: the class of the flag for a flag, ``TerritoryFlag`` or a subclass such as
+       ``DayZed_TerritoryFlag``, and the class of the building for a house, for example ``Land_House_1W01``
    * - ``x``, ``z``
      - the position of the object on the ground, in map coordinates
    * - ``ttl``

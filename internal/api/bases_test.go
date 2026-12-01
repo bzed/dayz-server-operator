@@ -170,6 +170,18 @@ func TestBasesPlainFlagAndHouse(t *testing.T) {
 	require.Zero(t, house.TTL)
 }
 
+// A flag marker carries the class of its flag, so a flag of a subclass shows that class. Without the prop the
+// class of a flag is TerritoryFlag, as a mod before 0.9.0 sends it.
+func TestBasesFlagNamesItsClass(t *testing.T) {
+	e := newEnv(t)
+	syncBaseMarkers(e,
+		flagMark("f5.6.7.8", 900, 900, 86000, admin.KV{K: "type", V: "DayZed_TerritoryFlag"}))
+	_, b, got := basesOf(t, e, e.token(RoleOperator, nil, false))
+	require.Len(t, got, 1, "%s", b)
+	require.Equal(t, "flag", got[0].Kind)
+	require.Equal(t, "DayZed_TerritoryFlag", got[0].Type)
+}
+
 // A rebuilt house takes the name of the territory its centre lies in. Two overlapping territories: the
 // nearer centre wins. Without a type prop the mod's label names the house.
 func TestBasesHouseInsideTerritory(t *testing.T) {

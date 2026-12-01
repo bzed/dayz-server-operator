@@ -238,6 +238,29 @@ func TestRecorderSyncsTheSnapshotThatIsThere(t *testing.T) {
 	rec.Wait()
 }
 
+// A flag marker names the class of its flag, so that a flag of a subclass (DayZed_TerritoryFlag) keeps its
+// record when its id changes after a restart: dzo re-keys a record by position only to a marker of the same
+// class. A marker without the prop is a plain TerritoryFlag, as a mod before 0.9.0 sends it.
+func TestRecorderFlagMarkerNamesItsClass(t *testing.T) {
+	st := &fakeStore{}
+	src := newSource(
+		flag("f1.2.3.4", 1000, 2000),
+		admin.Marker{Layer: "Flags", ID: "f5.6.7.8", Shape: "point", X: 1100, Z: 2100, Source: "flags",
+			Visibility: "operator", Props: []admin.KV{{K: "type", V: "DayZed_TerritoryFlag"}}},
+	)
+	rec := &Recorder{Store: st, Now: func() time.Time { return t0 }}
+	ctx, cancel := context.WithCancel(t.Context())
+	rec.Set(ctx, hubs(src), []string{"alpha"})
+	require.Eventually(t, func() bool { return st.nSyncs() == 1 }, 5*time.Second, 5*time.Millisecond)
+	cancel()
+	rec.Wait()
+	_, syncs, _ := st.snapshot()
+	require.Equal(t, []moderation.StructureSeen{
+		{ID: "f1.2.3.4", Type: "TerritoryFlag", X: 1000, Z: 2000},
+		{ID: "f5.6.7.8", Type: "DayZed_TerritoryFlag", X: 1100, Z: 2100},
+	}, syncs[0].seen)
+}
+
 func TestRecorderForgetsOnTick(t *testing.T) {
 	st, src := &fakeStore{}, newSource()
 	tick := make(chan time.Time)

@@ -404,6 +404,11 @@ Such a flag also names the owner of its territory in the props of its marker: ``
 player (the hashed Steam ID the game reports) and ``owner_name`` the name of that member. dzo shows the owner on
 the instance page, in the bases section. This needs dzo-admin 0.9.0; an older mod sends the territory name only.
 
+Every flag marker also carries the class of its flag in the prop ``type``, for example ``DayZed_TerritoryFlag``
+for a flag of a subclass of ``TerritoryFlag``. dzo shows that class as the type of the base, and it finds the
+record of the flag again when the id of the flag changes. This needs dzo-admin 0.9.0; without the prop dzo reads
+every flag as a ``TerritoryFlag``.
+
 Operators (and admins) can right-click a flag and choose **Raise flag (fills the timer)**. The
 flag goes to the top of its pole, and the action fills its timer to the full 40 days. That
 is as if a player had raised a new flag (``dzo flag raise``, ``POST /instances/<i>/flags/<id>/raise`` in

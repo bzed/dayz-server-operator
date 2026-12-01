@@ -25,7 +25,7 @@ const (
 	layerRebuiltHouses = "Rebuilt houses"
 )
 
-// flagClass is the class of a flag marker: the mod does not put the class of a flag in its props.
+// flagClass is the class of a flag whose marker names none: a mod before 0.9.0 puts no type prop on a flag.
 const flagClass = "TerritoryFlag"
 
 // Store keeps the records (moderation.Store).

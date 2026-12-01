@@ -26,7 +26,7 @@ const (
 	// baseLayerHouses is where dzo-admin puts a rebuilt house. A rebuilt well is on "Rebuilt wells", and a
 	// tunnel entrance is no house either.
 	baseLayerHouses = "Rebuilt houses"
-	// baseFlagClass is the class of a flag: the mod puts no type prop on the marker of a flag.
+	// baseFlagClass is the class of a flag whose marker names none: a mod before 0.9.0 puts no type prop on a flag.
 	baseFlagClass = "TerritoryFlag"
 )
 
