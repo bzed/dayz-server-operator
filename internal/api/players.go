@@ -43,6 +43,7 @@ const maxFriendsSeen = 10
 func restrict(who Principal, p *moderation.PlayerSummary) {
 	if all, _ := who.Scope(PermPlayerHistory); !all {
 		p.Instances = slices.DeleteFunc(slices.Clone(p.Instances), func(i string) bool { return !who.Can(i, PermPlayerHistory) })
+		p.OnlineOn = slices.DeleteFunc(slices.Clone(p.OnlineOn), func(i string) bool { return !who.Can(i, PermPlayerHistory) })
 	}
 }
 

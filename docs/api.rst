@@ -708,7 +708,10 @@ bans that apply to its instances.
        instance now (with ``instance`` set, on that one);
        ``sort`` orders by ``name``, ``last`` (last seen), ``first`` (first seen), ``be`` (BattlEye ban), ``steam`` (Steam
        ban) or ``here`` (banned on our servers), ascending, or descending with ``dir=desc``; another value is a 400. Without ``sort``
-       the newest come first. ``limit`` defaults to 50 and is at most 200. A token for some instances only sees players seen on them
+       the newest come first. ``limit`` defaults to 50 and is at most 200. A token for some instances only sees players seen on them.
+       Every player carries ``instances`` (the instances the player played on) and ``online``. ``online_on`` lists the
+       instances the player is on now, newest session first. It names only instances the token may see, and it is
+       absent for a player who is offline
    * - ``GET /players/<steamid>``
      - ``moderator`` (``player.history``)
      - one player: names, per-instance totals, the newest 50 sessions, BattlEye's answer per game (``be``), what Steam

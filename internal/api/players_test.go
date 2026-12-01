@@ -143,6 +143,33 @@ func TestPlayersOfARestrictedToken(t *testing.T) {
 	assert.Equal(t, 404, code, "an instance the token may not touch")
 }
 
+// online_on lists the instances a player is on now, and only the instances the token may see: it must not
+// tell a token for alpha that the player is on beta.
+func TestPlayersOnlineOnOfARestrictedToken(t *testing.T) {
+	e, m, _ := playerEnv(t)
+	// playerEnv leaves alice on alpha and bob on beta; alice now also joins beta at a later time.
+	require.NoError(t, m.st.PlayerJoined(t.Context(), "beta", steamA, "Alice", banNow.Add(-30*time.Minute)))
+
+	var out struct {
+		Players []moderation.PlayerSummary `json:"players"`
+	}
+	_, b := e.do("GET", "/api/v1/players?q=alice", e.token(RoleModerator, []string{"alpha"}, false), "")
+	require.NoError(t, json.Unmarshal(b, &out))
+	require.Len(t, out.Players, 1)
+	assert.Equal(t, []string{"alpha"}, out.Players[0].OnlineOn, "the other instance stays hidden")
+	assert.Equal(t, []string{"alpha"}, out.Players[0].Instances)
+
+	var d PlayerDetail
+	_, b = e.do("GET", "/api/v1/players/"+steamA, e.token(RoleModerator, []string{"alpha"}, false), "")
+	require.NoError(t, json.Unmarshal(b, &d))
+	assert.Equal(t, []string{"alpha"}, d.OnlineOn, "one player, same rule")
+
+	_, b = e.do("GET", "/api/v1/players?q=alice", e.token(RoleModerator, nil, false), "")
+	require.NoError(t, json.Unmarshal(b, &out))
+	require.Len(t, out.Players, 1)
+	assert.Equal(t, []string{"beta", "alpha"}, out.Players[0].OnlineOn, "a token for every instance sees both, newest first")
+}
+
 func TestPlayerDetail(t *testing.T) {
 	e, m, _ := playerEnv(t)
 	_, err := m.st.CreateBan(t.Context(), "x", moderation.BanInput{SteamID: steamA, Reason: "aimbot", Scope: moderation.ScopeGlobal}, banNow)
