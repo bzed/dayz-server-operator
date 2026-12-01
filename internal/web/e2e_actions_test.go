@@ -37,6 +37,17 @@ func (b *browser) count(sel string) int {
 
 func jsString(s string) string { return "'" + s + "'" }
 
+// sendMessage types text into the message form inside scope and sends it, once the page has the form. The form
+// of a panel sits in the player table, which the page reloads by polling: waiting for it in the page keeps the
+// two actions off a node that a refresh has already replaced.
+func (b *browser) sendMessage(t *testing.T, scope, text string) {
+	t.Helper()
+	form := scope + ` form[hx-post$="/message"]`
+	b.run(t, chromedp.Poll(`document.querySelector(`+jsString(form+` input[name=text]`)+`) !== null`, nil,
+		chromedp.WithPollingInterval(50*time.Millisecond), chromedp.WithPollingTimeout(10*time.Second)))
+	b.run(t, chromedp.SendKeys(form+` input[name=text]`, text), chromedp.Click(form+` button`))
+}
+
 // openPlayerPanel opens the Actions row under alice's row.
 func (b *browser) openPlayerPanel(t *testing.T, e *env) {
 	t.Helper()
@@ -103,20 +114,13 @@ func TestE2EMessageFormResets(t *testing.T) {
 	defer e.answerCommands(true, "sent")()
 	b := newBrowser(t)
 
-	b.run(t,
-		chromedp.Navigate(e.url("/b/main/i/alpha")),
-		chromedp.WaitVisible(`section form[hx-post$="/message"] input[name=text]`),
-		chromedp.SendKeys(`section form[hx-post$="/message"] input[name=text]`, "hello all"),
-		chromedp.Click(`section form[hx-post$="/message"] button`),
-	)
+	b.run(t, chromedp.Navigate(e.url("/b/main/i/alpha")))
+	b.sendMessage(t, "section", "hello all")
 	require.Eventually(t, func() bool { return e.commandsOf("message") == 1 }, 10*time.Second, 50*time.Millisecond)
 	require.Eventually(t, func() bool { return b.valueOf(`section form[hx-post$="/message"] input[name=text]`) == "" }, 5*time.Second, 50*time.Millisecond, "the broadcast form resets after sending")
 
 	b.openPlayerPanel(t, e)
-	b.run(t,
-		chromedp.SendKeys(`.playerpanel form[hx-post$="/message"] input[name=text]`, "hello alice"),
-		chromedp.Click(`.playerpanel form[hx-post$="/message"] button`),
-	)
+	b.sendMessage(t, ".playerpanel", "hello alice")
 	require.Eventually(t, func() bool { return e.commandsOf("message") == 2 }, 10*time.Second, 50*time.Millisecond)
 	require.Eventually(t, func() bool { return b.valueOf(`.playerpanel form[hx-post$="/message"] input[name=text]`) == "" }, 5*time.Second, 50*time.Millisecond, "the direct message form resets after sending")
 }
