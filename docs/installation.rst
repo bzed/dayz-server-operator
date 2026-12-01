@@ -60,7 +60,7 @@ jobs build the package and run ``lintian``, ``rpmlint`` and ``namcap``.
      - all of them
    * - Ubuntu 26.04 LTS (``ubuntu:26.04``)
      - ``package-install``
-     - ``package-install``
+     - none
    * - Ubuntu 26.10 (``ubuntu:26.10``)
      - ``package-install``
      - none
