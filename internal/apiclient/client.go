@@ -311,15 +311,22 @@ func (c *Client) DeleteVehicle(ctx context.Context, name, vehicle string, force 
 	return c.action(ctx, http.MethodDelete, path, nil)
 }
 
-// UnusedVehicles lists the vehicles nobody has driven for days days (the preview of a cleanup).
-func (c *Client) UnusedVehicles(ctx context.Context, name string, days int) (out api.UnusedVehicles, err error) {
-	return out, c.get(ctx, inst(name)+"/vehicles/unused?days="+strconv.Itoa(days), &out)
+// UnusedVehicles lists the vehicles nobody has driven for days days (the preview of a cleanup). Owner
+// filters them by ownership: "" and "all" take every vehicle, "owned" only one with an Expansion key-chain
+// owner, "unowned" only one without.
+func (c *Client) UnusedVehicles(ctx context.Context, name string, days int, owner string) (out api.UnusedVehicles, err error) {
+	q := url.Values{"days": {strconv.Itoa(days)}}
+	if owner != "" {
+		q.Set("owner", owner)
+	}
+	return out, c.get(ctx, inst(name)+"/vehicles/unused?"+q.Encode(), &out)
 }
 
-// CleanupVehicles deletes the vehicles of a confirmed preview that are still unused; the result says
-// which were queued for deletion and which were skipped, and why.
-func (c *Client) CleanupVehicles(ctx context.Context, name string, days int, ids []string) (api.CleanupResult, error) {
-	status, b, err := c.do(ctx, http.MethodPost, inst(name)+"/vehicles/cleanup", api.CleanupRequest{Days: days, IDs: ids})
+// CleanupVehicles deletes the vehicles of a confirmed preview that are still unused, under the ownership
+// filter of the preview; the result says which were queued for deletion and which were skipped, and why.
+func (c *Client) CleanupVehicles(ctx context.Context, name string, days int, owner string, ids []string) (api.CleanupResult, error) {
+	status, b, err := c.do(ctx, http.MethodPost, inst(name)+"/vehicles/cleanup",
+		api.CleanupRequest{Days: days, Owner: owner, IDs: ids})
 	if err != nil {
 		return api.CleanupResult{}, err
 	}

@@ -64,7 +64,7 @@ func (s *Server) cleanupStep(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v.Days = days
-		res, err := c.UnusedVehicles(r.Context(), inst, days)
+		res, err := c.UnusedVehicles(r.Context(), inst, days, "")
 		if err != nil {
 			v.Err = err.Error()
 		} else {
@@ -109,7 +109,7 @@ func (s *Server) cleanupConfirm(w http.ResponseWriter, r *http.Request) {
 		v.Err = "at most " + strconv.Itoa(maxCleanupIDs) + " vehicles per cleanup"
 	}
 	if v.Err == "" {
-		res, err := c.CleanupVehicles(r.Context(), inst, days, ids)
+		res, err := c.CleanupVehicles(r.Context(), inst, days, "", ids)
 		if err != nil {
 			v.Err = err.Error()
 		} else {
