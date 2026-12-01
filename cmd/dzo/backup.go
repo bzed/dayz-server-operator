@@ -34,7 +34,7 @@ func printWarnings(w io.Writer, ws []string) {
 }
 
 func newBackupCmd() *cobra.Command {
-	cmd := &cobra.Command{Use: "backup", Short: "Snapshots of an instance: create, list, prune, pin, compare (§C20)"}
+	cmd := &cobra.Command{Use: "backup", Short: "Snapshots of an instance: create, list, prune, pin and compare them"}
 	cmd.AddCommand(newBackupCreateCmd(), newBackupListCmd(), newBackupPruneCmd(), newBackupPinCmd(true), newBackupPinCmd(false), newBackupDiffCmd())
 	return cmd
 }

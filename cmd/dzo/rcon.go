@@ -24,7 +24,7 @@ import (
 func newRconCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "rcon",
-		Short: "Talk to an instance's built-in BattlEye RCon client (D30)",
+		Short: "Talk to the BattlEye RCon of a running instance",
 	}
 	cmd.AddCommand(newRconExecCmd(), newRconConsoleCmd(), newRconRotateCmd())
 	return cmd

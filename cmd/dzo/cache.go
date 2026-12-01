@@ -15,7 +15,7 @@ import (
 func newCacheCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "cache",
-		Short: "Inspect and garbage-collect an immutable generation cache (§C2/§C7)",
+		Short: "Inspect and garbage-collect the download cache of server builds and mods",
 	}
 	cmd.AddCommand(newCacheListCmd(), newCacheGCCmd())
 	return cmd

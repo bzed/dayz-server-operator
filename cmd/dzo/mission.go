@@ -15,7 +15,7 @@ import (
 func newMissionCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "mission",
-		Short: "Live mission render/apply pipeline primitives (§C6)",
+		Short: "Render, apply and roll back the mission files of an instance",
 	}
 	cmd.AddCommand(newMissionDiffCmd(), newMissionApplyCmd(), newMissionUpdateCmd(), newMissionInitCmd(), newMissionStatusCmd(), newMissionRollbackCmd(), newMissionReinitCmd())
 	return cmd

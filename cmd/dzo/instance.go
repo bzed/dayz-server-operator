@@ -43,7 +43,7 @@ import (
 func newInstanceCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "instance",
-		Short: "Instance lifecycle: start/stop/restart, the F3 failure gate (§C5/§C8)",
+		Short: "Instance lifecycle: create, start, stop and restart, and the guard against restart loops",
 	}
 	cmd.AddCommand(newInstanceCreateCmd(), newInstanceApplyCmd(), newInstanceRemoveCmd(), newInstanceCloneCmd(), newInstanceUpgradeCmd(), newInstanceModsCmd(), newInstanceShowCmd(), newInstanceRenderCmd(), newInstanceStartCmd(), newInstanceStopCmd(), newInstanceRestartCmd(), newInstanceShutdownCmd(), newInstanceHookCmd(), newInstanceAckFailureCmd(), newInstanceSuperviseCmd())
 	return cmd
@@ -437,7 +437,7 @@ func newInstanceRestartCmd() *cobra.Command {
 		},
 	}
 	lifecycleFlags(cmd, &lc)
-	cmd.Flags().BoolVar(&graceful, "graceful", false, "lock, kick players, then restart (§C8) instead of an immediate restart")
+	cmd.Flags().BoolVar(&graceful, "graceful", false, "lock, kick players, then restart instead of an immediate restart")
 	cmd.Flags().StringVar(&rconAddr, "rcon-addr", "", "RCon host:port (required with --graceful)")
 	cmd.Flags().StringVar(&rconPassword, "rcon-password", "", "RCon password (with --graceful)")
 	cmd.Flags().StringVar(&reason, "reason", "server restart", "kick reason shown to players")
@@ -497,7 +497,7 @@ func newInstanceAckFailureCmd() *cobra.Command {
 	var gateFile string
 	cmd := &cobra.Command{
 		Use:   "ack-failure <name>",
-		Short: "Clear the F3 failed-render gate and systemd's reset-failed state",
+		Short: "Clear the recorded render failure and systemd's start limit, so the next start tries again",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := lc.AckFailure(cmd.Context(), args[0]); err != nil {
@@ -512,7 +512,7 @@ func newInstanceAckFailureCmd() *cobra.Command {
 		},
 	}
 	lifecycleFlags(cmd, &lc)
-	cmd.Flags().StringVar(&gateFile, "gate-file", "", "path to the instance's persisted failed-render gate state (cleared if given)")
+	cmd.Flags().StringVar(&gateFile, "gate-file", "", "path to the file that records the failed render (cleared if given)")
 	return cmd
 }
 

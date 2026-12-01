@@ -39,7 +39,7 @@ func loadPatches(path string) ([]moddeps.Patch, error) {
 func newModCfgPatchesCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "cfgpatches <path> [path...]",
-		Short: "Print each file's CfgPatches classes and requiredAddons (diagnostic, §C7)",
+		Short: "Print each file's CfgPatches classes and requiredAddons (a diagnostic)",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			for _, path := range args {
@@ -62,7 +62,7 @@ func newModDepsCmd() *cobra.Command {
 	var showOrder bool
 	cmd := &cobra.Command{
 		Use:   "deps <path> [path...]",
-		Short: "Validate CfgPatches requiredAddons across mod files and print the load order (FR-06a)",
+		Short: "Validate CfgPatches requiredAddons across mod files and print the load order",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			mods := make([]moddeps.Mod, 0, len(args)+1)
