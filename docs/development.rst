@@ -305,6 +305,17 @@ the instance must list that flag with the player as its builder, with their Stea
 their build as the last work on it. The bases section of the instance page must also name them as
 the builder of that flag. That check is the browser test ``TestLiveBases``, which
 ``scripts/test-client.sh`` runs after the two list checks.
+
+``--restart`` checks that the record of that base survives a restart of the server. At the end
+of the client run the script stops the server with ``SIGTERM``, the way dzo stops one, so that the
+game writes the mission storage. Then it starts ``dzo serve`` again. dzo keeps the markers of the
+last sync and does not drop them when a server goes away, so only a new process proves that a
+marker comes from the new server. The records stay in its database. Then it starts the same server
+again. The flag of the ``base`` trigger must come back: the Flags layer must hold a marker at
+7300 7400. The bases list must hold exactly one entry there, with the same builder, by Steam ID
+and name. The run prints whether the id of the flag changed across the restart, which makes dzo
+move the record to the new id, or stayed. This option needs the client run, because only the real
+player makes a record.
 Stashes need a real dig. The probe mod logs what the player has and, on a marker file, seats the
 player in a new car. It is a test
 aid and never part of a release. It needs
