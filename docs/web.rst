@@ -403,6 +403,10 @@ Instance
    * else the player who last built or repaired a part of the house, marked ``(built)`` or
      ``(repaired)``.
 
+   A house never shows its builder. The When column of a house is the time of its last work, so the
+   Player column shows the player of that work. A flag without a territory shows the player who built
+   it.
+
    A name links to the player's page, as everywhere else. The tooltip holds the BI GUID or the Steam
    ID. An owner that dzo does not know shows the name the mod reports, without a link, and the BI GUID
    in the tooltip. ``unknown`` means that dzo has no record of the object: either dzo did not see it

@@ -42,13 +42,14 @@ type basePlayerCell struct {
 	Name, Href, Title, Label string
 }
 
-// baseWho picks the player of a base row: the territory owner first, then the builder, then the last worker
-// with what that was. A player with a Steam ID links to the player page, as everywhere else. An owner dzo does
-// not know stays the name the mod reported, with the BI GUID as the tooltip. The result is nil when dzo knows
-// nobody, and the row reads "unknown" then.
+// baseWho picks the player of a base row: the territory owner first, then the builder of a flag, then the last
+// worker with what that was. A house never shows its builder: the When column of a house is its last work, and
+// the Player column has to agree. A player with a Steam ID links to the player page, as everywhere else. An
+// owner dzo does not know stays the name the mod reported, with the BI GUID as the tooltip. The result is nil
+// when dzo knows nobody, and the row reads "unknown" then.
 func baseWho(backend string, b api.Base) *basePlayerCell {
 	p, label := b.Owner, " (owner)"
-	if p == nil {
+	if p == nil && b.Kind == "flag" {
 		p, label = b.BuiltBy, ""
 	}
 	if p == nil && b.WorkedBy != nil {

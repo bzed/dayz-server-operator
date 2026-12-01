@@ -187,6 +187,13 @@ func TestBaseWho(t *testing.T) {
 		"the owner comes before the builder")
 	require.Equal(t, &basePlayerCell{Name: "Robert", Title: baseSteam, Href: "/b/main/players/" + baseSteam},
 		baseWho("main", api.Base{Kind: "flag", BuiltBy: player(baseSteam, "Robert")}), "the builder without a label")
+	// A house shows the player who last worked on it, never the one who built it: the When column is the
+	// time of that work, so the two columns agree.
+	require.Equal(t, &basePlayerCell{Name: "Bo", Title: baseOther, Href: "/b/main/players/" + baseOther, Label: " (repaired)"},
+		baseWho("main", api.Base{Kind: "house", BuiltBy: player(baseSteam, "Ann"), WorkedBy: player(baseOther, "Bo"),
+			WorkKind: "repair"}), "a house shows its last worker, not its builder")
+	require.Nil(t, baseWho("main", api.Base{Kind: "house", BuiltBy: player(baseSteam, "Ann")}),
+		"a house nobody worked on yet shows nobody")
 	require.Equal(t, &basePlayerCell{Name: "Bob", Title: "GUID", Label: " (owner)"},
 		baseWho("main", api.Base{Kind: "flag", Owner: &api.BasePlayer{GUID: "GUID", Name: "Bob"}}), "an unknown owner")
 	require.Equal(t, "7656", baseWho("main", api.Base{Kind: "flag", BuiltBy: player("7656", "")}).Name,
