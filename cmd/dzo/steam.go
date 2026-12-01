@@ -26,7 +26,7 @@ import (
 func newSteamCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "steam",
-		Short: "Interactive steamcmd login and session status (§C7)",
+		Short: "Interactive steamcmd login and the state of the Steam session",
 	}
 	cmd.AddCommand(newSteamLoginCmd(), newSteamStatusCmd())
 	return cmd

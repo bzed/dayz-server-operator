@@ -11,7 +11,7 @@ import (
 func newProductCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "product",
-		Short: "Manual server build downloads (§C7); never automatic (D7)",
+		Short: "Server build downloads, run by hand; dzo never downloads a build on its own",
 	}
 	cmd.AddCommand(newProductInstallCmd(), newProductUpdateCmd())
 	return cmd
@@ -20,7 +20,7 @@ func newProductCmd() *cobra.Command {
 func newModCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "mod",
-		Short: "Workshop mod downloads and dependency checks (§C7)",
+		Short: "Workshop mod downloads and dependency checks",
 	}
 	cmd.AddCommand(newModCfgPatchesCmd(), newModDepsCmd(),
 		newModListCmd(), newModAddCmd(), newModUpdateCmd(), newModRefreshCmd(), newModRemoveCmd())

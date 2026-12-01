@@ -196,7 +196,7 @@ func mergeSets(a, b modSet) modSet {
 }
 
 func newUpdateCmd() *cobra.Command {
-	cmd := &cobra.Command{Use: "update", Short: "The update engine: refresh mods, apply updates by policy, clean up old generations (§C7)"}
+	cmd := &cobra.Command{Use: "update", Short: "The update engine: refresh mods, apply updates by policy, clean up old generations"}
 	cmd.AddCommand(newUpdateCheckCmd(), newUpdateStatusCmd(), newUpdateGCCmd())
 	return cmd
 }
@@ -471,7 +471,7 @@ func newRestartCmd() *cobra.Command {
 }
 
 func newUnitsCmd() *cobra.Command {
-	cmd := &cobra.Command{Use: "units", Short: "The systemd units dzo generates (§C5)"}
+	cmd := &cobra.Command{Use: "units", Short: "The systemd units dzo generates and keeps in sync"}
 	var configPath, quadletDir, unitDir string
 	var dry bool
 	var deploy []string

@@ -16,7 +16,7 @@ import (
 func newCheckCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "check",
-		Short: "Icinga/Nagios-style checks (Monitoring Plugins API, §C9)",
+		Short: "Icinga/Nagios-style checks in the Monitoring Plugins API format",
 		// A Nagios plugin's contract is exit code + one stdout line; cobra's
 		// default "Error: ..." stderr line on a non-nil RunE error would
 		// just be noise on top of the already-printed plugin output below.

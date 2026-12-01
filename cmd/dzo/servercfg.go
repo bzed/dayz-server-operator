@@ -55,7 +55,7 @@ func newServerCfgShowCmd() *cobra.Command {
 func newServerCfgDiffCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "diff <old.cfg> <new.cfg>",
-		Short: "Show the effective key differences before adopting a new serverDZ.cfg (FR-12)",
+		Short: "Show the effective key differences before adopting a new serverDZ.cfg",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			oldFile, err := loadServerCfg(args[0])

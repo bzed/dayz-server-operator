@@ -1,8 +1,8 @@
 # SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
-# dzo operator configuration (§C2 of IMPLEMENTATION_PLAN.md). Every path
-# below is a default; run `dzo config validate` after editing.
+# dzo operator configuration. Every path below is a default; run
+# `dzo config validate` after editing.
 
 paths:
   data: /var/lib/dzo

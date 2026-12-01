@@ -14,7 +14,7 @@ import (
 func newHealthCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "health",
-		Short: "In-container health probes for HealthStartupCmd/HealthCmd (§C9)",
+		Short: "In-container health probes for the quadlet keys HealthStartupCmd and HealthCmd",
 	}
 	cmd.AddCommand(newHealthStartupCmd(), newHealthLiveCmd())
 	return cmd
