@@ -44,11 +44,11 @@ local status files, one per instance, for debugging.
 
 What it reads: systemd (``ActiveState``, restart count, start time), podman (the
 container's health) and the Steam query on the instance's query port (players, round trip). It also
-reads the manifest and the failed-render gate of the instance (last render), the
-snapshot index (backups) and the Steam login status. The restart counter is
-systemd's own, reported as ``reason="all"``: the reasons ``crash``, ``health``,
-``scheduled``, ``update`` and ``manual`` are not told apart yet. In-game metrics from
-MetricZ are not included.
+reads the mission manifest and the record of the last render failure of the
+instance, the snapshot index (backups) and the Steam login status. The restart
+counter is systemd's own, reported as ``reason="all"``: the reasons ``crash``,
+``health``, ``scheduled``, ``update`` and ``manual`` are not told apart yet.
+In-game metrics from MetricZ are not included.
 
 Main metrics
 ------------

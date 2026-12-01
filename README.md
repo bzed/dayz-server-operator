@@ -301,7 +301,7 @@ Things that nobody has checked yet, roughly in the order in which they bite:
   actions behind the buttons work; the htmx forms were not clicked.
 - **Other podman versions** than 5.4.2 and 5.8 for the quadlet keys
   (`HealthStartup*`, `HealthOnFailure=kill`, `Notify=healthy`, `StopTimeout`,
-  `Volume=…:O`), which spike S6 confirmed on 5.4.2.
+  `Volume=…:O`), which were tested on 5.4.2 only.
 
 ## Developing
 
@@ -309,8 +309,8 @@ Things that nobody has checked yet, roughly in the order in which they bite:
 $ make lint      # gofmt, go vet, golangci-lint
 $ make reuse     # SPDX/REUSE licence header check
 $ make test      # unit tests
-$ make cover     # tests + the 85% coverage gate (D20)
-$ make licenses  # dependency licence allow-list check (D15)
+$ make cover     # tests + the 85% coverage gate
+$ make licenses  # dependency licence allow-list check
 ```
 
 `.github/workflows/ci.yml` runs all of the above on every push, plus
