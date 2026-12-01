@@ -103,7 +103,12 @@
 {{end}}
 {{end}}
 
-{{/* The cleanup step of the vehicle list: the threshold choice and, with .Days, the preview of what a cleanup would delete. */}}
+{{/* The ownership choice of the cleanup: only Expansion gives a vehicle an owner, so it is offered only then. */}}
+{{define "cleanupowner"}}
+<select name="owner"><option value="all"{{if eq .Owner "all"}} selected{{end}}>all</option><option value="owned"{{if eq .Owner "owned"}} selected{{end}}>only owned</option><option value="unowned"{{if eq .Owner "unowned"}} selected{{end}}>only unowned</option></select>
+{{end}}
+
+{{/* The cleanup step of the vehicle list: the threshold and owner choice and, with .Days, the preview of what a cleanup would delete. */}}
 {{define "cleanup"}}
 <div class="panel">
   <h3><i class="fa fa-eraser" aria-hidden="true"></i>Clean up unused vehicles</h3>
@@ -112,9 +117,11 @@
     <button name="days" value="14">2 weeks</button>
     <button name="days" value="30">1 month</button>
     <button name="days" value="60">2 months</button>
+    {{if .Expansion}}<label>Owner {{template "cleanupowner" .}}</label>{{end}}
   </form>
   <form hx-get="/b/{{.Backend}}/i/{{.Instance}}/vehicles/cleanup" hx-target="#cleanup">
     <input name="days" type="number" min="1" max="3650" size="5" placeholder="days" aria-label="Days" required> days <button>Preview</button>
+    {{if .Expansion}}<label>Owner {{template "cleanupowner" .}}</label>{{end}}
   </form>
   {{if .Err}}<p class="flash err">{{.Err}}</p>
   {{else if .Days}}
@@ -123,6 +130,7 @@
     {{if gt .Total (len .Items)}}<p class="flash err">{{.Total}} vehicles have gone unused for {{.Days}} days; the {{len .Items}} longest unused are listed. Delete them, then run the cleanup again for the rest.</p>{{end}}
     <form hx-post="/b/{{.Backend}}/i/{{.Instance}}/vehicles/cleanup" hx-target="#cleanup" hx-confirm="Delete {{len .Items}} vehicles? This cannot be undone.">
       <input type="hidden" name="days" value="{{.Days}}">
+      {{if .Expansion}}<input type="hidden" name="owner" value="{{.Owner}}">{{end}}
       {{range .Items}}<input type="hidden" name="id" value="{{.ID}}">{{end}}
       <div class="scroll"><table>
         <thead><tr><th>Class</th><th>Kind</th><th>Position</th><th>Last driver</th><th>Last driven</th><th>Health</th></tr></thead>
