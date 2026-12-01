@@ -292,9 +292,33 @@ the crew of a car. It also follows the event
 feed (``dzo events -f --json``) for the whole run. It checks the feed for the client's join and
 leave, and for the kill of the player as a death. The probe has a marker file that makes the
 game events happen without a player. It checks for a rifle shot, a death without a killer,
-building, dismantling and destroying a fence, and a flag raised and lowered, each once. Stashes
-need a real dig. The probe mod logs what the player has and, on a
-marker file, seats the player in a new car. It is a test aid and never part of a release. It needs
+building, dismantling and destroying a fence, and a flag raised and lowered, each once. The
+probe also builds a flag kit on a new flag. Each build of a flag part must carry the flag's id.
+That id must be the id of the flag's own marker on the map, because dzo finds the builder of a
+base by it. The probe repairs a built part of the rebuilt house through the repair action. A flag
+has no damage zone for its parts, so the game never offers that repair. A house part has one. The
+repair event must name the part and the house, and it must carry the house's id. That id is the
+id of the house's own marker. The repair must also raise the health of the part. The ``base``
+trigger of the probe makes the last check of the bases list. It builds a flag kit with the
+connected player, because dzo keeps the builder of a base only for a valid Steam ID. The bases of
+the instance must list that flag with the player as its builder, with their Steam ID and name, and
+their build as the last work on it. The bases section of the instance page must also name them as
+the builder of that flag. That check is the browser test ``TestLiveBases``, which
+``scripts/test-client.sh`` runs after the two list checks.
+
+``--restart`` checks that the record of that base survives a restart of the server. At the end
+of the client run the script stops the server with ``SIGTERM``, the way dzo stops one, so that the
+game writes the mission storage. Then it starts ``dzo serve`` again. dzo keeps the markers of the
+last sync and does not drop them when a server goes away, so only a new process proves that a
+marker comes from the new server. The records stay in its database. Then it starts the same server
+again. The flag of the ``base`` trigger must come back: the Flags layer must hold a marker at
+7300 7400. The bases list must hold exactly one entry there, with the same builder, by Steam ID
+and name. The run prints whether the id of the flag changed across the restart, which makes dzo
+move the record to the new id, or stayed. This option needs the client run, because only the real
+player makes a record.
+Stashes need a real dig. The probe mod logs what the player has and, on a marker file, seats the
+player in a new car. It is a test
+aid and never part of a release. It needs
 the Steam DayZ Server tool, the client of the same build, a logged-in Steam and one game at a
 time. On a machine that runs dzo instances, run it elsewhere.
 
@@ -541,6 +565,12 @@ without a browser. The script sets:
 ``DZO_LIVE_PLAYER``
    the client's player name, ``dzotester``; empty with ``--no-client``, which
    skips ``TestLivePlayer``
+
+``DZO_LIVE_BASE_BUILDER``
+   the name of the player who built the flag of the probe's ``base`` trigger. The
+   script sets it for the single ``TestLiveBases`` run after the bases list
+   checks. Without it that test skips, because no flag exists when the other
+   live tests run
 
 What the live run catches that the CI tests did not gets a fake-backed
 regression test in the same commit as the fix. The live tier finds the bug, and

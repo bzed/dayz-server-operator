@@ -28,6 +28,8 @@ import (
 //	DZO_LIVE_DB          the database of that dzo serve, where the test logs the admin 76561198000000077 in
 //	DZO_LIVE_INSTANCE    the instance, t1
 //	DZO_LIVE_PLAYER      the name of the headless client's player; empty without a client
+//	DZO_LIVE_BASE_BUILDER  the player who built the flag the probe's base trigger made; empty unless the bases
+//	                        checks ask for it, which skips TestLiveBases
 
 type liveEnv struct {
 	web      *httptest.Server
@@ -104,6 +106,41 @@ func TestLiveVehiclesAndMap(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return strings.Contains(b.textOf(".leaflet-control-layers-overlays"), "Police cars") && b.count(".mi-wrap") >= 1
 	}, 25*time.Second, 500*time.Millisecond, "the Police cars layer has markers")
+}
+
+// readBaseRow reads the bases table of the instance page and returns the cells of the row that stands near
+// x 7300, where the probe's base trigger built its flag, for the test to judge. The section is a fragment the
+// page fetches on load and then every 15 s, so the row is there once the API has the record.
+const readBaseRow = `(function () {
+  var row = null;
+  document.querySelectorAll("[data-poll][hx-get$='/bases'] table tbody tr").forEach(function (tr) {
+    if (row || tr.cells.length < 6) { return; }
+    var x = parseFloat(tr.cells[4].textContent);
+    if (!(x > 7290 && x < 7310)) { return; }
+    row = { player: tr.cells[1].textContent.trim(), kind: tr.cells[3].textContent.trim() };
+  });
+  return row;
+})()`
+
+// TestLiveBases reads the bases section of the instance page: the flag the probe's base trigger built with the
+// connected player must list that player as its builder (internal/web/bases.go, baseWho).
+func TestLiveBases(t *testing.T) {
+	l := newLiveEnv(t)
+	builder := os.Getenv("DZO_LIVE_BASE_BUILDER")
+	if builder == "" {
+		t.Skip("DZO_LIVE_BASE_BUILDER is empty: the row needs the flag the probe's base trigger built")
+	}
+	b := newBrowserWithin(t, 3*time.Minute)
+	b.run(t, chromedp.Navigate(l.url("")), chromedp.WaitReady("body"))
+
+	var row map[string]string
+	require.Eventually(t, func() bool {
+		row = nil
+		_ = chromedp.Run(b.ctx, chromedp.Evaluate(readBaseRow, &row))
+		return row != nil
+	}, 60*time.Second, time.Second, "the flag the probe built near x 7300 is a row of the bases section")
+	require.Equal(t, "flag", row["kind"], "the row is the flag: %v", row)
+	require.Contains(t, row["player"], builder, "the Player column names the builder of the flag")
 }
 
 func TestLivePlayer(t *testing.T) {

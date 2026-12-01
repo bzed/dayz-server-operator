@@ -5,12 +5,20 @@
 // player has, as one line
 //   DZO-PROBE player <name> items=<count> chemlight=<count> hands=<type> kit=<Type:Part+Part; of the items that carry attachments> transport=<0|1> crew=<vehicle>/<seat0>
 // followed by hp=<health> blood=<blood> gear=<health of the worst item in percent> alive=<0|1>, a file
-// $profile:dzo_probe/hurt injures the first player (health, blood, every item they carry), and a file $profile:dzo_probe/board puts the first player into the driver seat of a new Offroad_02,
-// so dzo-admin's vehicle crew can be checked. The player is the only thing the probe touches.
+// $profile:dzo_probe/hurt injures the first player (health, blood, every item they carry), a file $profile:dzo_probe/board puts the first player into the driver seat of a new Offroad_02,
+// so dzo-admin's vehicle crew can be checked, and a file $profile:dzo_probe/base builds a flag kit with the
+// first player as its builder, so the bases list names them. The player is the only thing the probe touches.
 modded class MissionServer
 {
+	// How many component indices of an object the part lookup below reads. A component index is not
+	// listed anywhere; an index the object does not have gives no names, so the walk just ends there.
+	protected static const int MAX_COMPONENTS = 128;
+
 	protected ref array<Object> m_BareCars;
 	protected EntityAI m_Tunnel;
+	// The rebuilt house of the last "rebuild" trigger: the repair trigger repairs one of its parts. A map
+	// building does not move, and only a house carries the id dzo-admin's "Rebuilt houses" marker has.
+	protected EntityAI m_Rebuilt;
 
 	override void OnInit()
 	{
@@ -70,6 +78,11 @@ modded class MissionServer
 		{
 			DeleteFile("$profile:dzo_probe/rebuildwell");
 			DZOProbeRebuild(true);
+		}
+		if (FileExist("$profile:dzo_probe/rebuildrepair"))
+		{
+			DeleteFile("$profile:dzo_probe/rebuildrepair");
+			DZOProbeRebuildRepair();
 		}
 		if (FileExist("$profile:dzo_probe/tunnel"))
 		{
@@ -135,6 +148,11 @@ modded class MissionServer
 			{
 				DeleteFile("$profile:dzo_probe/board");
 				DZOProbeBoard(p);
+			}
+			if (FileExist("$profile:dzo_probe/base"))
+			{
+				DeleteFile("$profile:dzo_probe/base");
+				DZOProbeBase(p);
 			}
 			array<EntityAI> items = new array<EntityAI>;
 			p.GetInventory().EnumerateInventory(InventoryTraversalType.PREORDER, items);
@@ -252,12 +270,158 @@ modded class MissionServer
 				break;
 		}
 		Print("DZO-PROBE rebuild: " + b + " built " + built);
+		// The repair trigger works on the house: a well has its own layer and id, and the check looks for the
+		// house's marker.
+		if (!well)
+			m_Rebuilt = b;
 		foreach (string pname, ConstructionPart p : parts)
 		{
 			string zone;
 			DamageSystem.GetDamageZoneFromComponentName(b, p.GetPartName(), zone);
 			Print("DZO-PROBE rebuild part " + pname + "/" + p.GetPartName() + " built=" + p.IsBuilt().ToString() + " decay=" + p.CanPartDecay().ToString() + " rate=" + p.GetPartDecayRate().ToString() + " floor=" + p.GetPartDecayThreshold().ToString() + " zone=" + zone + " hp=" + b.GetHealth(zone, "Health").ToString() + "/" + b.GetMaxHealth(zone, "Health").ToString());
 		}
+	}
+
+	// The component index of a built part, the way the repair action's target carries it: vanilla
+	// ActionRepairPart and dzo-admin's hook take the first component name of the index that is a
+	// constructed part of the target, so this does the same and keeps the index only for that part.
+	// There is no lookup from a part name to an index, so the indices are read one after the other.
+	int ComponentOf(EntityAI ent, ConstructionBase con, string part)
+	{
+		array<string> names = new array<string>();
+		for (int i = 0; i < MAX_COMPONENTS; i++)
+		{
+			names.Clear();
+			if (ent.GetActionComponentNameList(i, names) < 0)
+				continue;
+			foreach (string name : names)
+			{
+				if (!con.IsPartConstructed(name))
+					continue;
+				if (name == part)
+					return i;
+				break; // the index names another part: the action would report that one
+			}
+		}
+		return -1;
+	}
+
+	// What the indices of an object hold, for the script log when no index names the part.
+	string Components(EntityAI ent)
+	{
+		string line = "";
+		array<string> names = new array<string>();
+		for (int i = 0; i < 8; i++)
+		{
+			names.Clear();
+			ent.GetActionComponentNameList(i, names);
+			line = line + i.ToString() + "=" + names.Count().ToString() + ":";
+			foreach (string name : names)
+				line = line + name + ",";
+			line = line + " ";
+		}
+		return line;
+	}
+
+	// A part of the rebuilt house repaired through the action itself, so that dzo-admin's modded
+	// ActionRepairPart.OnFinishProgressServer runs and reports it. A house part has a damage zone, so vanilla
+	// offers the repair to a player who stands at the house with a tool and the materials it takes; the
+	// character here does the same without a keyboard. The part is damaged first, or the repair would change
+	// nothing.
+	void DZOProbeRebuildRepair()
+	{
+		BuildingBase b = BuildingBase.Cast(m_Rebuilt);
+		ConstructionBase con;
+		if (!b || !Class.CastTo(con, b.GetConstructionBasic()))
+		{
+			Print("DZO-PROBE rebuildrepair: no rebuilt house, touch $profile:dzo_probe/rebuild first");
+			return;
+		}
+		// A part that is built and has a damage zone: the repair reads the zone of the part, and a part that
+		// is not built cannot be repaired.
+		map<string, ref ConstructionPart> parts = con.GetConstructionParts();
+		string name = "";
+		ConstructionPart part;
+		string zone = "";
+		foreach (string pname, ConstructionPart p : parts)
+		{
+			string z;
+			if (!p || p.IsUtilityPart() || !p.IsBuilt())
+				continue;
+			if (!DamageSystem.GetDamageZoneFromComponentName(b, p.GetPartName(), z) || z == "")
+				continue;
+			name = pname;
+			part = p;
+			zone = z;
+			break;
+		}
+		if (!part)
+		{
+			Print("DZO-PROBE rebuildrepair: no built part with a damage zone");
+			return;
+		}
+		// A hammer is the tool a player repairs a part with, and a character without an identity spawns with
+		// nothing, so it comes into the hands.
+		vector at = b.GetPosition() + "4 0 0";
+		at[1] = GetGame().SurfaceY(at[0], at[2]);
+		PlayerBase player = PlayerBase.Cast(GetGame().CreatePlayer(null, "SurvivorM_Mirek", at, 0, "NONE"));
+		if (!player)
+		{
+			Print("DZO-PROBE rebuildrepair: no character");
+			return;
+		}
+		ItemBase hammer = ItemBase.Cast(player.GetHumanInventory().CreateInHands("Hammer"));
+		if (!hammer)
+		{
+			Print("DZO-PROBE rebuildrepair: no hammer in the hands");
+			return;
+		}
+		// A player brings the materials a repair consumes (15% of what the part is built from, at least one)
+		// and puts them in while building; they sit in the building, not in the player, so they go in here.
+		string mats = "";
+		array<ref ConstructionMaterialData> needed = part.GetMaterialsData();
+		if (needed)
+		{
+			foreach (ConstructionMaterialData d : needed)
+			{
+				if (d.m_MaterialQuantity == 0.0)
+					continue; // the part ignores the quantity: nothing to bring
+				if (d.m_SkipOnRepair)
+				{
+					mats = mats + d.m_MaterialType + "=skipped ";
+					continue;
+				}
+				float need = Math.Max(Math.Floor(d.m_MaterialQuantity * ConstructionBase.REPAIR_MATERIAL_PERCENTAGE), 1);
+				ItemBase have = ItemBase.Cast(b.FindAttachmentBySlotName(d.m_MaterialSlotName));
+				if (!have)
+					have = ItemBase.Cast(b.GetInventory().CreateAttachmentEx(d.m_MaterialType, d.m_MaterialSlotID));
+				if (have && have.HasQuantity() && have.GetQuantity() < need)
+					have.SetQuantity(need);
+				mats = mats + d.m_MaterialType + "=" + have + " ";
+			}
+		}
+		// Badly damaged: one repair raises the zone by one health level, and it is away from the boundaries
+		// the health levels are read at.
+		b.SetHealthLevel(GameConstants.STATE_BADLY_DAMAGED, zone);
+		int comp = ComponentOf(b, con, part.GetPartName());
+		// Vanilla's own condition for the action (ActionRepairPart.RepairCondition -> ConstructionBase.
+		// CanRepairPart): the zone is damaged, the part can be repaired and the materials are there.
+		bool can = con.CanRepairPart(part.GetPartName(), hammer, player, false);
+		float before = b.GetHealth(zone, "Health");
+		if (comp < 0)
+		{
+			Print("DZO-PROBE rebuildrepair: " + name + " zone " + zone + " can=" + can.ToString() + " has no component index, indices " + Components(b));
+			return;
+		}
+		ActionRepairPart repair = new ActionRepairPart();
+		ActionData data = repair.CreateActionData();
+		data.m_Player = player;
+		data.m_MainItem = hammer;
+		data.m_Target = new ActionTarget(b, null, comp, vector.Zero, 0.0);
+		repair.OnFinishProgressServer(data);
+		Print("DZO-PROBE rebuildrepair: " + name + " zone " + zone + " can=" + can.ToString() + " hp " + before.ToString() + " -> " + b.GetHealth(zone, "Health").ToString() + "/" + b.GetMaxHealth(zone, "Health").ToString());
+		if (!can)
+			Print("DZO-PROBE rebuildrepair: " + name + " is not offered to the player: materials '" + mats + "' level " + b.GetHealthLevel(zone) + " component " + comp);
 	}
 
 	// 1.30: a parked motorbike, for dzo-admin's vehicle list.
@@ -363,5 +527,27 @@ modded class MissionServer
 		}
 		p.StartCommand_Vehicle(car, 0, 0);
 		Print("DZO-PROBE board: " + p.GetIdentity().GetName() + " into " + car.GetType());
+	}
+
+	// A base with a builder: dzo records who built a flag part only for a valid Steam ID
+	// (moderation.ValidSteamID), and only a connected player has one, so the flag kit goes up with the client's
+	// own player as the builder. The flag stands at 7300 7400, away from the other probe objects.
+	void DZOProbeBase(PlayerBase p)
+	{
+		vector at = Vector(7300, GetGame().SurfaceY(7300, 7400), 7400);
+		TerritoryFlag flag = TerritoryFlag.Cast(GetGame().CreateObjectEx("TerritoryFlag", at, ECE_PLACE_ON_SURFACE));
+		if (!flag)
+		{
+			Print("DZO-PROBE base: no flag");
+			return;
+		}
+		ConstructionBase cons = flag.GetConstruction();
+		if (!cons)
+		{
+			Print("DZO-PROBE base: " + flag + " has no construction");
+			return;
+		}
+		// The parts go up in the order the parts ask for (see DZOProbeFeed.BuildKit).
+		Print("DZO-PROBE base: " + flag + " " + p.GetIdentity().GetName() + " parts " + DZOProbeFeed.BuildKit(cons, p));
 	}
 }

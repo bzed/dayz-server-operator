@@ -6,12 +6,15 @@
 # with dzo-admin (and the probe servermod testmods/dzo-client-probe), a real `dzo serve`, and the
 # DayZ client started headless (the dayz-dev skill's scripts). Checks, through `dzo player|vehicle`:
 #   players state, message (three styles, notification fields, expansion refused), teleport, refusal while in a vehicle, spawn_item into the
-#   inventory, the hands and the ground (with a class watch rule on the item), an unknown class, and
-#   the crew of a vehicle.
+#   inventory, the hands and the ground (with a class watch rule on the item), an unknown class, the
+#   crew of a vehicle, and the bases list: the flag kit the client's player built is listed with them as
+#   its builder, with their build as the last work on it, and the bases section of the instance page names
+#   them as the builder of that flag.
 # Needs, on a machine that does not run dzo instances: the Steam DayZ Server tool (stable 223350, or
 # --exp 1042420), the DayZ client of the same build, a running logged-in Steam, sway, and the dayz-dev
 # skill's scripts (DAYZ_DEV_SCRIPTS, default ~/.claude/skills/dayz-dev/scripts). One game at a time.
-# --no-client runs only the checks that need no player (motorbike, event scan, territory flags and their raise) and starts no
+# --no-client runs only the checks that need no player (motorbike, event scan, territory flags and their raise, the
+# build of a flag part with the flag's oid, the repair of a rebuilt house part with the house's oid) and starts no
 # game, so it can run while a DayZ client is open. With --expansion it also loads Expansion and checks an Expansion
 # territory (made by the probe on the server, no client needed).
 # --bans runs the server with BattlEye and captures how its bans.txt behaves (ban spike V1).
@@ -25,11 +28,14 @@
 # vehicle list only says where the server has it.
 # --old-mod runs the dzo-admin that main pins (before the message ways) with this dzo, as on a host whose
 # instances were not restarted yet, and checks that the notification the restart countdown sends still arrives.
-# Usage: scripts/test-client.sh [--exp] [--keep] [--no-client] [--bans] [--expansion] [--bike-view] [--old-mod]
+# --restart stops the server at the end of the client run (so that the game writes its mission storage), starts it
+# again and checks that the flag the player built is back in the game, listed once in the bases list with the same
+# builder. It needs the client run: only the real player makes a record (see the bases checks).
+# Usage: scripts/test-client.sh [--exp] [--keep] [--no-client] [--bans] [--expansion] [--bike-view] [--old-mod] [--restart]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 dev=${DAYZ_DEV_SCRIPTS:-$HOME/.claude/skills/dayz-dev/scripts}
-exp=() keep=0 noclient=0 bans=0 expansion=0 bikeview=0 oldmod=0 product=stable
+exp=() keep=0 noclient=0 bans=0 expansion=0 bikeview=0 oldmod=0 restart=0 product=stable
 for a in "$@"; do
 	case $a in
 	--exp) exp=(-e) product=experimental ;;
@@ -39,9 +45,16 @@ for a in "$@"; do
 	--expansion) expansion=1 ;;
 	--bike-view) bikeview=1 ;;
 	--old-mod) oldmod=1 ;;
-	*) echo "usage: $0 [--exp] [--keep] [--no-client] [--bans] [--expansion] [--bike-view] [--old-mod]" >&2; exit 2 ;;
+	--restart) restart=1 ;;
+	*) echo "usage: $0 [--exp] [--keep] [--no-client] [--bans] [--expansion] [--bike-view] [--old-mod] [--restart]" >&2; exit 2 ;;
 	esac
 done
+# --restart reads the record of the flag the connected player built, and it runs at the end of the plain client
+# run: a stage that leaves earlier (--no-client, --bans, --expansion, --old-mod) would skip it without a word.
+if [ "$restart" = 1 ] && { [ "$noclient" = 1 ] || [ "$bans" = 1 ] || [ "$expansion" = 1 ] || [ "$oldmod" = 1 ]; }; then
+	echo "--restart needs the plain client run (the record needs the real player, and the checks come last)" >&2
+	exit 2
+fi
 [ -x "$dev/dayz-client-headless.sh" ] || { echo "dayz-dev scripts not found in $dev (DAYZ_DEV_SCRIPTS)" >&2; exit 2; }
 [ "$noclient" = 1 ] || "$dev/dayz-client-headless.sh" status >&2 || { echo "a DayZ client is running; one game at a time" >&2; exit 2; }
 
@@ -434,6 +447,37 @@ verdict "rebuilt: the ttl is the time until decay reaches the floor (70% of 2500
 s=0
 curl -s -H "Authorization: Bearer $(cat "$work/api.token")" "http://127.0.0.1:$api/api/v1/instances/t1/layers" | grep -o '{[^{}]*"name":"Rebuilt houses"[^{}]*}' | grep -q '"visibility":"operator"' || s=1
 verdict "rebuilt: the Rebuilt houses layer is defined for operators" $s
+# A built part of that house repaired through the action itself, as vanilla offers it to a player who stands
+# there with a hammer and the materials it takes: the repair event names the part, the house and the house's
+# id, which is the id of its marker, so dzo shows the repair on that house. It comes after the marker's props
+# above, which read the weakest part at 100%: the repair damages the part first.
+rid=$(rb | sed -n 's/.*"id":"\([^"]*\)".*/\1/p' | head -1)
+rtype=$(rb | sed -n 's/.*"k":"type","v":"\([^"]*\)".*/\1/p' | head -1)
+touch "$tree/profiles/dzo_probe/rebuildrepair"
+s=0
+waitfor 40 "grep -q 'DZO-PROBE rebuildrepair: .* hp ' '$script'" || s=1
+# The event reaches dzo with the next sync of the mod's feed (ev counts the feed's kinds only further down, so
+# these read the file).
+waitfor 40 "grep -q '\"kind\":\"repair\"' '$work/events.jsonl'" || s=1
+repairs=$(grep -c '"kind":"repair"' "$work/events.jsonl" || true)
+rrep=$(grep '"kind":"repair"' "$work/events.jsonl" || true)
+[ "$repairs" = 1 ] || s=1
+grep -Eq '"object":"[a-z0-9_]+"' <<<"$rrep" || s=1
+grep -qF "\"text\":\"$rtype\"" <<<"$rrep" || s=1
+grep -qF "\"oid\":\"$rid\"" <<<"$rrep" || s=1
+[ "$s" = 0 ] || { echo "$rrep" >&2; rb >&2; grep 'DZO-PROBE rebuildrepair' "$script" >&2; }
+verdict "rebuilt: a repair of a house part is reported with the house's oid" $s
+# And the repair did something: vanilla raises the zone by one health level, so the probe's own line has more
+# health after the repair than before it.
+rr=$(grep 'DZO-PROBE rebuildrepair: ' "$script" | grep ' hp ' | tail -1 || true)
+before=$(sed -n 's/.* hp \([0-9.]*\) ->.*/\1/p' <<<"$rr")
+after=$(sed -n 's/.* hp [0-9.]* -> \([0-9.]*\)\/.*/\1/p' <<<"$rr")
+s=1
+if [ -n "$before" ] && [ -n "$after" ]; then
+	awk -v b="$before" -v a="$after" 'BEGIN{exit !(a > b)}' && s=0
+fi
+[ "$s" = 0 ] || grep 'DZO-PROBE rebuildrepair' "$script" >&2
+verdict "rebuilt: the repair raised the part's health" $s
 # A well, when the game has one that can be rebuilt (Land_WaterWell_Brick does in 1.30).
 touch "$tree/profiles/dzo_probe/rebuildwell"
 s=0
@@ -515,6 +559,18 @@ s=0; [ "$(ev '"kind":"destroy".*"object":"wall_base_down"')" = 1 ] && [ "$(ev '"
 verdict "event feed: a raid is one destroy, the parts that fall with it are not reported" $s
 s=0; [ "$(ev '"kind":"flag_raised"')" = 1 ] && [ "$(ev '"kind":"flag_lowered"')" = 1 ] || s=1
 verdict "event feed: a flag raised and lowered" $s
+# A flag kit built by the probe at 7250 7200 with the identity-less character: every part's build event
+# names the flag's own id, and that id is the id of the Flags marker at the kit's place. dzo records a
+# builder by it, so an event without it (or with an id no marker has) makes a base nobody finds.
+fev() { grep '"kind":"build"' "$work/events.jsonl" | grep '"text":"TerritoryFlag"'; }
+foid=$(fev | grep -o '"oid":"[^"]*"' | sed -e 's/^"oid":"//' -e 's/"$//' | sort -u || true)
+s=1
+if [ "$(fev | wc -l)" -ge 1 ] && [ "$(fev | grep -c '"oid":"' || true)" = "$(fev | wc -l)" ] && [ "$(printf '%s\n' "$foid" | grep -c . || true)" = 1 ]; then
+	# The markers come with their own sync, a little after the events.
+	for _ in $(seq 10); do fl | grep -F "\"id\":\"$foid\"" | grep -Eq '"x":72[45][0-9]' && { s=0; break; }; sleep 3; done
+fi
+[ "$s" = 0 ] || { fev >&2; fl >&2; }
+verdict "event feed: a flag part build carries the flag's oid" $s
 if [ "$expansion" = 1 ]; then
 	s=0; [ "$(ev '"kind":"kill".*"target_name":"AI \\"[^"\\]+\\"( \([A-Za-z ]+\))?".*"target_ai":true')" -ge 1 ] || s=1
 	[ "$s" = 0 ] || grep '"target_ai"' "$work/events.jsonl" >&2
@@ -607,12 +663,30 @@ chmod 600 "$work/web.token"
 dzo() { "$work/dzo" "$@" --config "$work/config.yaml" --token-file "$work/api.token"; }
 
 start_serve() {
-	"$work/dzo" serve --config "$work/config.yaml" >"$work/serve.log" 2>&1 &
-	pids+=($!)
+	"$work/dzo" serve --config "$work/config.yaml" >>"$work/serve.log" 2>&1 &
+	servepid=$!
+	pids+=("$servepid")
 	# The event feed of the whole run, as `dzo events -f --json` prints it, started once the API answers.
 	waitfor 30 "curl -sf http://127.0.0.1:$api/healthz >/dev/null"
 	"$work/dzo" events t1 -f --json -n 1000 --config "$work/config.yaml" --token-file "$work/api.token" >"$work/events.jsonl" 2>"$work/events.err" &
 	pids+=($!)
+}
+# start_server <log>: starts the DayZServer in the tree, waits for the mission and sets server (the pid of this
+# start), script and adm (the newest logs of this start). --restart starts it a second time and gives that start
+# its own log: the wait below reads the mission line, which the log of the first start already holds.
+start_server() {
+	local log="$1"
+	(cd "$tree" && ulimit -c 0 && exec ./DayZServer -config=serverDZ.cfg -profiles=profiles \
+		"${modargs[@]}" "-servermod=@dzo-admin;@dzo-client-probe;@dzo-garage-probe" -port="$game" -nosplash -nopause -dologs -adminlog "${beargs[@]}") >"$log" 2>&1 &
+	server=$!
+	pids+=("$server")
+	until grep -q 'CREATED -> CONNECTED' "$log" 2>/dev/null; do
+		sleep 2
+		kill -0 "$server" 2>/dev/null || { echo "server died" >&2; tail -20 "$log" >&2; exit 2; }
+	done
+	sleep 8
+	script=$(ls "$tree"/profiles/script_*.log | tail -1)
+	adm=$(ls "$tree"/profiles/*.ADM | tail -1)
 }
 # feed_has <kind> <field> <value> [<field> <value>]: the event feed has such an event.
 feed_has() { grep -Eq "\"kind\":\"$1\".*\"$2\":\"$3\"${4:+.*\"$4\":\"$5\"}" "$work/events.jsonl"; }
@@ -681,18 +755,8 @@ if [ "$bikeview" = 1 ]; then
 fi
 beargs=()
 [ "$bans" = 1 ] && beargs=("-BEpath=$tree/profiles/battleye")
-(cd "$tree" && ulimit -c 0 && exec ./DayZServer -config=serverDZ.cfg -profiles=profiles \
-	"${modargs[@]}" "-servermod=@dzo-admin;@dzo-client-probe;@dzo-garage-probe" -port="$game" -nosplash -nopause -dologs -adminlog "${beargs[@]}") >"$work/server.log" 2>&1 &
-server=$!
-pids+=("$server")
 echo "== $product server $srv, game port $game, work dir $work"
-until grep -q 'CREATED -> CONNECTED' "$work/server.log" 2>/dev/null; do
-	sleep 2
-	kill -0 "$server" 2>/dev/null || { echo "server died" >&2; tail -20 "$work/server.log" >&2; exit 2; }
-done
-sleep 8
-script=$(ls "$tree"/profiles/script_*.log | tail -1)
-adm=$(ls "$tree"/profiles/*.ADM | tail -1)
+start_server "$work/server.log"
 # The experimental server logs 'Leaked BunkerBroadcastManager' without any mod.
 s=0
 grep -E 'SCRIPT +\(E\)' "$script" | grep -qv 'BunkerBroadcast' && s=1
@@ -1002,6 +1066,35 @@ waitfor 30 "curl -s -H 'Authorization: Bearer $(cat "$work/api.token")' http://1
 verdict "vehicle record: the last driver is kept" $s
 
 server_tests
+# The builder of a base, with the real player: dzo records a builder only for a valid Steam ID
+# (moderation.ValidSteamID), so the probe's "base" trigger builds the flag kit with dzotester, and the bases
+# of the instance must list that flag with them as its builder and their build as the last work on it. The
+# record comes with the next syncs: the events every 5 s, the markers every 10 s.
+bases() { curl -s -H "Authorization: Bearer $(cat "$work/api.token")" "http://127.0.0.1:$api/api/v1/instances/t1/bases"; }
+bid=$(dzo player list t1 | awk '/dzotester/{print $1}')
+bname=$(dzo player list t1 | awk '/dzotester/{print $2}')
+touch "$tree/profiles/dzo_probe/base"
+s=0
+waitfor 120 "grep -q 'DZO-PROBE base: ' '$script' && curl -s -H 'Authorization: Bearer $(cat "$work/api.token")' http://127.0.0.1:$api/api/v1/instances/t1/bases | jq -e --arg id '$bid' --arg n '$bname' '.[] | select(.type == \"TerritoryFlag\" and ((.x - 7300) | fabs) < 10 and .built_by.steam_id == \$id and .built_by.name == \$n)' >/dev/null" || s=1
+[ "$s" = 0 ] || { bases >&2; grep 'DZO-PROBE base' "$script" >&2; }
+verdict "bases: the player's flag is listed with the player as builder ($bname, $bid)" $s
+s=0
+waitfor 60 "curl -s -H 'Authorization: Bearer $(cat "$work/api.token")' http://127.0.0.1:$api/api/v1/instances/t1/bases | jq -e --arg id '$bid' '.[] | select(.type == \"TerritoryFlag\" and ((.x - 7300) | fabs) < 10 and .work_kind == \"build\" and .worked_by.steam_id == \$id)' >/dev/null" || s=1
+[ "$s" = 0 ] || bases >&2
+verdict "bases: the last work on it is the player's build" $s
+# The entry as the API lists it, so the log of a run shows what dzo joined: the flag's marker, its record and
+# the player behind it.
+bases | jq -c --arg id "$bid" '.[] | select(.type == "TerritoryFlag" and ((.x - 7300) | fabs) < 10)' | sed -n 1p >&2 || true
+# The bases section of the instance page, in the browser: internal/web/live_test.go logs the admin in and reads
+# the row of that flag, which must name the player as its builder. It runs alone here, because web_tests ran
+# before the probe built the flag, and the test skips without DZO_LIVE_BASE_BUILDER: a skipped test is no check.
+s=0
+DZO_LIVE_API="http://127.0.0.1:$api" DZO_LIVE_TOKEN_FILE="$work/web.token" DZO_LIVE_DB="$work/data/db/dzo.sqlite" \
+	DZO_LIVE_INSTANCE=t1 DZO_LIVE_PLAYER=dzotester DZO_LIVE_BASE_BUILDER="$bname" \
+	go test -tags 'e2e live' -v -count=1 -run '^TestLiveBases$' ./internal/web/ >"$work/base-web.log" 2>&1 || s=$?
+grep -q -- '--- PASS: TestLiveBases' "$work/base-web.log" || s=1
+[ "$s" = 0 ] || cat "$work/base-web.log" >&2
+verdict "bases: the web page shows the builder ($bname)" $s
 # Heal, fix gear and kill, last: a dead player cannot be used for anything after.
 # pfield reads a number of the probe's latest player line; waitpf waits (30 s) for "<field> <test> <value>".
 id=$(dzo player list t1 | awk '/dzotester/{print $1}') # server_tests reuses the variable
@@ -1051,6 +1144,111 @@ s=0
 [ -z "$(grep -o '"seq":[0-9]*' "$work/events.jsonl" | sort | uniq -d | head -1)" ] || s=1
 verdict "event feed: the mod's sequence numbers never repeat (a resent batch counts once)" $s
 echo "SKIP event feed: chat (the headless client cannot type; BattlEye is off here, chat is covered by the unit tests)"
+
+# --restart: the record of the player's base survives a restart of the server. The game writes its mission
+# storage when it stops, and it loads the flag from it at the next start, so the run stops the server (SIGTERM,
+# the way dzo stops one; there is no RCon here, BattlEye is off) and starts it again.
+# dzo keeps the marker list of the last sync and does not drop it when a server goes away, so a flag marker
+# found after the restart could be the stale one from before it. dzo serve is therefore started again as well,
+# which empties that list (the records stay in its database), and this pins the marker list for the checks below.
+fmark() { mkl Flags | jq -c 'select(((.x - 7300) | fabs) < 10 and ((.z - 7400) | fabs) < 10)'; }
+brec() { bases | jq -c '[.[] | select(.type == "TerritoryFlag" and ((.x - 7300) | fabs) < 10)]'; }
+# stime: the time of the newest file of the mission storage, which the game's save of the stop moves on.
+sdata=$tree/mpmissions/dayzOffline.chernarusplus/storage_1/data
+stime() { find "$sdata" -name '*.bin' -printf '%T@\n' 2>/dev/null | cut -d. -f1 | sort -n | tail -1; }
+restart_tests() {
+	local before after entry oldid oldby m mid list s
+	entry=$(brec)
+	oldid=$(jq -r '.[0].id // ""' <<<"$entry")
+	oldby=$(jq -r '.[0].built_by.steam_id // ""' <<<"$entry")
+	echo "restart: the base before the restart: $entry" >&2
+	if [ -z "$oldid" ]; then
+		bad "restart: the base record before the stop (no flag at 7300 7400 in the bases list)"
+		return
+	fi
+	# Stop the server so that it saves: the files of the tree tell a stop that wrote them from one that did
+	# not, and a save that never happened shows in the flag checks below as well.
+	before=$(stime)
+	echo "restart: stopping the server ($server), the newest storage file was written at $before" >&2
+	kill -TERM "$server" 2>/dev/null || true
+	# The game ends the mission and writes the storage, and the process can then hold on in its Steam API
+	# threads (dayz-dev skill, "Listing and stopping test servers"): the wait is bounded and the leftover is
+	# killed, which the storage check tells apart from a stop that saved nothing.
+	for _ in $(seq 60); do kill -0 "$server" 2>/dev/null || break; sleep 2; done
+	if kill -0 "$server" 2>/dev/null; then
+		echo "restart: the server is still there after 120 s, killing it" >&2
+		kill -KILL "$server" 2>/dev/null || true
+		for _ in $(seq 10); do kill -0 "$server" 2>/dev/null || break; sleep 1; done
+	fi
+	after=$(stime)
+	echo "restart: the newest storage file was written at $after" >&2
+	s=1
+	if [ -z "$before" ]; then
+		[ -n "$after" ] && s=0 # the first save of this tree: the stop made it
+	elif [ -n "$after" ] && [ "$after" -gt "$before" ]; then
+		s=0
+	fi
+	[ "$s" = 0 ] || find "$sdata" -name '*.bin' -printf '%TY-%Tm-%Td %TH:%TM %p\n' 2>/dev/null >&2
+	verdict "restart: the server wrote its storage when it stopped" $s
+	# A new dzo serve for an empty marker list; the tokens of the run are in its database, so the API and the
+	# checks come back unchanged. The event feed of the run is over with the old process, and nothing below
+	# reads it.
+	kill "$servepid" 2>/dev/null || true
+	for _ in $(seq 60); do kill -0 "$servepid" 2>/dev/null || break; sleep 1; done
+	s=0
+	kill -0 "$servepid" 2>/dev/null && s=1
+	"$work/dzo" serve --config "$work/config.yaml" >>"$work/serve.log" 2>&1 &
+	servepid=$!
+	pids+=("$servepid")
+	waitfor 30 "curl -sf http://127.0.0.1:$api/healthz >/dev/null" || s=1
+	[ -z "$(mkl Flags)" ] || s=1
+	[ "$s" = 0 ] || tail -20 "$work/serve.log" >&2
+	verdict "restart: dzo starts over, so a Flags marker after this comes from the new server" $s
+	# The same server again: the mission loads the flag from its storage and dzo-admin marks it again.
+	echo "== the same server again, log $work/server2.log" >&2
+	start_server "$work/server2.log"
+	s=1
+	m=
+	for _ in $(seq 40); do
+		m=$(fmark)
+		[ -n "$m" ] && { s=0; break; }
+		sleep 6
+	done
+	[ "$s" = 0 ] || { echo "restart: the new script log is $script" >&2; mkl Flags >&2; }
+	verdict "restart: the player's flag is back in the game" $s
+	# The record comes with the marker: dzo keeps it under the id of the flag, so an entry with its builder at
+	# the marker's current id is a record dzo moved with the flag (or kept, when the game kept the id).
+	mid=$(jq -r '.id // ""' <<<"$m")
+	list=$(brec)
+	s=0
+	[ "$(jq length <<<"$list")" = 1 ] || s=1
+	jq -e --arg by "$oldby" --arg nm "$bname" --arg id "$mid" \
+		'.[0] | .built_by.steam_id == $by and .built_by.name == $nm and .id == $id' <<<"$list" >/dev/null || s=1
+	[ "$s" = 0 ] || { echo "$list" >&2; bases >&2; }
+	verdict "restart: the base record is kept, once, with its builder ($bname, $oldby)" $s
+	# The id of the flag tells whether the game gave it a new one across the restart (dzo moves the record to
+	# the new marker id then) or kept it. The flag of the base trigger carries its persistent id already before
+	# the restart, so this run reads unchanged, and the re-key path stays untested by the game.
+	if [ -z "$mid" ]; then
+		echo "restart: no flag marker after the restart, the record stays at $oldid"
+	elif [ "$mid" = "$oldid" ]; then
+		echo "restart: flag id $oldid -> $mid (unchanged)"
+	else
+		echo "restart: flag id $oldid -> $mid (re-keyed)"
+	fi
+	# And the bases section of the instance page, which internal/web/live_test.go reads: it is cheap (the test
+	# of the same run) and the row is what an operator sees after the restart.
+	s=0
+	DZO_LIVE_API="http://127.0.0.1:$api" DZO_LIVE_TOKEN_FILE="$work/web.token" DZO_LIVE_DB="$work/data/db/dzo.sqlite" \
+		DZO_LIVE_INSTANCE=t1 DZO_LIVE_PLAYER=dzotester DZO_LIVE_BASE_BUILDER="$bname" \
+		go test -tags 'e2e live' -v -count=1 -run '^TestLiveBases$' ./internal/web/ >"$work/base-web2.log" 2>&1 || s=$?
+	grep -q -- '--- PASS: TestLiveBases' "$work/base-web2.log" || s=1
+	[ "$s" = 0 ] || cat "$work/base-web2.log" >&2
+	verdict "restart: the web page shows the builder after the restart ($bname)" $s
+}
+if [ "$restart" = 1 ]; then
+	restart_tests
+fi
 
 echo "== $pass passed, $fail failed"
 [ "$fail" = 0 ]

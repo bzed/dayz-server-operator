@@ -3,12 +3,58 @@
 
 // Test aid, never for production: makes the game events dzo-admin's event feed reports happen without a
 // player at the keyboard (see scripts/test-client.sh). The players are characters without an identity, so
-// the events are told apart by their positions: the kill is at 7100 7000, the base at 7000 7200.
+// the events are told apart by their positions: the kill is at 7100 7000, the base at 7000 7200, the
+// flag kit at 7250 7200.
 class DZOProbeFeed
 {
 	protected static PlayerBase Spawn(string type, vector at)
 	{
 		return PlayerBase.Cast(GetGame().CreatePlayer(null, type, at, 0, "NONE"));
+	}
+
+	// Builds every part of a construction that is not a utility part, with the given player as its builder, and
+	// returns the names of the parts it built. A part goes up only on the parts it needs (the config's
+	// required_parts: base, then support, then pole), which is the other way round from the map's order, so a
+	// part waits until the parts under it are built.
+	static string BuildKit(ConstructionBase cons, Man builder)
+	{
+		map<string, ref ConstructionPart> parts = cons.GetConstructionParts();
+		int todo = 0;
+		foreach (string name, ConstructionPart part : parts)
+		{
+			if (!part.IsUtilityPart())
+				todo++;
+		}
+		string built = "";
+		while (todo > 0)
+		{
+			int round = 0;
+			foreach (string readyName, ConstructionPart readyPart : parts)
+			{
+				if (readyPart.IsUtilityPart() || readyPart.IsBuilt())
+					continue;
+				bool ready = true;
+				array<string> needs = readyPart.GetRequiredParts();
+				if (needs)
+				{
+					foreach (string need : needs)
+					{
+						ConstructionPart below = parts.Get(need);
+						if (below && !below.IsBuilt() && !below.IsUtilityPart())
+							ready = false;
+					}
+				}
+				if (!ready)
+					continue;
+				cons.BuildPartServerEx(builder, readyName, AT_BUILD_PART);
+				built = built + readyName + " ";
+				round++;
+				todo--;
+			}
+			if (round == 0)
+				break; // nothing became ready: a part needs a part the object does not have
+		}
+		return built;
 	}
 
 	static void Run()
@@ -64,6 +110,22 @@ class DZOProbeFeed
 			flag.AnimateFlagEx(1, killer);
 		}
 		Print("DZO-PROBE feed: flag " + flag);
+
+		// A flag kit built part by part by a character without an identity: dzo-admin gives every build
+		// of a flag part the flag's own id (DZOAdminFlags.FlagId), which dzo records as the builder's
+		// base. The flag stands at 7250 7200, away from the other probe objects.
+		vector kitAt = Vector(7250, GetGame().SurfaceY(7250, 7200), 7200);
+		TerritoryFlag kit = TerritoryFlag.Cast(GetGame().CreateObjectEx("TerritoryFlag", kitAt, ECE_PLACE_ON_SURFACE));
+		if (kit && killer)
+		{
+			ConstructionBase kcons = kit.GetConstruction();
+			if (kcons)
+				Print("DZO-PROBE feed: flagkit " + kit + " parts " + BuildKit(kcons, killer));
+			else
+			{
+				Print("DZO-PROBE feed: flagkit " + kit + " has no construction");
+			}
+		}
 
 		Print("DZO-PROBE feed: done");
 	}
