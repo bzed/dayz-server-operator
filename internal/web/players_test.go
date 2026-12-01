@@ -408,3 +408,33 @@ func TestPlayerListHeadersSort(t *testing.T) {
 	_, body, _ = e.get("/b/main/players?sort=bogus")
 	assert.Contains(t, body, `aria-sort="descending"><a class="sort" href="/b/main/players?sort=last"`, "an unknown column falls back to the default")
 }
+
+// An online player in the global list names the instances they are on, and each instance links the map there.
+func TestPlayerListLinksTheMapOfOnlinePlayers(t *testing.T) {
+	e, st, _ := playerSetup(t, api.RoleModerator)
+	seedPlayer(t, st, webSteam, "Online Olga", time.Now().Add(-time.Hour))
+	seedPlayer(t, st, "76561198000000002", "Gone Gus", time.Now().Add(-2*time.Hour))
+	require.NoError(t, st.PlayerLeft(t.Context(), "alpha", "76561198000000002", time.Now().Add(-time.Hour)))
+
+	_, body, _ := e.get("/b/main/players")
+	assert.Contains(t, body, `href="/b/main/i/alpha/map?name=Online&#43;Olga&amp;player=`+webSteam+`"`)
+	assert.Contains(t, body, `title="Show on the map of alpha"`)
+	assert.Equal(t, 1, strings.Count(body, "/map?"), "only the player who is online has a map link")
+}
+
+// The player page links the map of every instance the player is on now, and of no instance when they are off.
+func TestPlayerPageLinksTheMap(t *testing.T) {
+	e, st, _ := playerSetup(t, api.RoleModerator)
+	seedPlayer(t, st, webSteam, "Online Olga", time.Now().Add(-time.Hour))
+	seedPlayer(t, st, "76561198000000002", "Gone Gus", time.Now().Add(-2*time.Hour))
+	require.NoError(t, st.PlayerLeft(t.Context(), "alpha", "76561198000000002", time.Now().Add(-time.Hour)))
+
+	code, body, _ := e.get("/b/main/players/" + webSteam)
+	require.Equal(t, http.StatusOK, code)
+	assert.Contains(t, body, `href="/b/main/i/alpha/map?name=Online&#43;Olga&amp;player=`+webSteam+`"`)
+	assert.Contains(t, body, `aria-label="Show on the map of alpha"`)
+
+	code, body, _ = e.get("/b/main/players/76561198000000002")
+	require.Equal(t, http.StatusOK, code)
+	assert.NotContains(t, body, "/map?", "a player who is on no instance has no map link")
+}

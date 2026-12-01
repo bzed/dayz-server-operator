@@ -164,6 +164,14 @@ func mapHref(backend, instance string, q url.Values) string {
 	return "/b/" + url.PathEscape(backend) + "/i/" + url.PathEscape(instance) + "/map?" + q.Encode()
 }
 
+// playerMapLink is the link that opens the map on a player: the Steam ID the map follows and the name it
+// shows in its note. The query is built here so that every value is escaped, and a name with markup arrives
+// on the map as text. The map takes a Steam ID of 1 to 20 digits and ignores any other value.
+func playerMapLink(backend, instance, steamID, name string) string {
+	q := url.Values{"player": {steamID}, "name": {name}}
+	return "/b/" + url.PathEscape(backend) + "/i/" + url.PathEscape(instance) + "/map?" + q.Encode()
+}
+
 // vehiclesView is the vehicle list: the vehicles in the world, and the ones the Expansion mod keeps
 // in its virtual garage (they are not in the world, so they are listed apart).
 type vehiclesView struct {
