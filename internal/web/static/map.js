@@ -600,7 +600,7 @@
     return 'hsl(' + Math.round(120 * Math.max(0, Math.min(100, h)) / 100) + ' 75% 42%)';
   }
   function playerIcon(p) {
-    var root = mk('div', 'pm ' + playerState(p));
+    var root = mk('div', 'pm ' + playerState(p) + (want && p.steam_id === want.id ? ' target' : ''));
     root.style.setProperty('--hc', healthColor(p.health));
     root.appendChild(mk('span', 'pm-dot'));
     root.appendChild(mk('span', 'pm-l', p.name));
@@ -724,6 +724,7 @@
       delete pm[id];
       if (cur && cur.owner === e) { closeMenu(); }
     });
+    seekWanted(list);
   }
 
   var vm = {};
@@ -976,6 +977,59 @@
   }
   setInterval(drawStats, 30000);
 
+  // ---- a player from a link ----
+  //
+  // /map?player=<steam id>&name=<text> (the player tables and the global player list link here) puts a ring
+  // on that player's live icon, zooms to it and keeps the map on it until the user pans the map. Three cases,
+  // judged on every players event:
+  //
+  //   in the list, alive   the map zooms to the marker and follows it, no note;
+  //   in the list, dead    the body stays on the map: the note says that the marker is the body;
+  //   in no list           respawning, still loading in or gone: the note says that the map zooms to them
+  //                        when they appear.
+  //
+  // A player who appears after the third case, or who respawns, gets the zoom again and is followed again.
+  // The first zoom does not animate. A player value that is not a steam id is ignored, and the place link of
+  // the same URL still works: both markers show, and the zoom to the player comes last, so it wins.
+  var want = null;
+  var noteEl = document.getElementById('map-note');
+  function showNote(text) {
+    if (!noteEl) { return; }
+    noteEl.textContent = text || '';
+    noteEl.hidden = !text;
+  }
+  (function playerFromLink() {
+    var q = new URLSearchParams(location.search);
+    var id = q.get('player');
+    if (id === null || !/^[0-9]{1,20}$/.test(id)) { return; }
+    var name = (q.get('name') || '').slice(0, 80);
+    want = { id: id, name: name || 'Player ' + id, seen: false, follow: true, last: null };
+  })();
+  // seekWanted judges the wanted player on a players event: the note, the zoom when the player appears or
+  // respawns, and the follow pan for an idle icon. A drag of the map ends the following.
+  function seekWanted(list) {
+    if (!want) { return; }
+    var p = null;
+    for (var i = 0; i < list.length; i++) { if (list[i].steam_id === want.id) { p = list[i]; } }
+    var now = p ? (p.alive ? 'alive' : 'dead') : 'missing';
+    if (now !== want.last) {
+      var first = !want.seen, before = want.last;
+      want.last = now;
+      want.seen = true;
+      if (now === 'missing') {
+        showNote(want.name + ' is not on the map right now: respawning, still loading in, or no longer on the server. The map zooms to them when they appear.');
+      } else {
+        showNote(now === 'dead' ? want.name + ' is dead and has not respawned yet. The marker shows the body.' : null);
+        map.setView(ll(p), Math.max(map.getZoom(), Math.log2(2 / a)), { animate: !first && !still });
+        if (now === 'alive' && pm[want.id]) { pm[want.id].m.openTooltip(); }
+        if (before === 'missing' || (before === 'dead' && now === 'alive')) { want.follow = true; }
+      }
+    }
+    var e = pm[want.id];
+    if (p && want.follow && e && e.state === 'idle') { map.panTo(ll(p), { animate: !still }); }
+  }
+  map.on('dragstart', function () { if (want) { want.follow = false; } });
+
   // ---- a place from a link ----
   //
   // /map?x=<east>&z=<north>&label=<text> (the events page links here) marks that place and zooms to it. A
@@ -1051,7 +1105,7 @@
       });
     }
     map.setView(ll(at), Math.max(map.getZoom(), Math.log2(2 / a)), { animate: false });
-    m.openTooltip();
+    if (!want) { m.openTooltip(); } // with a player link the player's tooltip opens, not this one
   })();
 
   var handlers = { players: onPlayers, vehicles: onVehicles, events: onEvents, markers: onMarkers, status: onStatus };

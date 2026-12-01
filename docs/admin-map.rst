@@ -240,6 +240,41 @@ and **Move spawn point to coordinates…**. They are for people who can teleport
 players. The marker is not moved by the vehicle stream: it stays until it is
 removed.
 
+Links to a player
+-----------------
+
+The player tables and the global player list link a player to the map of an instance:
+``/b/<backend>/i/<instance>/map?player=<steam id>&name=<name>``. ``player`` is the Steam ID of the
+player, 1 to 20 digits. ``name`` is optional, shows in the note and is cut to 80 characters.
+Without it the note says ``Player <steam id>``. The map marks the player with a ring around the dot
+and zooms to the marker.
+
+The map then keeps the player in the middle while the player moves. A drag of the map stops this
+following for the rest of the page's life; reload the page to follow again.
+
+The map judges the player on every report of the mod. The result decides what it shows:
+
+* **The player is on the map and alive.** The map zooms to the marker, opens its tooltip and
+  follows the player. There is no note.
+* **The player is on the map and dead.** A player who died and did not respawn keeps the body on
+  the map. The map zooms to the body and the note says ``<name> is dead and has not respawned
+  yet. The marker shows the body.``
+* **The player is in no list.** The player respawns, still loads in, or left the server. The map
+  does not move and the note says ``<name> is not on the map right now: respawning, still loading
+  in, or no longer on the server. The map zooms to them when they appear.``
+
+The note clears and the map zooms in again when the player appears. A player who respawns gets the
+zoom again too, and the map follows the player again. The note is text only: a name from the link
+never becomes markup of the page.
+
+A ``player`` value that is not 1 to 20 digits is ignored. The map opens as usual and shows no note.
+The place link (``x`` and ``z``, see above) still works in the same address. The map shows both
+markers. The zoom to the player comes last, so the player wins. While the player is in no list, the
+map stays on the place.
+
+The link needs the same permission as the map, that is the ``viewer`` role or higher
+(:doc:`web`).
+
 Map background
 --------------
 

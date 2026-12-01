@@ -7,6 +7,7 @@
 <div id="map" data-stream="/b/{{.Backend}}/i/{{.Instance}}/stream" data-base="/b/{{.Backend}}/i/{{.Instance}}" data-size="{{.Size}}" data-role="{{.Role}}"{{if .TileMap}} data-tiles="/b/{{.Backend}}/tiles/{{.TileMap}}" data-meta="{{.Meta}}"{{end}}></div>
 {{if .NoTiles}}<div class="notiles"><span class="mute" title="the imagery of this world is not built on the host of the API: dzo map tiles build {{.NoTiles}}">no map imagery</span></div>
 {{end}}<div id="flash"></div>
+<p id="map-note" class="flash err" role="status" hidden></p>
 <script src="/vendor/leaflet/leaflet.js"></script>
 <script src="/static/map.js" defer></script>
 {{end}}

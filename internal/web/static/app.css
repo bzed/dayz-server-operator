@@ -137,6 +137,10 @@ header nav a[aria-current] { text-decoration: underline; text-underline-offset: 
 #flash { position: absolute; z-index: 1100; top: 10px; left: 50%; transform: translateX(-50%); width: min(26rem, calc(100% - 20px)); pointer-events: none; }
 #flash .flash { pointer-events: auto; }
 main > .flash.err { margin: 1rem; }
+/* The note of a player link: the player is dead, or not on the map right now. It sits at the bottom of the
+   map, away from the toast of #flash, so that neither hides the other. */
+#map-note { position: absolute; z-index: 1100; bottom: 24px; left: 50%; transform: translateX(-50%); width: min(30rem, calc(100% - 20px)); margin: 0; pointer-events: none; }
+#map-note[hidden] { display: none; }
 
 .leaflet-container { font: inherit; }
 .leaflet-control, .leaflet-bar a, .leaflet-control-layers { color: var(--ink); }
@@ -188,6 +192,8 @@ main > .flash.err { margin: 1rem; }
 .pm.hurt .pm-dot { box-shadow: 0 0 0 2px var(--flare), 0 0 0 3px var(--edge-dark); }
 .pm.dead .pm-dot { background: transparent; }
 .pm.dead .pm-dot::after { display: none; }
+/* The player a map link points at: a ring around the dot, in the colour of a flare. */
+.pm.target .pm-dot { box-shadow: 0 0 0 3px var(--flare), 0 0 0 5px var(--edge-dark); }
 .pm.ro .pm-dot { cursor: pointer; }
 .pm-l { position: absolute; left: 14px; top: -10px; white-space: nowrap; font: 600 .95rem/1.1 var(--display); background: color-mix(in srgb, var(--surface) 88%, transparent); padding: 1px 4px; border-radius: 2px; pointer-events: none; }
 .far .pm-l { display: none; }
