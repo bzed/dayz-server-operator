@@ -30,6 +30,10 @@
   <div id="cleanup"></div>{{end}}
   <div hx-get="/b/{{.Backend}}/i/{{.Instance}}/vehicles" hx-trigger="load, every 15s" data-poll></div>
 </section>
+{{if .Bases}}<section>
+  <h2><i class="fa fa-flag" aria-hidden="true"></i>Bases</h2>
+  <div hx-get="/b/{{.Backend}}/i/{{.Instance}}/bases" hx-trigger="load, every 15s" data-poll></div>
+</section>{{end}}
 {{end}}
 {{end}}
 {{template "foot" .}}{{end}}

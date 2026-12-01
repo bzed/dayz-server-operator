@@ -63,6 +63,7 @@ type instView struct {
 	Err               string
 	Expansion         bool // the mod reports Expansion: its notification types are offered
 	Rcon              bool // the broadcast form may use RCon say
+	Bases             bool // the role sees the operator markers: the page shows the base list
 }
 
 func (s *Server) instance(w http.ResponseWriter, r *http.Request) {
@@ -77,6 +78,7 @@ func (s *Server) instance(w http.ResponseWriter, r *http.Request) {
 	}
 	v.Role, v.Can = roleOn(infoOf(r), inst), canOn(r, inst)
 	v.Expansion, v.Rcon = v.Status.Hello.Has("expansion"), true
+	v.Bases = v.Role.Rank() >= api.RoleOperator.Rank()
 	pg := s.page(r, inst, b.Name, inst, "overview", v)
 	pg.setFacts(v.Status, err)
 	s.render(w, "instance", pg)
@@ -133,10 +135,21 @@ func mapLink(backend, instance string, v admin.Vehicle) string {
 	if len(who) > 0 {
 		label += " (" + strings.Join(who, ", ") + ")"
 	}
-	q := url.Values{"x": {strconv.Itoa(int(math.Round(v.X)))}, "z": {strconv.Itoa(int(math.Round(v.Z)))}, "label": {label}}
+	q := mapQuery(v.X, v.Z)
+	q.Set("label", label)
 	if v.Stored {
 		q.Set("sv", v.ID)
 	}
+	return mapHref(backend, instance, q)
+}
+
+// mapQuery is the position of a map link: whole metres.
+func mapQuery(x, z float64) url.Values {
+	return url.Values{"x": {strconv.Itoa(int(math.Round(x)))}, "z": {strconv.Itoa(int(math.Round(z)))}}
+}
+
+// mapHref is the map page of an instance, opened on the place the query marks.
+func mapHref(backend, instance string, q url.Values) string {
 	return "/b/" + url.PathEscape(backend) + "/i/" + url.PathEscape(instance) + "/map?" + q.Encode()
 }
 

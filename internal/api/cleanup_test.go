@@ -264,6 +264,74 @@ func TestCleanupOfflineMod(t *testing.T) {
 	require.Equal(t, 503, c)
 }
 
+// ownerEnv is a cleanup with two old vehicles: "mine" has an Expansion key-chain owner, "free" has none.
+func ownerEnv(t *testing.T) *env {
+	t.Helper()
+	e := cleanupEnv(t, admin.FeatureDriver)
+	e.alpha.Sync(admin.SyncRequest{Proto: 1, Vehicles: []admin.Vehicle{
+		{ID: "mine", Type: "Sedan_02", Owner: "Bob"},
+		{ID: "free", Type: "Sedan_02"},
+	}})
+	e.srv.Vehicles = fakeRecords{recs: map[string]moderation.VehicleRecord{
+		"mine": {ID: "mine", DrivenAt: daysAgo(40), FirstSeen: daysAgo(90)},
+		"free": {ID: "free", FirstSeen: daysAgo(41)},
+	}}
+	return e
+}
+
+func TestUnusedOwnerFilter(t *testing.T) {
+	e := ownerEnv(t)
+	op := e.token(RoleOperator, nil, false)
+	for _, tc := range []struct {
+		query, owner string
+		want         []string
+	}{
+		{"", "all", []string{"free", "mine"}},
+		{"&owner=all", "all", []string{"free", "mine"}},
+		{"&owner=owned", "owned", []string{"mine"}},
+		{"&owner=unowned", "unowned", []string{"free"}},
+	} {
+		c, b := e.do("GET", "/api/v1/instances/alpha/vehicles/unused?days=30"+tc.query, op, "")
+		require.Equal(t, 200, c, "%q: %s", tc.query, b)
+		var got UnusedVehicles
+		require.NoError(t, json.Unmarshal(b, &got))
+		require.Equal(t, tc.owner, got.Owner, "%q", tc.query)
+		require.Equal(t, tc.want, ids(got.Vehicles), "%q", tc.query)
+	}
+}
+
+func TestUnusedBadOwner(t *testing.T) {
+	e := ownerEnv(t)
+	op := e.token(RoleOperator, nil, false)
+	c, b := e.do("GET", "/api/v1/instances/alpha/vehicles/unused?days=30&owner=x", op, "")
+	require.Equal(t, 400, c, "%s", b)
+	require.Contains(t, string(b), "owner must be all, owned or unowned")
+	c, b = e.do("POST", "/api/v1/instances/alpha/vehicles/cleanup", op, `{"days":30,"owner":"x","ids":["mine"]}`)
+	require.Equal(t, 400, c, "%s", b)
+	require.Contains(t, string(b), "owner must be all, owned or unowned")
+	require.Empty(t, e.alpha.Sync(admin.SyncRequest{Proto: 1}).Commands)
+}
+
+func TestCleanupSkipsOwnerChange(t *testing.T) {
+	e := ownerEnv(t)
+	e.srv.cleanupWait = 50 * time.Millisecond
+	op := e.token(RoleOperator, nil, false)
+	c, b := e.do("GET", "/api/v1/instances/alpha/vehicles/unused?days=30&owner=unowned", op, "")
+	require.Equal(t, 200, c, "%s", b)
+	// Between the preview and the confirm, the vehicle gets an owner.
+	e.alpha.Sync(admin.SyncRequest{Proto: 1, Vehicles: []admin.Vehicle{
+		{ID: "mine", Type: "Sedan_02", Owner: "Bob"},
+		{ID: "free", Type: "Sedan_02", Owner: "Bob"},
+	}})
+	c, b = e.do("POST", "/api/v1/instances/alpha/vehicles/cleanup", op, `{"days":30,"owner":"unowned","ids":["free"]}`)
+	require.Equal(t, 200, c, "%s", b)
+	var got CleanupResult
+	require.NoError(t, json.Unmarshal(b, &got))
+	require.Empty(t, got.Deleted)
+	require.Equal(t, []CleanupSkipped{{ID: "free", Reason: "owner changed"}}, got.Skipped)
+	require.Empty(t, e.alpha.Sync(admin.SyncRequest{Proto: 1}).Commands)
+}
+
 func TestUnusedOf(t *testing.T) {
 	first := daysAgo(40)
 	vs := []admin.Vehicle{{ID: "nofirst"}, {ID: "a", FirstSeen: &first}}

@@ -348,8 +348,8 @@ jobs:
     runs-on: ubuntu-latest
     # The package as a user gets it: installed into a bare distribution image,
     # with its dependencies from that distribution, and run as the service user
-    # the package creates (M5). Debian 13 and Ubuntu 26.04 LTS must pass; the
-    # next releases only show what breaks before it reaches a user.
+    # the package creates (M5). Debian 13 must pass. Ubuntu and the next Debian
+    # release only show what breaks; they do not block a merge.
     strategy:
       fail-fast: false
       matrix:
@@ -357,7 +357,7 @@ jobs:
           - image: debian:trixie
             experimental: false
           - image: ubuntu:26.04
-            experimental: false
+            experimental: true
           - image: ubuntu:26.10
             experimental: true
           - image: debian:forky

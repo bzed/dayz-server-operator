@@ -111,6 +111,28 @@ func TestE2EVehicleTableSortsByLastDriven(t *testing.T) {
 	require.Equal(t, "Car30m,Car5h,Car3d,CarNever", got, "descending by time")
 }
 
+// The base table sorts by the name of the base before anyone clicks a header, and a click reverses it.
+func TestE2EBasesTableSortsByName(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	useRealAssets(t, e.assets)
+	syncBases(e,
+		flagMarker("f1", 100, 200, 86000, admin.KV{K: "territory", V: "Zulu"}),
+		flagMarker("f2", 200, 200, 0, admin.KV{K: "territory", V: "alpha"}))
+	b := newBrowser(t)
+	const rows = `[data-poll][hx-get$='/bases'] table tbody tr`
+	const order = `Array.from(document.querySelectorAll("` + rows + `")).map(function (r) { return r.cells[0].textContent.trim(); }).join(",")`
+	var got string
+	b.run(t,
+		chromedp.Navigate(e.url("/b/main/i/alpha")),
+		chromedp.Poll(`document.querySelectorAll("`+rows+`").length === 2 && document.querySelector("[data-poll][hx-get$='/bases'] table th").getAttribute("aria-sort") === "ascending"`, nil),
+		chromedp.Evaluate(order, &got),
+	)
+	require.Equal(t, "alpha,Zulu", got, "A to Z before any click")
+	click := `document.querySelector("[data-poll][hx-get$='/bases'] table th").click()`
+	b.run(t, chromedp.Evaluate(click, nil), chromedp.Evaluate(order, &got))
+	require.Equal(t, "Zulu,alpha", got, "a click reverses the name order")
+}
+
 func TestE2EPlayerTableSortsByTheBareName(t *testing.T) {
 	e, st, _ := playerSetup(t, api.RoleModerator)
 	useRealAssets(t, e.assets)

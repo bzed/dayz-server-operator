@@ -29,7 +29,8 @@ func setup(t testing.TB) (*apiclient.Client, *admin.Hub, *api.Server) {
 	secret, _, err := srv.Tokens.Create("admin", api.RoleAdmin, nil, true, false, time.Hour)
 	require.NoError(t, err)
 	hub.Sync(admin.SyncRequest{Proto: 1, Hello: true, Players: []admin.Player{{SteamID: "1"}}, Vehicles: []admin.Vehicle{{ID: "v"}},
-		Markers: []admin.Marker{{Layer: "l", ID: "m"}}, Layers: []admin.Layer{{Name: "l"}}, Events: []admin.Event{{ID: "e"}},
+		Markers: []admin.Marker{{Layer: "l", ID: "m"},
+			{Layer: "l", ID: "f1", Source: "flags", Label: "Flag", Visibility: "operator"}}, Layers: []admin.Layer{{Name: "l"}}, Events: []admin.Event{{ID: "e"}},
 		Types: &admin.TypesChunk{Hash: "h", Total: 1, Names: []string{"AKM"}}})
 	return apiclient.New(ts.URL+"/", secret).WithActor("alice", "web"), hub, srv
 }
@@ -86,6 +87,10 @@ func TestReads(t *testing.T) {
 	require.Len(t, ty, 1)
 	_, err = c.Markers(ctx, "alpha", "l")
 	require.NoError(t, err)
+	ba, err := c.Bases(ctx, "alpha")
+	require.NoError(t, err)
+	require.Len(t, ba, 1)
+	require.Equal(t, "Flag", ba[0].Name)
 	_, err = c.Status(ctx, "nope")
 	var ae *apiclient.Error
 	require.ErrorAs(t, err, &ae)
@@ -249,20 +254,27 @@ func TestUnusedAndCleanupVehicles(t *testing.T) {
 	c, hub, _ := setup(t)
 	ctx := t.Context()
 	// The mod of setup does not report drivers: both calls are refused with 409.
-	_, err := c.UnusedVehicles(ctx, "alpha", 30)
+	_, err := c.UnusedVehicles(ctx, "alpha", 30, "")
 	var e *apiclient.Error
 	require.ErrorAs(t, err, &e)
 	require.Equal(t, 409, e.Status)
-	_, err = c.CleanupVehicles(ctx, "alpha", 30, []string{"v"})
+	_, err = c.CleanupVehicles(ctx, "alpha", 30, "", []string{"v"})
 	require.ErrorAs(t, err, &e)
 	require.Equal(t, 409, e.Status)
 
 	hub.Sync(admin.SyncRequest{Proto: 1, Hello: true, Features: []string{admin.FeatureDriver}, Vehicles: []admin.Vehicle{{ID: "v"}}})
-	u, err := c.UnusedVehicles(ctx, "alpha", 30)
+	u, err := c.UnusedVehicles(ctx, "alpha", 30, "")
 	require.NoError(t, err)
 	require.Equal(t, 30, u.Days)
+	require.Equal(t, "all", u.Owner)
 	require.Empty(t, u.Vehicles) // no records without a database: nothing is known to be unused
-	r, err := c.CleanupVehicles(ctx, "alpha", 30, []string{"v", "gone"})
+	u, err = c.UnusedVehicles(ctx, "alpha", 30, "unowned")
+	require.NoError(t, err)
+	require.Equal(t, "unowned", u.Owner)
+	_, err = c.UnusedVehicles(ctx, "alpha", 30, "x")
+	require.ErrorAs(t, err, &e)
+	require.Equal(t, 400, e.Status, "the owner value reaches the API")
+	r, err := c.CleanupVehicles(ctx, "alpha", 30, "", []string{"v", "gone"})
 	require.NoError(t, err)
 	require.Empty(t, r.Deleted)
 	require.Len(t, r.Skipped, 2)

@@ -24,17 +24,21 @@ const (
 	maxCleanupIDs  = 500
 )
 
-// UnusedVehicles is the preview of a cleanup: the vehicles nobody has driven for Days days.
+// UnusedVehicles is the preview of a cleanup: the vehicles nobody has driven for Days days. Owner is the
+// ownership filter that was applied, always one of the values ownerFilter accepts ("all" for none).
 type UnusedVehicles struct {
 	Days     int             `json:"days"`
+	Owner    string          `json:"owner,omitempty"`
 	Since    *time.Time      `json:"tracked_since,omitempty"` // the oldest first_seen of a live vehicle
 	Vehicles []admin.Vehicle `json:"vehicles"`
 }
 
-// CleanupRequest is the body of the cleanup route: the vehicles of a preview that were confirmed.
+// CleanupRequest is the body of the cleanup route: the vehicles of a preview that were confirmed, under the
+// ownership filter of the preview.
 type CleanupRequest struct {
-	Days int      `json:"days"`
-	IDs  []string `json:"ids"`
+	Days  int      `json:"days"`
+	Owner string   `json:"owner,omitempty"`
+	IDs   []string `json:"ids"`
 }
 
 // CleanupResult says what the mod deleted, what was left alone, with the reason (ours or the mod's), and
@@ -58,7 +62,33 @@ type CleanupSkipped struct {
 	Reason string `json:"reason"`
 }
 
-var errBadDays = errors.New("days must be a whole number from 1 to 3650")
+var (
+	errBadDays  = errors.New("days must be a whole number from 1 to 3650")
+	errBadOwner = errors.New("owner must be all, owned or unowned")
+)
+
+// ownerFilter accepts the ownership value of a preview or a confirm: "" and "all" take every vehicle,
+// "owned" only one with an Expansion key-chain owner (admin.Vehicle.Owner), "unowned" only one without.
+// The second result is false for every other value.
+func ownerFilter(s string) (func(admin.Vehicle) bool, bool) {
+	switch s {
+	case "", "all":
+		return func(admin.Vehicle) bool { return true }, true
+	case "owned":
+		return func(v admin.Vehicle) bool { return v.Owner != "" }, true
+	case "unowned":
+		return func(v admin.Vehicle) bool { return v.Owner == "" }, true
+	}
+	return nil, false
+}
+
+// ownerName is the value UnusedVehicles echoes: "all" for the empty value, else the valid input.
+func ownerName(s string) string {
+	if s == "" {
+		return "all"
+	}
+	return s
+}
 
 // lastUse is the time a vehicle was last driven, else first seen; false when neither is known.
 func lastUse(v admin.Vehicle) (time.Time, bool) {
@@ -115,6 +145,12 @@ func (s *Server) unusedVehicles(w http.ResponseWriter, r *http.Request, c *call)
 		fail(w, http.StatusBadRequest, "%v", errBadDays)
 		return
 	}
+	owner := r.URL.Query().Get("owner")
+	owns, ok := ownerFilter(owner)
+	if !ok {
+		fail(w, http.StatusBadRequest, "%v", errBadOwner)
+		return
+	}
 	if !cleanupReady(w, c) {
 		return
 	}
@@ -123,7 +159,13 @@ func (s *Server) unusedVehicles(w http.ResponseWriter, r *http.Request, c *call)
 		fail(w, http.StatusInternalServerError, "the vehicle records could not be read")
 		return
 	}
-	out := UnusedVehicles{Days: days, Vehicles: unusedOf(list, days, s.now())}
+	matching := make([]admin.Vehicle, 0, len(list))
+	for _, v := range list {
+		if owns(v) {
+			matching = append(matching, v)
+		}
+	}
+	out := UnusedVehicles{Days: days, Owner: ownerName(owner), Vehicles: unusedOf(matching, days, s.now())}
 	for _, v := range list {
 		if v.FirstSeen != nil && (out.Since == nil || v.FirstSeen.Before(*out.Since)) {
 			t := *v.FirstSeen
@@ -134,15 +176,20 @@ func (s *Server) unusedVehicles(w http.ResponseWriter, r *http.Request, c *call)
 }
 
 // cleanupVehicles deletes the confirmed vehicles that are still unused. Every id is checked again against
-// the current list: a vehicle used or boarded since the preview is skipped.
+// the current list: a vehicle used or boarded since the preview, or one that no longer matches the ownership
+// filter of the preview, is skipped.
 func (s *Server) cleanupVehicles(w http.ResponseWriter, r *http.Request, c *call) {
 	var req CleanupRequest
 	if !decode(w, r, &req) {
 		return
 	}
+	owns, ok := ownerFilter(req.Owner)
 	switch {
 	case !validDays(req.Days):
 		fail(w, http.StatusBadRequest, "%v", errBadDays)
+		return
+	case !ok:
+		fail(w, http.StatusBadRequest, "%v", errBadOwner)
 		return
 	case len(req.IDs) == 0:
 		fail(w, http.StatusBadRequest, "no vehicles given")
@@ -204,6 +251,8 @@ func (s *Server) cleanupVehicles(w http.ResponseWriter, r *http.Request, c *call
 			skip("crew inside")
 		case bool(v.Covered):
 			skip("covered by Expansion")
+		case !owns(v):
+			skip("owner changed")
 		case !unused[id]:
 			skip("used since the preview")
 		default:

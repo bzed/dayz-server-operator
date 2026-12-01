@@ -47,6 +47,9 @@ type Server struct {
 	Moderation Moderation
 	// Vehicles holds the last driver of each vehicle (the vehicle records); nil lists the vehicles as the mod reports them.
 	Vehicles VehicleRecords
+	// Structures holds the builder and the last worker of each base object (the structure records); nil
+	// lists the bases without them.
+	Structures StructureRecords
 	// Lookups asks BattlEye and Steam about one player on request (the Check now button); nil answers 503.
 	Lookups Lookups
 	// GeoIP locates the players' addresses (flags and the connection info); nil shows none.
@@ -309,6 +312,7 @@ func (s *Server) Handler() http.Handler {
 	route("GET "+base+"/instances/{instance}", PermView, true, func(w http.ResponseWriter, _ *http.Request, c *call) { writeJSON(w, 200, c.hub.Status()) })
 	route("GET "+base+"/instances/{instance}/players", PermView, true, s.players)
 	route("GET "+base+"/instances/{instance}/vehicles", PermView, true, s.vehicles)
+	route("GET "+base+"/instances/{instance}/bases", PermView, true, s.bases)
 	route("GET "+base+"/instances/{instance}/events", PermView, true, func(w http.ResponseWriter, _ *http.Request, c *call) { writeJSON(w, 200, c.hub.Events()) })
 	route("GET "+base+"/instances/{instance}/layers", PermView, true, func(w http.ResponseWriter, _ *http.Request, c *call) {
 		writeJSON(w, 200, filterLayers(c.hub.Layers(), c.role()))

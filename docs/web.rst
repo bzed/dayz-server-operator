@@ -318,9 +318,10 @@ Instance
 
    Click a column header to sort a table in the browser. A second click on the same header reverses
    the order. Until you click a header, the vehicle table sorts by owner, then class, and the player
-   table sorts by name. The table keeps the chosen order when it refreshes.
+   and base tables sort by name. The table keeps the chosen order when it refreshes.
    The player table sorts by Name, Health and Ping. The vehicle table sorts by Class, Kind, Health,
-   Fuel, Owner, Last driver, Last driven and Crew. Position and Actions do not sort.
+   Fuel, Owner, Last driver, Last driven and Crew. The base table sorts by Name, Player, When, Kind
+   and State. Position and Actions do not sort.
 
    "Last driven" sorts by the time itself. A vehicle with "not since" sorts by the date dzo first saw
    it. A vehicle with "-" sorts first in ascending order.
@@ -370,6 +371,7 @@ Instance
    browser dialog (``This cannot be undone.``) and sends exactly the previewed vehicles. It sends at
    most 500 per cleanup: when more match, the preview lists the 500 longest unused
    and says how many match in all. The cleanup then runs again for the rest.
+
    The API checks every one again at that moment: a vehicle driven or boarded since the preview is
    skipped. The API sends the others to the game, and the page waits for the
    mod's answer (up to 25 seconds). The result reads ``Deleted N vehicles; skipped M:``
@@ -383,6 +385,56 @@ Instance
    ``dzo-admin`` that reports drivers (0.8.0). With an older mod the page shows the API's refusal
    instead of a list, because every vehicle
    would look unused.
+
+   With a ``dzo-admin`` that reports Expansion (the ``expansion`` feature) the step also offers an
+   owner: **all** (the default), **only owned** or **only unowned**. Owned means that the Expansion
+   keychain of the vehicle has an owner, unowned that it has none. The choice filters the preview, and
+   the confirm form carries it, so a confirm checks the vehicles against the ownership of the preview.
+   A vehicle that got an owner between preview and confirm is skipped with ``owner changed``. Any other
+   value than these three shows ``owner must be all, owned or unowned``. Without Expansion the choice is
+   absent, because no vehicle has an owner then; a request that carries an owner anyway reaches the
+   API.
+
+   The **Bases** section is below the vehicle list and refreshes every 15 seconds. It has one row per
+   territory flag and per rebuilt house. Wells and tunnel entrances are not bases. The columns are
+   Name, Player, When, Kind, Position and State. Only the roles that see the operator markers see
+   this section: the ``operator`` role and up. A viewer sees no section, and the section's address
+   answers with an empty list for a viewer.
+
+   The name of a flag with an Expansion territory is the name of that territory. A flag without one
+   reads ``Flag``. A house inside a territory takes the name of that territory, and a house outside
+   every territory its class name, for example ``Land_House_1W01``. When two territories overlap, the
+   nearer one counts.
+
+   The Player column shows one player, in this order:
+
+   * the owner of the territory, marked ``(owner)`` (a territory flag only),
+   * else the player who built the flag,
+   * else the player who last built or repaired a part of the house, marked ``(built)`` or
+     ``(repaired)``.
+
+   A house never shows its builder. The When column of a house is the time of its last work, so the
+   Player column shows the player of that work. A flag without a territory shows the player who built
+   it.
+
+   A name links to the player's page, as everywhere else. The tooltip holds the BI GUID or the Steam
+   ID. An owner that dzo does not know shows the name the mod reports, without a link, and the BI GUID
+   in the tooltip. ``unknown`` means that dzo has no record of the object: either dzo did not see it
+   since a ``dzo-admin`` with the ``builders`` feature reported builders (0.9.0), or it never saw a
+   build or a repair of it. The builder of a territory flag stays in the record and in the API, but
+   the table shows the owner instead.
+
+   When is the time a flag was built, and for a house the time a part of it was last built or
+   repaired. It reads ``3d 0h ago`` with the exact time (UTC) in the tooltip. The position links to the
+   map, which opens on the base with its name as the label. Kind is ``flag`` or ``house`` with an icon.
+
+   State is what the map also shows. A flag reads ``refresher 8h 12m`` (the time the refresher has
+   left) or ``refresher expired``. A house reads its parts, ``parts 3/7``, then ``decays in 2d 3h``
+   (the time until decay wears the first part down), ``decay off`` or ``worn down``. A row without a
+   state reads ``-``.
+
+   The section needs a ``dzo-admin`` that marks the flags, the territories and the rebuilt houses, and
+   that reports builders (0.9.0). Without the records the rows show ``unknown`` and no time.
 
    Banning is a link
    in the panel to the ban form with the player filled in. Hover over a player's name (or tap its
@@ -401,7 +453,7 @@ Instance
 Events
    A live log of what happens in the game, in the style of ``tail -f`` (the ``Events`` tab). It
    shows kills (also by Expansion AI) with weapon and distance, deaths, joins and leaves, kicks, base
-   building and raids,
+   building, repairs of base parts and raids,
    and combination locks cut. It also shows flags raised and lowered, stashes buried and dug up,
    in-game chat and the
    actions of the operators.

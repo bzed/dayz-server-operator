@@ -108,6 +108,76 @@ func TestCleanupBadDays(t *testing.T) {
 	}
 }
 
+// Without Expansion no vehicle has an owner, so the choice of an owner is not offered.
+func TestCleanupOwnerSelectOnlyWithExpansion(t *testing.T) {
+	e := cleanupFixture(t, api.RoleAdmin, admin.FeatureDriver)
+	for _, q := range []string{"", "?days=30"} {
+		_, body, _ := e.get("/b/main/i/alpha/vehicles/cleanup" + q)
+		require.NotContains(t, body, `name="owner"`, "no owner choice without Expansion: %q", q)
+	}
+
+	e = cleanupFixture(t, api.RoleAdmin, admin.FeatureDriver, "expansion")
+	for _, q := range []string{"", "?days=30"} {
+		_, body, _ := e.get("/b/main/i/alpha/vehicles/cleanup" + q)
+		require.Equal(t, 2, strings.Count(body, `<select name="owner"`),
+			"both threshold forms carry the choice: %q", q)
+		for _, o := range []string{"all", "owned", "unowned"} {
+			require.Contains(t, body, `<option value="`+o+`"`, "%q offers %s", q, o)
+		}
+		require.Contains(t, body, `<option value="all" selected>`, "all is the default: %q", q)
+	}
+}
+
+// The owner choice of a preview keeps in the confirm form, so that a confirm checks the vehicles under the
+// same filter as the preview.
+func TestCleanupPreviewOwned(t *testing.T) {
+	e := cleanupFixture(t, api.RoleAdmin, admin.FeatureDriver, "expansion")
+	code, body, _ := e.get("/b/main/i/alpha/vehicles/cleanup?days=30&owner=owned")
+	require.Equal(t, 200, code)
+	require.Contains(t, body, `<input type="hidden" name="id" value="o1">`)
+	require.NotContains(t, body, `value="o2"`, "an unowned vehicle is not in an owned preview")
+	require.Contains(t, body, "Delete 1 vehicles")
+	require.Contains(t, body, `<input type="hidden" name="owner" value="owned">`)
+	require.Contains(t, body, `<option value="owned" selected>`)
+
+	_, body, _ = e.get("/b/main/i/alpha/vehicles/cleanup?days=30&owner=unowned")
+	require.Contains(t, body, `<input type="hidden" name="id" value="o2">`)
+	require.NotContains(t, body, `value="o1"`, "an owned vehicle is not in an unowned preview")
+	require.Contains(t, body, `<input type="hidden" name="owner" value="unowned">`)
+
+	_, body, _ = e.get("/b/main/i/alpha/vehicles/cleanup?days=30&owner=all")
+	require.Contains(t, body, `<input type="hidden" name="id" value="o1">`)
+	require.Contains(t, body, `<input type="hidden" name="id" value="o2">`)
+}
+
+func TestCleanupBadOwner(t *testing.T) {
+	e := cleanupFixture(t, api.RoleAdmin, admin.FeatureDriver, "expansion")
+	for _, q := range []string{"?days=30&owner=x", "?days=30&owner=Owned", "?owner=x"} {
+		_, body, _ := e.get("/b/main/i/alpha/vehicles/cleanup" + q)
+		require.Contains(t, body, "owner must be all, owned or unowned", q)
+		require.NotContains(t, body, `name="id"`, q)
+	}
+	// A confirm is checked the same way.
+	code, body := e.post("/b/main/i/alpha/vehicles/cleanup", url.Values{"days": {"30"}, "owner": {"x"}, "id": {"o1"}}, nil)
+	require.Equal(t, 200, code)
+	require.Contains(t, body, "owner must be all, owned or unowned")
+	require.NotContains(t, body, "Deleted")
+}
+
+// A confirm of an unowned preview is checked as unowned: a vehicle that got an owner in between is skipped
+// instead of being deleted as if the preview had asked for every vehicle.
+func TestCleanupConfirmOfAnUnownedPreview(t *testing.T) {
+	e := cleanupFixture(t, api.RoleAdmin, admin.FeatureDriver, "expansion")
+	stop := e.answerCommands(true, "")
+	defer stop()
+	code, body := e.post("/b/main/i/alpha/vehicles/cleanup", url.Values{"days": {"30"}, "owner": {"unowned"},
+		"id": {"o1", "o2"}}, nil)
+	require.Equal(t, 200, code)
+	require.Contains(t, body, "Deleted 1 vehicles; skipped 1:")
+	require.Contains(t, body, "o1: owner changed")
+	require.Equal(t, 1, e.commandsOf(admin.KindVehicleDelete))
+}
+
 func TestCleanupConfirm(t *testing.T) {
 	e := cleanupFixture(t, api.RoleAdmin, admin.FeatureDriver)
 	stop := e.answerCommands(true, "")

@@ -358,6 +358,8 @@ verdict "spawn item: quantity 3 of ammo with a stack size of 1 is three items" $
 touch "$tree/profiles/dzo_probe/event"
 ev() { curl -s -H "Authorization: Bearer $(cat "$work/api.token")" "http://127.0.0.1:$api/api/v1/instances/t1/events"; }
 mk() { curl -s -H "Authorization: Bearer $(cat "$work/api.token")" "http://127.0.0.1:$api/api/v1/instances/t1/map/markers"; }
+# mkl <layer>: the markers of a layer, one compact JSON object per line (props and points hold braces, which grep -o cannot span).
+mkl() { mk | python3 -I -c 'import json,sys;[print(json.dumps(m,separators=(",",":"),ensure_ascii=False)) for m in json.load(sys.stdin) if m.get("layer")==sys.argv[1]]' "$1" || true; }
 s=0
 waitfor 60 "curl -s -H 'Authorization: Bearer $(cat "$work/api.token")' http://127.0.0.1:$api/api/v1/instances/t1/map/markers | grep -q 'Police cars'" || s=1
 verdict "event object: the police car wreck is a marker of its layer" $s
@@ -380,7 +382,7 @@ verdict "gas zone: with the radius of the zone (120 m)" $s
 
 # A territory flag is a marker of the Flags layer for operators: the icon, the place, and the refresher time left as ttl.
 touch "$tree/profiles/dzo_probe/flag"
-fl() { mk | grep -o '{[^{}]*"layer":"Flags"[^{}]*}'; }
+fl() { mkl "Flags"; }
 s=0
 waitfor 60 "curl -s -H 'Authorization: Bearer $(cat "$work/api.token")' http://127.0.0.1:$api/api/v1/instances/t1/map/markers | grep -q '\"layer\":\"Flags\"'" || s=1
 verdict "flag: a territory flag is a marker of the Flags layer" $s
@@ -399,15 +401,13 @@ fid=$(fl | sed -n 's/.*"id":"\(f[0-9.-]*\)".*/\1/p' | head -1)
 s=0
 "$work/dzo" flag raise t1 "$fid" --config "$work/config.yaml" --token-file "$work/api.token" 2>&1 | grep -q ok || s=1
 verdict "flag: raise ($fid) is carried out" $s
-s=0
-waitfor 40 "curl -s -H 'Authorization: Bearer $(cat "$work/api.token")' http://127.0.0.1:$api/api/v1/instances/t1/map/markers | grep -o '{[^{}]*\"layer\":\"Flags\"[^{}]*}' | grep -Eq '\"ttl\":3[34][0-9]{5}'" || s=1
+s=1
+for i in $(seq 1 13); do fl | grep -Eq '"ttl":3[34][0-9]{5}' && { s=0; break; }; sleep 3; done
 verdict "flag: after raise the timer is full (40 days)" $s
 s=0
 out=$("$work/dzo" flag raise t1 f0.0.0.0 --config "$work/config.yaml" --token-file "$work/api.token" 2>&1) && s=1
 echo "$out" | grep -qi 'flag not found' || { s=1; echo "$out" >&2; }
 verdict "flag: raise of an unknown flag is refused" $s
-# mkl <layer>: the markers of a layer, one compact JSON object per line (props and points hold braces, which grep -o cannot span).
-mkl() { mk | python3 -I -c 'import json,sys;[print(json.dumps(m,separators=(",",":"),ensure_ascii=False)) for m in json.load(sys.stdin) if m.get("layer")==sys.argv[1]]' "$1" || true; }
 # The experimental build does not always have the rebuilding of 1.30 yet (no rebuildable types, the tunnel is a plain house): then
 # these checks are skipped, and dzo-admin must only stay quiet (the script log check above).
 touch "$tree/profiles/dzo_probe/rebuild"

@@ -552,6 +552,15 @@ func TestHelloKeepsFeatures(t *testing.T) {
 	assert.False(t, none.Has("expansion"), "nil hello has a feature")
 }
 
+func TestReportsBuilders(t *testing.T) {
+	h, _ := testHub()
+	assert.False(t, h.ReportsBuilders(), "no hello yet")
+	h.Sync(SyncRequest{Proto: 1, Hello: true, World: "w", Features: []string{FeatureDriver}})
+	assert.False(t, h.ReportsBuilders(), "without the feature")
+	h.Sync(SyncRequest{Proto: 1, Hello: true, World: "w", Features: []string{FeatureBuilders}})
+	assert.True(t, h.ReportsBuilders())
+}
+
 func TestMessageStyleRConIsRefusedByTheHub(t *testing.T) {
 	h, _ := testHub()
 	hello(h)

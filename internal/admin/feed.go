@@ -20,6 +20,7 @@ const (
 	FeedDisconnect  = "disconnect"
 	FeedBuild       = "build"
 	FeedDismantle   = "dismantle"
+	FeedRepair      = "repair"
 	FeedDestroy     = "destroy"
 	FeedLockCut     = "lock_cut"
 	FeedFlagRaised  = "flag_raised"
@@ -52,9 +53,12 @@ type FeedEvent struct {
 	Weapon        string    `json:"weapon,omitempty"`
 	Distance      float64   `json:"distance,omitempty"`
 	Object        string    `json:"object,omitempty"`
-	Cause         string    `json:"cause,omitempty"`
-	Channel       string    `json:"channel,omitempty"`
-	Text          string    `json:"text,omitempty"`
+	// OID is the stable ID of the object the event is about (a flag's or a building's), when the mod
+	// knows it and announces the builders feature. It is the same ID as the map marker's.
+	OID     string `json:"oid,omitempty"`
+	Cause   string `json:"cause,omitempty"`
+	Channel string `json:"channel,omitempty"`
+	Text    string `json:"text,omitempty"`
 }
 
 // AddFeed stores an event, giving it the next ID and the current time, and announces it on the stream.
@@ -69,6 +73,9 @@ func (h *Hub) addFeedLocked(ev FeedEvent) FeedEvent {
 	ev.ID, ev.Time = h.feedID, h.now()
 	ev.Name, ev.TargetName = delocalize(ev.Name), delocalize(ev.TargetName)
 	ev.Weapon, ev.Object = delocalize(ev.Weapon), delocalize(ev.Object)
+	if len(ev.OID) > maxFeedOID {
+		ev.OID = ""
+	}
 	h.feed = append(h.feed, ev)
 	if len(h.feed) > FeedKeep {
 		h.feed = append([]FeedEvent(nil), h.feed[len(h.feed)-FeedKeep:]...)
@@ -87,7 +94,7 @@ func (h *Hub) addFeedLocked(ev FeedEvent) FeedEvent {
 // able to write them.
 var modFeedKinds = map[string]bool{
 	FeedKill: true, FeedDeath: true, FeedConnect: true, FeedDisconnect: true,
-	FeedBuild: true, FeedDismantle: true, FeedDestroy: true, FeedLockCut: true,
+	FeedBuild: true, FeedDismantle: true, FeedRepair: true, FeedDestroy: true, FeedLockCut: true,
 	FeedFlagRaised: true, FeedFlagLowered: true, FeedStashBuried: true, FeedStashDugUp: true,
 	FeedDropped: true,
 }
@@ -99,6 +106,10 @@ const (
 	maxFeedClass = 128
 	maxFeedShort = 32
 )
+
+// maxFeedOID is the byte limit of the object ID of an event. A longer ID names no object, so it is
+// dropped instead of cut, and the event is kept without it.
+const maxFeedOID = 64
 
 // clip cuts s to n runes, marking the cut with an ellipsis.
 func clip(s string, n int) string {
@@ -196,7 +207,7 @@ var FeedGroups = []FeedGroup{
 	{"kills", "Kills & deaths", []string{FeedKill, FeedDeath}},
 	{"chat", "Chat", []string{FeedChat}},
 	{"players", "Players", []string{FeedConnect, FeedDisconnect, FeedKick}},
-	{"building", "Base building", []string{FeedBuild, FeedDismantle}},
+	{"building", "Base building", []string{FeedBuild, FeedDismantle, FeedRepair}},
 	{"raids", "Raids", []string{FeedDestroy, FeedLockCut}},
 	{"flags", "Flags", []string{FeedFlagRaised, FeedFlagLowered}},
 	{"stashes", "Stashes", []string{FeedStashBuried, FeedStashDugUp}},
@@ -281,6 +292,8 @@ func (e FeedEvent) Summary() string {
 		return actor + " built " + object + on("on")
 	case FeedDismantle:
 		return actor + " dismantled " + object + on("of")
+	case FeedRepair:
+		return actor + " repaired " + object + on("of")
 	case FeedDestroy:
 		if e.Name == "" && e.SteamID == "" {
 			return object + on("of") + " was destroyed"
