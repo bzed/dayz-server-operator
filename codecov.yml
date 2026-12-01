@@ -1,0 +1,12 @@
+# SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Codecov's configuration. The gate that protects the project is COVERAGE_MIN in the Makefile; this
+# status is a comment on the pull request, so it must not fail on noise: a run that misses two lines
+# the previous one hit is not a regression. The project coverage may drop by 0.1 points and the status
+# still passes.
+coverage:
+  status:
+    project:
+      default:
+        threshold: 0.1%
