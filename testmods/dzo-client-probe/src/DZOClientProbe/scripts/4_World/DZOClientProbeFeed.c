@@ -3,12 +3,58 @@
 
 // Test aid, never for production: makes the game events dzo-admin's event feed reports happen without a
 // player at the keyboard (see scripts/test-client.sh). The players are characters without an identity, so
-// the events are told apart by their positions: the kill is at 7100 7000, the base at 7000 7200.
+// the events are told apart by their positions: the kill is at 7100 7000, the base at 7000 7200, the
+// flag kit at 7250 7200.
 class DZOProbeFeed
 {
+	// How many component indices of an object the part lookup below reads. A component index is not
+	// listed anywhere; an index the object does not have gives no names, so the walk just ends there.
+	protected static const int MAX_COMPONENTS = 128;
+
 	protected static PlayerBase Spawn(string type, vector at)
 	{
 		return PlayerBase.Cast(GetGame().CreatePlayer(null, type, at, 0, "NONE"));
+	}
+
+	// The component index of a built part, the way the repair action's target carries it: vanilla
+	// ActionRepairPart and dzo-admin's hook take the first component name of the index that is a
+	// constructed part of the target, so this does the same and keeps the index only for that part.
+	// There is no lookup from a part name to an index, so the indices are read one after the other.
+	protected static int ComponentOf(EntityAI ent, ConstructionBase con, string part)
+	{
+		array<string> names = new array<string>();
+		for (int i = 0; i < MAX_COMPONENTS; i++)
+		{
+			names.Clear();
+			if (ent.GetActionComponentNameList(i, names) < 0)
+				continue;
+			foreach (string name : names)
+			{
+				if (!con.IsPartConstructed(name))
+					continue;
+				if (name == part)
+					return i;
+				break; // the index names another part: the action would report that one
+			}
+		}
+		return -1;
+	}
+
+	// What the indices of an object hold, for the script log when no index names the part.
+	protected static string Components(EntityAI ent)
+	{
+		string line = "";
+		array<string> names = new array<string>();
+		for (int i = 0; i < 8; i++)
+		{
+			names.Clear();
+			ent.GetActionComponentNameList(i, names);
+			line = line + i.ToString() + "=" + names.Count().ToString() + ":";
+			foreach (string name : names)
+				line = line + name + ",";
+			line = line + " ";
+		}
+		return line;
 	}
 
 	static void Run()
@@ -64,6 +110,69 @@ class DZOProbeFeed
 			flag.AnimateFlagEx(1, killer);
 		}
 		Print("DZO-PROBE feed: flag " + flag);
+
+		// A flag kit built part by part by a character without an identity: dzo-admin gives every build
+		// of a flag part the flag's own id (DZOAdminFlags.FlagId), which dzo records as the builder's
+		// base. The flag stands at 7250 7200, away from the other probe objects.
+		vector kitAt = Vector(7250, GetGame().SurfaceY(7250, 7200), 7200);
+		TerritoryFlag kit = TerritoryFlag.Cast(GetGame().CreateObjectEx("TerritoryFlag", kitAt, ECE_PLACE_ON_SURFACE));
+		if (kit && killer)
+		{
+			ConstructionBase kcons = kit.GetConstruction();
+			if (kcons)
+			{
+				map<string, ref ConstructionPart> kparts = kcons.GetConstructionParts();
+				string first = "";
+				string built = "";
+				foreach (string name, ConstructionPart kpart : kparts)
+				{
+					if (kpart.IsUtilityPart())
+						continue;
+					kcons.BuildPartServerEx(killer, name, AT_BUILD_PART);
+					if (first == "")
+						first = name;
+					built = built + name + " ";
+				}
+				Print("DZO-PROBE feed: flagkit " + kit + " parts " + built);
+
+				// One of those parts repaired through the action itself, so that dzo-admin's modded
+				// ActionRepairPart.OnFinishProgressServer runs and reports it. The part is damaged
+				// first, so the repair changes something; a hammer is the tool a player repairs a part
+				// with, and the target names the component the part is in, as the cursor would.
+				if (first != "")
+				{
+					float hpMax = kit.GetMaxHealth("", "Health");
+					kit.SetHealth("", "", hpMax * 0.4);
+					int comp = ComponentOf(kit, kcons, first);
+					// The rifle of the shot is in the hands and a character without an identity has no
+					// cargo for another item, so the rifle goes and the hammer comes into the hands.
+					if (rifle)
+						rifle.Delete();
+					ItemBase hammer = ItemBase.Cast(killer.GetHumanInventory().CreateInHands("Hammer"));
+					if (!hammer)
+						hammer = ItemBase.Cast(GetGame().CreateObjectEx("Hammer", Vector(7251, 0, 7200), ECE_PLACE_ON_SURFACE));
+					if (comp < 0 || !hammer)
+					{
+						Print("DZO-PROBE feed: repair " + first + " not tried: component " + comp + " hammer " + hammer + " hp " + kit.GetHealth("", "Health") + "/" + hpMax + ", indices " + Components(kit));
+					}
+					else
+					{
+						Print("DZO-PROBE feed: repair " + first + " component " + comp + " hp " + kit.GetHealth("", "Health") + "/" + hpMax);
+						ActionRepairPart repair = new ActionRepairPart();
+						ActionData data = repair.CreateActionData();
+						data.m_Player = killer;
+						data.m_MainItem = hammer;
+						data.m_Target = new ActionTarget(kit, null, comp, vector.Zero, 0.0);
+						repair.OnFinishProgressServer(data);
+						Print("DZO-PROBE feed: repaired " + first + " hp " + kit.GetHealth("", "Health") + "/" + hpMax);
+					}
+				}
+			}
+			else
+			{
+				Print("DZO-PROBE feed: flagkit " + kit + " has no construction");
+			}
+		}
 
 		Print("DZO-PROBE feed: done");
 	}

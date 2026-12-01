@@ -11,8 +11,9 @@
 # Needs, on a machine that does not run dzo instances: the Steam DayZ Server tool (stable 223350, or
 # --exp 1042420), the DayZ client of the same build, a running logged-in Steam, sway, and the dayz-dev
 # skill's scripts (DAYZ_DEV_SCRIPTS, default ~/.claude/skills/dayz-dev/scripts). One game at a time.
-# --no-client runs only the checks that need no player (motorbike, event scan, territory flags and their raise) and starts no
-# game, so it can run while a DayZ client is open. With --expansion it also loads Expansion and checks an Expansion
+# --no-client runs only the checks that need no player (motorbike, event scan, territory flags and their raise, the
+# build of a flag part with the flag's oid and the repair of a part) and starts no game, so it can run while a DayZ
+# client is open. With --expansion it also loads Expansion and checks an Expansion
 # territory (made by the probe on the server, no client needed).
 # --bans runs the server with BattlEye and captures how its bans.txt behaves (ban spike V1).
 # --expansion runs the server and the client with DayZ Expansion (CF, Dabs Framework, Expansion Licensed and Bundle
@@ -515,6 +516,25 @@ s=0; [ "$(ev '"kind":"destroy".*"object":"wall_base_down"')" = 1 ] && [ "$(ev '"
 verdict "event feed: a raid is one destroy, the parts that fall with it are not reported" $s
 s=0; [ "$(ev '"kind":"flag_raised"')" = 1 ] && [ "$(ev '"kind":"flag_lowered"')" = 1 ] || s=1
 verdict "event feed: a flag raised and lowered" $s
+# A flag kit built by the probe at 7250 7200 with the identity-less character: every part's build event
+# names the flag's own id, and that id is the id of the Flags marker at the kit's place. dzo records a
+# builder by it, so an event without it (or with an id no marker has) makes a base nobody finds.
+fev() { grep '"kind":"build"' "$work/events.jsonl" | grep '"text":"TerritoryFlag"'; }
+foid=$(fev | grep -o '"oid":"[^"]*"' | sed -e 's/^"oid":"//' -e 's/"$//' | sort -u || true)
+s=1
+if [ "$(fev | wc -l)" -ge 1 ] && [ "$(fev | grep -c '"oid":"' || true)" = "$(fev | wc -l)" ] && [ "$(printf '%s\n' "$foid" | grep -c . || true)" = 1 ]; then
+	# The markers come with their own sync, a little after the events.
+	for _ in $(seq 10); do fl | grep -F "\"id\":\"$foid\"" | grep -Eq '"x":72[45][0-9]' && { s=0; break; }; sleep 3; done
+fi
+[ "$s" = 0 ] || { fev >&2; fl >&2; }
+verdict "event feed: a flag part build carries the flag's oid" $s
+# One of those parts repaired through the action itself: the part is in object, the flag in text, and the
+# id is the same one, so the bases page shows the repair on that flag.
+s=0
+[ "$(ev '"kind":"repair"')" = 1 ] || s=1
+[ "$(ev '"kind":"repair".*"object":"(base|support|pole)".*"oid":"'"$foid"'".*"text":"TerritoryFlag"')" = 1 ] || s=1
+[ "$s" = 0 ] || grep '"kind":"repair"' "$work/events.jsonl" >&2
+verdict "event feed: a repair names the part, the flag and its oid" $s
 if [ "$expansion" = 1 ]; then
 	s=0; [ "$(ev '"kind":"kill".*"target_name":"AI \\"[^"\\]+\\"( \([A-Za-z ]+\))?".*"target_ai":true')" -ge 1 ] || s=1
 	[ "$s" = 0 ] || grep '"target_ai"' "$work/events.jsonl" >&2
