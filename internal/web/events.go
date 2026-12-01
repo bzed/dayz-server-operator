@@ -19,7 +19,7 @@ const backlogRows = 200
 
 var feedIcons = map[string]string{
 	admin.FeedKill: "crosshairs", admin.FeedDeath: "heartbeat", admin.FeedConnect: "sign-in", admin.FeedDisconnect: "sign-out",
-	admin.FeedChat: "comment", admin.FeedKick: "ban", admin.FeedBuild: "cube", admin.FeedDismantle: "wrench",
+	admin.FeedChat: "comment", admin.FeedKick: "ban", admin.FeedBuild: "cube", admin.FeedRepair: "wrench", admin.FeedDismantle: "wrench",
 	admin.FeedDestroy: "bomb", admin.FeedLockCut: "unlock", admin.FeedFlagRaised: "flag", admin.FeedFlagLowered: "flag-o",
 	admin.FeedStashBuried: "archive", admin.FeedStashDugUp: "archive", admin.FeedAdmin: "user-secret", admin.FeedDropped: "exclamation-triangle",
 }

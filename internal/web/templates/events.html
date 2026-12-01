@@ -37,6 +37,7 @@
 {{- else if eq $e.Kind "chat"}}{{if $e.Channel}} <span class="chan">[{{$e.Channel}}]</span>{{end}} {{template "who" .Actor}}: <span class="say">{{$e.Text}}</span>
 {{- else if eq $e.Kind "kick"}} {{template "who" .Actor}} was kicked{{if $e.Text}}: {{$e.Text}}{{end}}
 {{- else if eq $e.Kind "build"}} {{template "who" .Actor}} built {{$e.Object}}{{if $e.Text}} on {{$e.Text}}{{end}}
+{{- else if eq $e.Kind "repair"}} {{template "who" .Actor}} repaired {{$e.Object}}{{if $e.Text}} of {{$e.Text}}{{end}}
 {{- else if eq $e.Kind "dismantle"}} {{template "who" .Actor}} dismantled {{$e.Object}}{{if $e.Text}} of {{$e.Text}}{{end}}
 {{- else if eq $e.Kind "destroy"}} {{if or $e.SteamID $e.Name}}{{template "who" .Actor}} destroyed{{else}}Destroyed{{end}} {{$e.Object}}{{if $e.Text}} of {{$e.Text}}{{end}}
 {{- else if eq $e.Kind "lock_cut"}} {{template "who" .Actor}} cut the combination lock of {{$e.Text}}{{if $e.Weapon}} with {{$e.Weapon}}{{end}}

@@ -81,6 +81,28 @@
 {{end}}
 {{end}}
 
+{{/* The bases of an instance: its territory flags and its rebuilt houses, with the player who built each and the one who last worked on it. */}}
+{{define "bases"}}
+{{if .Err}}<p class="flash err">{{.Err}}</p>
+{{else if not .Items}}<p>No bases reported.</p>
+{{else}}<div class="scroll"><table data-sort-default="0">
+  <thead><tr><th data-sort="text">Name</th><th data-sort="text">Player</th><th data-sort="num">When</th><th data-sort="text">Kind</th><th>Position</th><th data-sort="text">State</th></tr></thead>
+  <tbody>
+  {{range .Items}}
+    <tr>
+      <td>{{.Name}}</td>
+      <td>{{with basewho $.Backend .}}{{if .Href}}<a href="{{.Href}}"{{with .Title}} title="{{.}}"{{end}}>{{.Name}}</a>{{else}}<span{{with .Title}} title="{{.}}"{{end}}>{{.Name}}</span>{{end}}{{.Label}}{{else}}<span class="mute">unknown</span>{{end}}</td>
+      {{$when := .BuiltAt}}{{if eq .Kind "house"}}{{$when = .WorkedAt}}{{end}}{{if $when}}<td data-sort="{{$when.Unix}}" title="{{stamp $when}}">{{ago $.Now $when}}</td>{{else}}<td data-sort="0">-</td>{{end}}
+      <td>{{if eq .Kind "flag"}}<i class="fa fa-flag" aria-hidden="true"></i>{{else}}<i class="fa fa-home" aria-hidden="true"></i>{{end}}{{.Kind}}</td>
+      <td><a href="{{basemap $.Backend $.Instance .}}">{{printf "%.0f / %.0f" .X .Z}}</a></td>
+      <td>{{basestate .}}</td>
+    </tr>
+  {{end}}
+  </tbody>
+</table></div>
+{{end}}
+{{end}}
+
 {{/* The cleanup step of the vehicle list: the threshold choice and, with .Days, the preview of what a cleanup would delete. */}}
 {{define "cleanup"}}
 <div class="panel">

@@ -48,6 +48,20 @@ func TestEventsPage(t *testing.T) {
 	require.Contains(t, js, "EventSource")
 }
 
+// A repair reads like a build: what was repaired and of what (the part is the object, the target the type).
+func TestEventsRepair(t *testing.T) {
+	e := newEnv(t, api.RoleOperator)
+	e.hub.AddFeed(admin.FeedEvent{Kind: admin.FeedRepair, SteamID: aliceID, Name: "Alice", Object: "wall_gate", Text: "Terrace"})
+	e.hub.AddFeed(admin.FeedEvent{Kind: admin.FeedRepair, Object: "<b>wall</b>", Text: "<i>Fence</i>"})
+	code, body, _ := e.get("/b/main/i/alpha/events")
+	require.Equal(t, 200, code, body)
+	require.Contains(t, body, "repaired wall_gate of Terrace", "the part and the type of a repair")
+	require.Contains(t, body, `data-kind="repair"`)
+	require.Contains(t, body, `data-group="building"`, "a repair is a base building event")
+	require.Contains(t, body, "repaired &lt;b&gt;wall&lt;/b&gt; of &lt;i&gt;Fence&lt;/i&gt;", "a repair is escaped as ever")
+	require.Contains(t, body, `class="fa fa-wrench"`, "the icon of a repair")
+}
+
 func TestEventsPageInputNeedsBroadcast(t *testing.T) {
 	viewer := newEnv(t, api.RoleViewer)
 	_, body, _ := viewer.get("/b/main/i/alpha/events")
