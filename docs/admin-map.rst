@@ -366,7 +366,7 @@ From version 0.5.0 the mod also reports what happens in the game:
 * kills (Expansion AI too, with the weapon and the distance),
 * deaths and their cause,
 * joins and leaves,
-* base building and raids,
+* base building, part repairs and raids,
 * combination locks cut,
 * flags raised and lowered, and
 * stashes buried and dug up.
@@ -379,6 +379,10 @@ the next sync; dzo counts each event once. Chat and BattlEye kicks come from RCo
 dzo drops every event of a sync with another kind than the ones listed above, so ``admin``, ``kick`` and ``chat`` events always come from dzo itself. Cutting
 a combination lock is deprecated in 1.30 and no item offers it, so ``lock_cut`` appears only with a mod that brings
 the action back.
+
+A ``build`` and a ``repair`` of a territory flag or of a rebuilt house carry the id the object has on the map in
+the field ``oid``. It is the id of its marker, so dzo puts the builder next to that base. A fence, a watchtower
+and a tent have no such id. This needs dzo-admin 0.9.0; the mod announces it with the feature ``builders``.
 
 Flags and territories
 ---------------------
@@ -396,11 +400,18 @@ territory settings). The circle is only an outline: it has no name or tooltip on
 The name of the territory is the title of the menu of its flag (right-click the flag).
 Without Expansion there is no Territories layer.
 
+Such a flag also names the owner of its territory in the props of its marker: ``owner_id`` is the BI GUID of that
+player (the hashed Steam ID the game reports) and ``owner_name`` the name of that member. dzo shows the owner on
+the instance page, in the bases section. This needs dzo-admin 0.9.0; an older mod sends the territory name only.
+
 Operators (and admins) can right-click a flag and choose **Raise flag (fills the timer)**. The
 flag goes to the top of its pole, and the action fills its timer to the full 40 days. That
 is as if a player had raised a new flag (``dzo flag raise``, ``POST /instances/<i>/flags/<id>/raise`` in
 the API, permission ``flag.raise``).
-The flag's id is the id of its marker; it is stable over restarts of the server.
+The flag's id is the id of its marker; it is stable over restarts of the server. A flag that the game has not
+written to its storage yet has no persistent id. Its id is then its class and its place, ``f`` and the class of
+the flag, ``@``, the x and the z coordinate (``fTerritoryFlag@7320,7412``). dzo moves the records of that flag to
+the persistent id once the game has one. This needs dzo-admin 0.9.0; an older mod sends ``f0.0.0.0``.
 
 Both layers are visible to the roles ``operator`` and ``admin`` only, since they show where the
 bases are. They appear in ``/map/markers`` and ``/layers`` of the API for those roles, and carry
@@ -432,6 +443,9 @@ time). A house whose parts are all worn down already gets no ``worn down in`` ti
 house where only the rubble was cleared, and any house on a server with
 ``disableBaseDecay``. The map leaves them off, so that it stays readable (the API still lists them). A well is shown as long as a part is built. The first rebuildable well of the game is ``Land_WaterWell_Brick``, the houses
 are the ``Land_House_*`` types. This needs dzo-admin 0.6.0; an older mod shows nothing on these layers.
+
+The marker also carries the class of the building in the prop ``type``, for example ``Land_House_1W01``. dzo uses
+it as the name of the house where the house lies in no territory. This needs dzo-admin 0.9.0.
 
 Tunnel entrances
 ~~~~~~~~~~~~~~~~

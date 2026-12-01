@@ -5,6 +5,6 @@
 # CI refuses a build that differs. Update it with `make servermods-lock` after a servermod changed.
 servermods:
     dzo-admin:
-        commit: dea2e431a78b0b180eb5f545d2602cbb230cd201
+        commit: a70014d4da0e04e9c11c761aace5f6735fc8fc52
         pbos:
-            addons/dzoadmin.pbo: bd5cdf6f79964600fed908bd77e8d302a2811888c6965dfcd62c03f98c254eee
+            addons/dzoadmin.pbo: 35dac51ddfdd40297828873acc6991a4cf1d7bbe50c4a7e0fffa8fdbda360fd3
