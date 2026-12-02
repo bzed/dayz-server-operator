@@ -216,8 +216,9 @@ the game refuses a request that comes another way with ``vehicle has crew inside
 The reason is a crash of the game: DayZ 1.30 crashes its server about 19 seconds after it deletes a
 vehicle that a player sits in. Bohemia tracks the crash as `DZG-3111
 <https://report.bistudio.com/issues/DZG-3111>`_, and it must be fixed in DayZ. There is no option to
-force such a delete, in dzo, in the mod or on the map. Move the players out first. This needs
-dzo-admin 0.9.1; an older mod deletes the vehicle and the server crashes.
+force such a delete, in dzo, in the mod or on the map. Move the players out first. An older mod
+also refuses the delete, because dzo never sends ``force``. Only a dzo before 0.10.0 can still force
+it. dzo-admin 0.9.1 ignores ``force`` as well.
 
 Links to a place
 ----------------
