@@ -283,8 +283,9 @@ installation (default: the local ``serve.listen``). They need the
    * - ``dzo vehicle move <instance> <id> --x <x> --z <z>``
      - put a vehicle on the ground at a position, upright and at rest; players inside move with it, at most
        ``admin.move_occupied_max`` metres (:doc:`configuration`)
-   * - ``dzo vehicle delete <instance> <id> [--force]``
-     - delete a vehicle (``--force``: even with players inside)
+   * - ``dzo vehicle delete <instance> <id>``
+     - delete a vehicle; one with players inside is not deleted (the game server crashes after it), so there is
+       no flag to force it
    * - ``dzo flag raise <instance> <id>``
      - raise a territory flag and fill its timer; the id is the id of its marker on the ``Flags`` layer (``/map/markers``)
 

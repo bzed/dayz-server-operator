@@ -168,12 +168,15 @@ func TestPlayerAndVehicleCommands(t *testing.T) {
 		{"vehicle", "flip", "alpha", "v1"},
 		{"vehicle", "move", "alpha", "v1", "--x", "100", "--z", "200"},
 		{"flag", "raise", "alpha", "f1"},
-		{"vehicle", "delete", "alpha", "v1", "--force"},
+		{"vehicle", "delete", "alpha", "v1"},
 	} {
 		out, err := run(args...)
 		require.NoError(t, err, "%v: %s", args, out)
 		require.Contains(t, out, "ok", "%v", args)
 	}
+	// A vehicle with crew inside is never deleted, so there is no flag to force one.
+	_, err = run("vehicle", "delete", "alpha", "v1", "--force")
+	require.ErrorContains(t, err, "unknown flag", "vehicle delete has no --force")
 	_, err = run("player", "msg", "alpha", "refused", "x")
 	require.ErrorContains(t, err, "refused", "a refused action must be an error")
 	_, err = run("player", "give", "alpha", "7656", "bad class")

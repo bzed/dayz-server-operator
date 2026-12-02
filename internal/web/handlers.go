@@ -580,7 +580,7 @@ func actRaise(r *http.Request, c *apiclient.Client, inst string) (api.ActionResu
 }
 
 func actDelete(r *http.Request, c *apiclient.Client, inst string) (api.ActionResult, error) {
-	return c.DeleteVehicle(r.Context(), inst, r.PathValue("id"), r.PostFormValue("force") == "1")
+	return c.DeleteVehicle(r.Context(), inst, r.PathValue("id"))
 }
 
 // flag serves the flag of a country, <code>.svg from the built-in flags or the configured directory.

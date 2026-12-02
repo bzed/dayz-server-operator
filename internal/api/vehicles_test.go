@@ -203,3 +203,18 @@ func TestVehicleListResolvesGarageOwners(t *testing.T) {
 	require.Empty(t, v.ResolvedOwners[1].SteamID, "a player who never connected stays a GUID")
 	require.Empty(t, v.ResolvedOwners[1].Name)
 }
+
+// TestDeleteVehicleIgnoresForce: an older client may still send ?force=1, but the mod is never told to force
+// a delete. DayZ 1.30 crashes the server about 19 seconds after it deletes a vehicle with crew inside.
+func TestDeleteVehicleIgnoresForce(t *testing.T) {
+	e := newEnv(t)
+	syncVehicles(e)
+	op := e.token(RoleOperator, nil, false)
+	c, b := e.do(http.MethodDelete, "/api/v1/instances/alpha/vehicles/v1?force=1&wait=0", op, "")
+	require.Equal(t, http.StatusAccepted, c, "%s", b)
+	cmds := e.alpha.Sync(admin.SyncRequest{Proto: 1}).Commands
+	require.Len(t, cmds, 1)
+	require.Equal(t, admin.KindVehicleDelete, cmds[0].Kind)
+	require.Equal(t, "v1", cmds[0].Vehicle)
+	require.False(t, cmds[0].Force, "the mod must never be told to delete a vehicle with crew inside")
+}

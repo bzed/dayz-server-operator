@@ -302,13 +302,11 @@ func (c *Client) RaiseFlag(ctx context.Context, name, flag string) (api.ActionRe
 	return c.action(ctx, http.MethodPost, inst(name)+"/flags/"+url.PathEscape(flag)+"/raise", nil)
 }
 
-// DeleteVehicle deletes a vehicle; force also removes it with crew inside.
-func (c *Client) DeleteVehicle(ctx context.Context, name, vehicle string, force bool) (api.ActionResult, error) {
-	path := inst(name) + "/vehicles/" + url.PathEscape(vehicle)
-	if force {
-		path += "?force=1"
-	}
-	return c.action(ctx, http.MethodDelete, path, nil)
+// DeleteVehicle deletes a vehicle. A vehicle with crew inside is never deleted: the mod refuses it, because
+// the DayZ 1.30 server crashes after the deletion of a vehicle a player sits in
+// (https://report.bistudio.com/issues/DZG-3111, to be fixed in DayZ).
+func (c *Client) DeleteVehicle(ctx context.Context, name, vehicle string) (api.ActionResult, error) {
+	return c.action(ctx, http.MethodDelete, inst(name)+"/vehicles/"+url.PathEscape(vehicle), nil)
 }
 
 // UnusedVehicles lists the vehicles nobody has driven for days days (the preview of a cleanup). Owner

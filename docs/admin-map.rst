@@ -35,7 +35,7 @@ admin actions:
 * heal a player (every damage zone, blood, shock, broken bones, bleeding, diseases, stamina and
   unconsciousness; food and water stay as they are), repair everything a player carries and wears, or kill them,
 * spawn items into a player's inventory, hands or on the ground, and items and vehicles at a point of the map,
-* repair vehicles (including refuelling and fitting missing parts), flip them upright, move them (to get a stuck one out), or delete them,
+* repair vehicles (including refuelling and fitting missing parts), flip them upright, move them (to get a stuck one out), or delete them (never with crew inside),
 * raise a territory flag (fills its timer).
 
 The mod connects *out* to dzo. About once a second it posts what changed and the
@@ -205,6 +205,20 @@ heading and with its speed and spin set to zero. Nothing else about it changes. 
 * a position outside the world is refused.
 
 This needs dzo-admin 0.7.0. The actions of the map show up in the audit log as ``vehicle_move``.
+
+Deleting vehicles
+-----------------
+
+**Delete…** in the vehicle menu asks once and then removes the vehicle from the world.
+A vehicle with players inside is never deleted. Its **Delete…** entry is greyed out with the reason, and
+the game refuses a request that comes another way with ``vehicle has crew inside``.
+
+The reason is a crash of the game: DayZ 1.30 crashes its server about 19 seconds after it deletes a
+vehicle that a player sits in. Bohemia tracks the crash as `DZG-3111
+<https://report.bistudio.com/issues/DZG-3111>`_, and it must be fixed in DayZ. There is no option to
+force such a delete, in dzo, in the mod or on the map. Move the players out first. An older mod
+also refuses the delete, because dzo never sends ``force``. Only a dzo before 0.10.0 can still force
+it. dzo-admin 0.9.1 ignores ``force`` as well.
 
 Links to a place
 ----------------

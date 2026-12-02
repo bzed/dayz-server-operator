@@ -321,7 +321,6 @@ func newVehicleCmd() *cobra.Command {
 	}
 	spawn.Flags().Float64Var(&vx, "x", 0, "world x (east)")
 	spawn.Flags().Float64Var(&vz, "z", 0, "world z (north)")
-	var force bool
 	del := &cobra.Command{
 		Use: "delete <instance> <id>", Short: "Delete a vehicle", Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -329,14 +328,13 @@ func newVehicleCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			r, err := c.DeleteVehicle(ctxOf(cmd), args[0], args[1], force)
+			r, err := c.DeleteVehicle(ctxOf(cmd), args[0], args[1])
 			if err != nil {
 				return err
 			}
 			return printResult(cmd, r)
 		},
 	}
-	del.Flags().BoolVar(&force, "force", false, "delete even with players inside")
 	cmd.AddCommand(spawn, repair, flip, move, del)
 	return cmd
 }

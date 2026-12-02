@@ -269,7 +269,7 @@
   </p>{{end}}
   <p>
     {{if .Can.Repair}}<button hx-post="{{$base}}/flip" hx-target="#panel-flash" title="Stand it upright on its wheels"><i class="fa fa-refresh" aria-hidden="true"></i>Flip upright</button>{{end}}
-    {{if .Can.Delete}}<button class="danger" hx-post="{{$base}}/delete" hx-target="#panel-flash" {{if .Vehicle.Occupants}}hx-vals='{"force": "1"}' {{end}}hx-confirm="Delete this {{.Vehicle.Type}}{{if .Vehicle.Occupants}} with {{len .Vehicle.Occupants}} inside{{end}}?"><i class="fa fa-trash" aria-hidden="true"></i>Delete</button>{{end}}
+    {{if .Can.Delete}}{{if .Vehicle.Occupants}}<button class="danger" disabled title="DayZ 1.30 crashes the server after the deletion of a vehicle a player sits in (DayZ issue DZG-3111, to be fixed in DayZ)"><i class="fa fa-trash" aria-hidden="true"></i>Delete</button> <strong class="warn">{{len .Vehicle.Occupants}} player{{if gt (len .Vehicle.Occupants) 1}}s{{end}} inside: a vehicle with crew cannot be deleted</strong>{{else}}<button class="danger" hx-post="{{$base}}/delete" hx-target="#panel-flash" hx-confirm="Delete this {{.Vehicle.Type}}?"><i class="fa fa-trash" aria-hidden="true"></i>Delete</button>{{end}}{{end}}
   </p>
   {{end}}
 </div>

@@ -117,7 +117,7 @@ func TestActions(t *testing.T) {
 		"spawn":     func() (api.ActionResult, error) { return c.Spawn(ctx, "alpha", "AKM", 20, 1, 10, 20, false) },
 		"spawn-veh": func() (api.ActionResult, error) { return c.SpawnVehicle(ctx, "alpha", "AKM", 10, 20) },
 		"repair":    func() (api.ActionResult, error) { return c.Repair(ctx, "alpha", "v", "") },
-		"delete":    func() (api.ActionResult, error) { return c.DeleteVehicle(ctx, "alpha", "v", true) },
+		"delete":    func() (api.ActionResult, error) { return c.DeleteVehicle(ctx, "alpha", "v") },
 	} {
 		r, err := f()
 		require.NoError(t, err, name)
