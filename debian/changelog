@@ -1,3 +1,61 @@
+dayz-server-operator (0.10.0-1) trixie; urgency=medium
+
+  * Bases overview: dzo records the parts of a base that a player builds
+    or repairs, and the object id of the structure. The instance page gets
+    a bases section, one row per territory flag and per rebuilt house, that
+    names the territory of the flag, the owner of that territory, the
+    player who built the base and the last work on it; only the operator
+    role and up see it. `GET /instances/<i>/bases` answers the same list.
+    This needs dzo-admin 0.9.0 with the feature "builders".
+  * Vehicle cleanup: the preview of the unused vehicles and the web page
+    take an ownership filter, "owned" (an Expansion key-chain owner),
+    "unowned" or "all" (the default). A confirmed cleanup keeps the filter
+    of its preview and skips a vehicle whose owner changed since then.
+  * BREAKING: dzo never deletes a vehicle with crew inside. DayZ 1.30
+    crashes its server about 19 seconds after such a delete (DayZ issue
+    DZG-3111, to be fixed in DayZ). `dzo vehicle delete` loses its --force
+    flag, an old ?force=1 is ignored, and the vehicle panel and the map
+    menu disable the delete while players sit inside, with the reason.
+    dzo never sends force, so an older dzo-admin refuses the delete too;
+    dzo-admin 0.9.1 also ignores force from an older dzo.
+  * Web logins: the second-factor and recovery routes refuse a request
+    while an account change waits for its confirmation, and removing the
+    password asks for the current password. A failed login is counted
+    before the password hash runs, a burst that fills the hash slots gets
+    a 429 at once, and an IPv6 address counts as its /64. The session
+    cookie is read under the name of its transport.
+  * Security: a write from the host into a tree that a container can write
+    goes through os.Root, which refuses a link or a special file. This
+    covers the instance marker, bans.txt, the live mission and the mission
+    copy. An IP reference of a ban counts only on the instances of that
+    ban.
+  * The mod sync endpoint checks the token before it decodes the body, and
+    it reads at most 16 MiB. It bounds the class lists of its chunks, caps
+    the players of one sync, purges a player that no other instance knows
+    and bounds the slot table of the enforcer. dzo accepts only the feed
+    kinds that the mod produces and clips a long feed event.
+  * The instance feed shows a ban and a kick with its reason, and it keeps
+    messages, evidence and lookups in the audit log. A chat line from an
+    ambiguous sender is not attributed to a Steam ID.
+  * The live tables sort on the value of a column, so the player table
+    sorts by the name and not by the text of the link. An open action
+    panel stays on the page when the list refreshes, also while it loads.
+  * The documentation follows ASD-STE100 (Simplified Technical English) to
+    80%. `dzo <command> --help` and the pages say what a command or an
+    option does instead of citing an entry of the design documents.
+  * The Ubuntu 26.04 LTS install job in CI reports its result and no
+    longer blocks a merge. Debian 13 stays blocking.
+  * dzo-admin 0.9.0 and 0.9.1 change the packaged PBO. The mod never
+    deletes a vehicle with crew inside (0.9.1). It reports the parts that
+    a player builds and repairs, with the object id of the structure, and
+    a flag marker names its class (0.9.0). An explosive raid writes one
+    destroy event, a resent batch keeps the count of a dropped event, and
+    a suicide with a gun has the cause self. A sync that failed sends the
+    hello and the last chunk of the class lists again. A tracked marker of
+    a deleted player or animal goes. A kit is scanned again at most once.
+
+ -- Bernd Zeimetz <bernd@bzed.de>  Wed, 02 Dec 2026 13:07:32 +0100
+
 dayz-server-operator (0.9.0-1) trixie; urgency=medium
 
   * Web interface: htmx 2.0.4, Leaflet 1.7.1, Fork Awesome 1.2.0 and the
