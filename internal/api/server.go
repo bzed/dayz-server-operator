@@ -1029,7 +1029,8 @@ func (s *Server) raiseFlag(w http.ResponseWriter, r *http.Request, c *call) {
 }
 
 // deleteVehicle deletes a vehicle. A vehicle with crew inside is never deleted, so an old ?force is ignored:
-// the mod refuses such a delete, because the DayZ 1.30 server crashes after it.
+// the mod refuses such a delete, because the DayZ 1.30 server crashes after it
+// (https://report.bistudio.com/issues/DZG-3111, to be fixed in DayZ).
 func (s *Server) deleteVehicle(w http.ResponseWriter, r *http.Request, c *call) {
 	cmd := admin.Command{Kind: admin.KindVehicleDelete, Vehicle: r.PathValue("id")}
 	s.run(w, r, c, cmd, "vehicle_delete", cmd.Vehicle)

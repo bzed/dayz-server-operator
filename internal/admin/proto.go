@@ -266,7 +266,8 @@ type Command struct {
 	Scope string `json:"scope"`
 	// Force stays in the protocol for the dzo-admin mod, which keeps the field for older dzo versions.
 	// Nothing sets it: a vehicle with crew inside is never deleted, because the DayZ 1.30 server crashes
-	// after the deletion of a vehicle a player sits in.
+	// after the deletion of a vehicle a player sits in
+	// (https://report.bistudio.com/issues/DZG-3111, to be fixed in DayZ).
 	Force bool `json:"force"`
 }
 

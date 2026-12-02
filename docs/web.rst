@@ -303,7 +303,8 @@ Instance
    wheels, fuel or missing parts), flip and delete is the third. Moving a
    vehicle is on the map. A vehicle with players inside cannot be deleted: its panel shows a disabled
    Delete button and the reason, because the game server crashes about 19 seconds after it deletes a
-   vehicle that a player sits in. The same holds on the map. The
+   vehicle that a player sits in (DayZ issue `DZG-3111
+   <https://report.bistudio.com/issues/DZG-3111>`_, to be fixed in DayZ). The same holds on the map. The
    actions open directly under the player or vehicle they apply to. An open panel stays while the list
    refreshes: the refresh waits for it, and one that was already on its way is dropped. The same applies
    while a panel loads.

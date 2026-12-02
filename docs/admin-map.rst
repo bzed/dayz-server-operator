@@ -214,9 +214,10 @@ A vehicle with players inside is never deleted. Its **Delete…** entry is greye
 the game refuses a request that comes another way with ``vehicle has crew inside``.
 
 The reason is a crash of the game: DayZ 1.30 crashes its server about 19 seconds after it deletes a
-vehicle that a player sits in. There is no option to force such a delete, in dzo, in the mod or on the
-map. Move the players out first. This needs dzo-admin 0.9.1; an older mod deletes the vehicle and the
-server crashes.
+vehicle that a player sits in. Bohemia tracks the crash as `DZG-3111
+<https://report.bistudio.com/issues/DZG-3111>`_, and it must be fixed in DayZ. There is no option to
+force such a delete, in dzo, in the mod or on the map. Move the players out first. This needs
+dzo-admin 0.9.1; an older mod deletes the vehicle and the server crashes.
 
 Links to a place
 ----------------
