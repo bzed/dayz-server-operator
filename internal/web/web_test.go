@@ -42,7 +42,7 @@ type env struct {
 	st      *moderation.Store
 
 	mu   sync.Mutex
-	sent []string // the kinds of the commands answerCommands has seen, in order
+	sent []admin.Command // the commands answerCommands has seen, in order
 }
 
 func newEnv(t *testing.T, role api.Role) *env {
@@ -140,9 +140,20 @@ func (e *env) post(path string, form url.Values, hdr map[string]string) (int, st
 
 // commandsOf counts the commands of a kind that answerCommands has answered so far.
 func (e *env) commandsOf(kind string) int {
+	n := 0
+	for _, c := range e.commands() {
+		if c.Kind == kind {
+			n++
+		}
+	}
+	return n
+}
+
+// commands are the commands answerCommands has answered so far, for a test that looks at what they carry.
+func (e *env) commands() []admin.Command {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return strings.Count(strings.Join(e.sent, ","), kind)
+	return append([]admin.Command(nil), e.sent...)
 }
 
 func (e *env) answerCommands(ok bool, msg string) func() {
@@ -157,7 +168,7 @@ func (e *env) answerCommands(ok bool, msg string) func() {
 			var res []admin.Result
 			for _, c := range e.hub.Sync(admin.SyncRequest{Proto: 1}).Commands {
 				e.mu.Lock()
-				e.sent = append(e.sent, c.Kind)
+				e.sent = append(e.sent, c)
 				e.mu.Unlock()
 				res = append(res, admin.Result{ID: c.ID, OK: admin.Flag(ok), Message: msg})
 			}
@@ -317,7 +328,7 @@ func TestActions(t *testing.T) {
 		"/b/main/i/alpha/vehicles/1.2.3.4/flip":   {},
 		"/b/main/i/alpha/vehicles/1.2.3.4/move":   {"x": {"10"}, "z": {"20"}},
 		"/b/main/i/alpha/flags/f1.2/raise":        {},
-		"/b/main/i/alpha/vehicles/1.2.3.4/delete": {"force": {"1"}},
+		"/b/main/i/alpha/vehicles/1.2.3.4/delete": {},
 	} {
 		code, body := e.post(path, form, nil)
 		require.Equal(t, 200, code, "%s: %s", path, body)

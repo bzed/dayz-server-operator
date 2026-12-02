@@ -197,7 +197,7 @@ func TestActions(t *testing.T) {
 		{"POST", "/api/v1/instances/alpha/players/7656/heal", ``},
 		{"POST", "/api/v1/instances/alpha/players/7656/fixgear", ``},
 		{"POST", "/api/v1/instances/alpha/players/7656/kill", ``},
-		{"DELETE", "/api/v1/instances/alpha/vehicles/v1?force=1", ``},
+		{"DELETE", "/api/v1/instances/alpha/vehicles/v1", ``},
 	}
 	for _, tc := range cases {
 		c, b := e.do(tc.method, tc.path, op, tc.body, "X-Dzo-Actor", "alice", "X-Dzo-Source", "web")

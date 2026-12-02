@@ -292,6 +292,8 @@
     var b = mk('button', it.danger ? 'danger' : '', it.label);
     b.type = 'button';
     b.setAttribute('role', 'menuitem');
+    // An item that cannot run says why in its tooltip; a disabled button takes no click.
+    if (it.disabled) { b.disabled = true; b.title = it.disabled; return b; }
     b.addEventListener('click', function () {
       if (it.view) { var next = it.view(); next.back = it.back === false ? null : (next.back === undefined ? spec : next.back); show(next); return; }
       finish();
@@ -524,9 +526,10 @@
             { name: 'z', label: 'z (north)', type: 'number', step: 'any', required: true, value: r1(v.z), pair: true }
           ], run: function (f) { act('/vehicles/' + id + '/move', { x: f.x, z: f.z }); } };
         } },
-        { label: 'Delete…', min: 'operator', danger: true, view: function () {
-          return { title: 'Delete ' + v.type + '?', text: crew ? crew + ' inside will be removed with it.' : 'It is removed from the world.', submit: 'Delete', danger: true,
-            run: function () { act('/vehicles/' + id + '/delete', crew ? { force: '1' } : {}); } };
+        // A vehicle with crew inside is never deleted: the DayZ 1.30 server crashes a few seconds later.
+        { label: 'Delete…', min: 'operator', danger: true, disabled: crew ? (crew === 1 ? '1 player' : crew + ' players') + ' inside: a vehicle with crew cannot be deleted' : '', view: function () {
+          return { title: 'Delete ' + v.type + '?', text: 'It is removed from the world.', submit: 'Delete', danger: true,
+            run: function () { act('/vehicles/' + id + '/delete', {}); } };
         } },
         '-',
         { label: 'Zoom to vehicle', run: function () { zoomTo(ll(v)); } },

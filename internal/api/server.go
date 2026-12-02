@@ -783,8 +783,6 @@ func detail(c admin.Command) string {
 		return fmt.Sprintf("%s x%g into %s", c.Type, c.Quantity, c.Target)
 	case admin.KindVehicleRepair:
 		return "scope " + c.Scope
-	case admin.KindVehicleDelete:
-		return fmt.Sprintf("force=%t", c.Force)
 	}
 	return ""
 }
@@ -1030,7 +1028,9 @@ func (s *Server) raiseFlag(w http.ResponseWriter, r *http.Request, c *call) {
 	s.run(w, r, c, cmd, "flag_raise", cmd.Flag)
 }
 
+// deleteVehicle deletes a vehicle. A vehicle with crew inside is never deleted, so an old ?force is ignored:
+// the mod refuses such a delete, because the DayZ 1.30 server crashes after it.
 func (s *Server) deleteVehicle(w http.ResponseWriter, r *http.Request, c *call) {
-	cmd := admin.Command{Kind: admin.KindVehicleDelete, Vehicle: r.PathValue("id"), Force: r.URL.Query().Get("force") == "1"}
+	cmd := admin.Command{Kind: admin.KindVehicleDelete, Vehicle: r.PathValue("id")}
 	s.run(w, r, c, cmd, "vehicle_delete", cmd.Vehicle)
 }

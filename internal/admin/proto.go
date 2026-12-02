@@ -264,7 +264,10 @@ type Command struct {
 	// Flag is the id of the territory flag (the id of its marker on the Flags layer) of flag_raise.
 	Flag  string `json:"flag,omitempty"`
 	Scope string `json:"scope"`
-	Force bool   `json:"force"`
+	// Force stays in the protocol for the dzo-admin mod, which keeps the field for older dzo versions.
+	// Nothing sets it: a vehicle with crew inside is never deleted, because the DayZ 1.30 server crashes
+	// after the deletion of a vehicle a player sits in.
+	Force bool `json:"force"`
 }
 
 // Result is the mod's answer to a Command.

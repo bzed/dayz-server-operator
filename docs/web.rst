@@ -301,7 +301,9 @@ Instance
    You can also kill after a confirmation and give item with a search over the server's item
    classes. The vehicle list with repair (everything, or only body, parts,
    wheels, fuel or missing parts), flip and delete is the third. Moving a
-   vehicle is on the map. The
+   vehicle is on the map. A vehicle with players inside cannot be deleted: its panel shows a disabled
+   Delete button and the reason, because the game server crashes about 19 seconds after it deletes a
+   vehicle that a player sits in. The same holds on the map. The
    actions open directly under the player or vehicle they apply to. An open panel stays while the list
    refreshes: the refresh waits for it, and one that was already on its way is dropped. The same applies
    while a panel loads.
@@ -380,7 +382,7 @@ Instance
    Vehicles the mod did not answer for in time are listed apart, under ``No answer yet for K, the mod
    may still delete them; reload the vehicle list to see:``. Their deletes stay
    queued, so the vehicle list shows later whether they are gone.
-   Deletions never use ``force``. Every vehicle writes an audit entry
+   Deletions never use ``force``: a vehicle with crew inside is never deleted. Every vehicle writes an audit entry
    (``vehicle_delete``, detail ``cleanup: not driven for N days``; see :doc:`api`). The step needs a
    ``dzo-admin`` that reports drivers (0.8.0). With an older mod the page shows the API's refusal
    instead of a list, because every vehicle

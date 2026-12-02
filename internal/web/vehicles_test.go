@@ -129,6 +129,44 @@ func TestVehiclesPanelKeepsTheLiveActions(t *testing.T) {
 	require.NotContains(t, body, "/spawnmove", "a vehicle in the world has no garage spawn point")
 }
 
+// A vehicle with crew inside is never deleted (the DayZ 1.30 server crashes afterwards), so the panel does not
+// offer a Delete button for one and says why.
+func TestVehiclesPanelRefusesToDeleteWithCrew(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	e.hub.Sync(admin.SyncRequest{Proto: 1, Vehicles: []admin.Vehicle{
+		{ID: "1.2.3.4", Kind: "car", Type: "OffroadHatchback", Occupants: []string{"7656", "7657"}},
+	}})
+	_, body, _ := e.get("/b/main/i/alpha/vehicles/1.2.3.4/panel")
+	require.Contains(t, body, "2 players inside: a vehicle with crew cannot be deleted", "panel: %s", body)
+	require.NotContains(t, body, `hx-post="/b/main/i/alpha/vehicles/1.2.3.4/delete"`, "no Delete action: %s", body)
+	require.NotContains(t, body, `name="force"`, "no force field: %s", body)
+}
+
+// One player inside reads in the singular.
+func TestVehiclesPanelNamesOnePlayerInside(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	e.hub.Sync(admin.SyncRequest{Proto: 1, Vehicles: []admin.Vehicle{
+		{ID: "1.2.3.4", Kind: "car", Type: "OffroadHatchback", Occupants: []string{"7656"}},
+	}})
+	_, body, _ := e.get("/b/main/i/alpha/vehicles/1.2.3.4/panel")
+	require.Contains(t, body, "1 player inside: a vehicle with crew cannot be deleted", "panel: %s", body)
+}
+
+// The delete route ignores a force an old page or a hand-made request still sends: the mod never gets one.
+func TestDeleteVehicleNeverForces(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	e.hub.Sync(admin.SyncRequest{Proto: 1, Vehicles: []admin.Vehicle{
+		{ID: "1.2.3.4", Kind: "car", Type: "OffroadHatchback", Occupants: []string{"7656"}},
+	}})
+	defer e.answerCommands(true, "")()
+	code, body := e.post("/b/main/i/alpha/vehicles/1.2.3.4/delete", url.Values{"force": {"1"}}, nil)
+	require.Equal(t, 200, code, body)
+	cmds := e.commands()
+	require.Len(t, cmds, 1, "one command: %+v", cmds)
+	require.Equal(t, admin.KindVehicleDelete, cmds[0].Kind)
+	require.False(t, cmds[0].Force, "the mod must never be told to delete a vehicle with crew inside")
+}
+
 func TestVehiclesPanelGarageActionsNeedTheTeleportPermission(t *testing.T) {
 	e := newEnv(t, api.RoleViewer)
 	e.hub.Sync(admin.SyncRequest{Proto: 1, Vehicles: []admin.Vehicle{
