@@ -7,7 +7,8 @@
 # DayZ client started headless (the dayz-dev skill's scripts). Checks, through `dzo player|vehicle`:
 #   players state, message (three styles, notification fields, expansion refused), teleport, refusal while in a vehicle, spawn_item into the
 #   inventory, the hands and the ground (with a class watch rule on the item), an unknown class, the
-#   crew of a vehicle, and the bases list: the flag kit the client's player built is listed with them as
+#   crew of a vehicle, the refusal to delete a vehicle a player sits in (DayZ 1.30 crashes the server after
+#   such a delete), and the bases list: the flag kit the client's player built is listed with them as
 #   its builder, with their build as the last work on it, and the bases section of the instance page names
 #   them as the builder of that flag.
 # Needs, on a machine that does not run dzo instances: the Steam DayZ Server tool (stable 223350, or
@@ -1064,6 +1065,26 @@ verdict "vehicle move: the player is not hurt (hp $hp0 -> $(pfield hp))" $s
 s=0
 waitfor 30 "curl -s -H 'Authorization: Bearer $(cat "$work/api.token")' http://127.0.0.1:$api/api/v1/instances/t1/vehicles | jq -e --arg p '$pid' '.[] | select(.type == \"Offroad_02\" and .last_driver == \$p and (.last_driven // 0) > 0)' >/dev/null" || s=1
 verdict "vehicle record: the last driver is kept" $s
+
+# Deleting a vehicle with a player inside is refused (dzo-admin 0.9.1): the DayZ 1.30 server crashes about
+# 19 s after it deletes a vehicle that a player sits in, so the mod answers "vehicle has crew inside" and
+# deletes nothing.
+s=1
+out=$(dzo vehicle delete t1 "$car" 2>&1 || true)
+case $out in *'crew inside'*) s=0 ;; esac
+[ "$s" = 0 ] || echo "$out" >&2
+verdict "vehicle delete with a player inside is refused" $s
+# Longer than the crash delay: the car, the server and the seat must all survive it.
+sleep 25
+s=1
+dzo vehicle list t1 | awk -v c="$car" '$1 == c {found = 1} END {exit !found}' && s=0
+verdict "vehicle delete refused: the car is still there" $s
+s=1
+kill -0 "$server" 2>/dev/null && s=0
+verdict "vehicle delete refused: the server keeps running" $s
+s=1
+probe | grep -q 'transport=true' && s=0
+verdict "vehicle delete refused: the player still sits in the car" $s
 
 server_tests
 # The builder of a base, with the real player: dzo records a builder only for a valid Steam ID
