@@ -82,13 +82,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Only the commit that is the head of main right now may be signed. A run that main has moved
       # past (or a re-run of an old one) stops here, before the key is imported. The deploy job
-      # makes the same check. git ls-remote, not gh: the containers have no gh.
+      # makes the same check. git ls-remote, not gh: the containers have no gh. The URL, not origin:
+      # the checkout belongs to the runner user, so git (root in the container) refuses it as dubious.
       - name: Is this run's commit the head of main?
         env:
           SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           set -eu
-          head=$(git ls-remote origin refs/heads/main | cut -f1)
+          head=$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" refs/heads/main | cut -f1)
           if [ "$head" != "$SHA" ]; then
             echo "::error title=Not the head of main::$SHA is not the head of main ($head); nothing is signed" >&2
             exit 1
@@ -142,7 +143,7 @@ jobs:
           SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           set -eu
-          head=$(git ls-remote origin refs/heads/main | cut -f1)
+          head=$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" refs/heads/main | cut -f1)
           if [ "$head" != "$SHA" ]; then
             echo "::error title=Not the head of main::$SHA is not the head of main ($head); nothing is signed" >&2
             exit 1
@@ -196,7 +197,7 @@ jobs:
           SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           set -eu
-          head=$(git ls-remote origin refs/heads/main | cut -f1)
+          head=$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" refs/heads/main | cut -f1)
           if [ "$head" != "$SHA" ]; then
             echo "::error title=Not the head of main::$SHA is not the head of main ($head); nothing is signed" >&2
             exit 1
