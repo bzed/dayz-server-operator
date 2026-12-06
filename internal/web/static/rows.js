@@ -103,6 +103,19 @@
     if (close) close.closest('dialog').close();
   });
 
+  // The destroy of a base is confirmed by typing the name of the base (or the id of a flag without a
+  // territory) exactly: the submit of the dialog (data-confirm-submit) stays disabled until the field
+  // (data-confirm-name) matches it. The API and the mod check the same text again.
+  function confirmMatch(el) {
+    var form = el.closest('form');
+    var submit = form && form.querySelector('[data-confirm-submit]');
+    if (submit) submit.disabled = el.value !== el.getAttribute('data-confirm-name');
+  }
+  document.addEventListener('input', function (e) {
+    var el = e.target;
+    if (el.hasAttribute && el.hasAttribute('data-confirm-name')) confirmMatch(el);
+  });
+
   // A preset button (data-set="max" data-for="quantity") fills the form field of that name.
   document.addEventListener('click', function (e) {
     var b = e.target.closest('[data-set]');

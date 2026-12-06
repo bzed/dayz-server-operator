@@ -20,6 +20,7 @@ import (
 	"html/template"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -76,7 +77,8 @@ func New(b *Backend, opts Options) (*Server, error) {
 	if b == nil {
 		return nil, fmt.Errorf("web: no backend configured")
 	}
-	t, err := template.New("").Funcs(template.FuncMap{"pct": pct, "deref": func(f *float64) float64 { return *f }, "join": strings.Join, "expiry": moderation.FormatExpiry, "facts": factsOf, "day": func(t time.Time) string { return t.UTC().Format("2006-01-02") }, "stamp": func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04") }, "ago": ago, "neverDrivenKey": neverDrivenKey, "mapLink": mapLink, "hours": hours, "basewho": baseWho, "basestate": baseState, "basemap": baseMap}).ParseFS(templateFS, "templates/*.html")
+	t, err := template.New("").Funcs(template.FuncMap{"pct": pct, "deref": func(f *float64) float64 { return *f }, "join": strings.Join, "expiry": moderation.FormatExpiry, "facts": factsOf, "day": func(t time.Time) string { return t.UTC().Format("2006-01-02") }, "stamp": func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04") }, "ago": ago, "neverDrivenKey": neverDrivenKey, "mapLink": mapLink, "hours": hours, "basewho": baseWho, "basestate": baseState, "basemap": baseMap, "baseconfirm": baseConfirm,
+		"path": url.PathEscape}).ParseFS(templateFS, "templates/*.html")
 	if err != nil {
 		return nil, err
 	}
@@ -147,6 +149,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET "+inst+"/players", s.playersFragment)
 	mux.HandleFunc("GET "+inst+"/vehicles", s.vehiclesFragment)
 	mux.HandleFunc("GET "+inst+"/bases", s.basesFragment)
+	mux.HandleFunc("GET "+inst+"/bases/{id}/panel", s.basePanel)
 	mux.HandleFunc("GET "+inst+"/vehicles/cleanup", s.cleanupStep)
 	mux.HandleFunc("POST "+inst+"/vehicles/cleanup", s.cleanupConfirm)
 	mux.HandleFunc("GET "+inst+"/players/{steamid}/panel", s.playerPanel)
@@ -175,6 +178,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST "+inst+"/vehicles/{id}/retrieve", s.act(actRetrieveStored))
 	mux.HandleFunc("POST "+inst+"/vehicles/{id}/spawnmove", s.act(actSpawnMoveStored))
 	mux.HandleFunc("POST "+inst+"/flags/{id}/raise", s.act(actRaise))
+	mux.HandleFunc("POST "+inst+"/flags/{id}/charge", s.act(actCharge))
+	mux.HandleFunc("POST "+inst+"/flags/{id}/members", s.act(actMemberAdd))
+	mux.HandleFunc("POST "+inst+"/flags/{id}/members/{guid}/remove", s.act(actMemberRemove))
+	mux.HandleFunc("POST "+inst+"/flags/{id}/destroy", s.act(actDestroy))
 	mux.HandleFunc("POST "+inst+"/vehicles/{id}/delete", s.act(actDelete))
 	return secure(root)
 }

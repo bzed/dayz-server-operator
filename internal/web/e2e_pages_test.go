@@ -163,3 +163,36 @@ func TestE2EPlayerTableSortsByTheBareName(t *testing.T) {
 	b.run(t, chromedp.Evaluate(click, nil), chromedp.Evaluate(order, &got))
 	require.Equal(t, "player-"+webSteam+",player-2,player-3", got, "a second click restores A to Z")
 }
+
+// disabled reports whether the first element that matches sel is disabled.
+func (b *browser) disabled(sel string) bool {
+	var d bool
+	_ = chromedp.Run(b.ctx, chromedp.Evaluate(`(document.querySelector(`+jsString(sel)+`)||{}).disabled === true`, &d))
+	return d
+}
+
+// The destroy of a base takes the name of the territory typed exactly: a near match, the same name in another
+// case, keeps the submit disabled, and only the exact name enables it. The API and the mod check it again.
+func TestE2EBaseDestroyButtonEnablesOnExactName(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	useRealAssets(t, e.assets)
+	syncBases(e,
+		flagMarker(baseFlag, 100, 200, 86000, admin.KV{K: "territory", V: "Bob's Keep"},
+			admin.KV{K: "territory_id", V: "7"}, memberProp("guid", 2, "Robert")),
+		territoryMarker(baseFlag, 100, 200, 50, "Bob's Keep"))
+	b := newBrowser(t)
+	const panel = `tr.rowpanel`
+	const dialog = `tr.rowpanel dialog[open]`
+	const field = `tr.rowpanel dialog input[name=confirm]`
+	const submit = `tr.rowpanel dialog[open] button[data-confirm-submit]`
+	b.run(t, chromedp.Navigate(e.url("/b/main/i/alpha")),
+		chromedp.Poll(`document.querySelector("[data-poll][hx-get$='/bases'] button[data-rowpanel]") !== null`, nil))
+	b.clickUntil(t, `[data-poll][hx-get$='/bases'] button[data-rowpanel]`, func() bool { return b.count(panel) == 1 })
+	b.clickUntil(t, panel+` button[data-dialog]`, func() bool { return b.count(dialog) == 1 })
+	require.True(t, b.disabled(submit), "the submit starts disabled")
+	b.run(t, chromedp.SendKeys(field, "bob's keep"))
+	require.True(t, b.disabled(submit), "the name in another case keeps the submit disabled")
+	b.run(t, chromedp.Evaluate(`(document.querySelector("tr.rowpanel dialog input[name=confirm]")||{}).value = ""`, nil),
+		chromedp.SendKeys(field, "Bob's Keep"))
+	require.False(t, b.disabled(submit), "the exact name enables the submit")
+}

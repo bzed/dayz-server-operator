@@ -302,6 +302,19 @@ section.evidence pre { white-space: pre-wrap; overflow-wrap: anywhere; backgroun
 .playerpanel details.give summary::after { content: "Item…"; grid-column: 2; grid-row: 1; justify-self: start; }
 .playerpanel details.give summary .gname { grid-column: 1; grid-row: 1; }
 
+/* Base panel: the members of a territory, the member form and the groups of the flag actions, laid out as in
+   the player panel. The table of members stays as narrow as its three columns. */
+.basepanel { max-width: 100%; }
+.basepanel h3 { display: flex; align-items: baseline; gap: .5rem; flex-wrap: wrap; }
+.basepanel h3 button { margin-left: auto; }
+.basepanel h4 { margin: .7rem 0 .2rem; font: 600 1.05rem/1.2 var(--display); }
+.basepanel table.members { width: auto; min-width: min(22rem, 100%); }
+.basepanel table.members td:last-child, .basepanel table.members th:last-child { text-align: right; }
+.basepanel .grp { display: grid; grid-template-columns: 5.5rem minmax(0, 1fr); align-items: center; gap: .25rem .75rem; padding: .4rem 0; border-top: 1px solid var(--line); }
+.basepanel .grp form { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem; min-width: 0; }
+.basepanel .gname { font: 600 1.05rem/1.2 var(--display); color: var(--muted); }
+@media (max-width: 700px) { .basepanel .grp { grid-template-columns: 1fr; } }
+
 /* Player name cell: a slot for a country flag (a 4:3 flag icon later), the name, and the connection info.
    The slot is always there so that names line up before and after flags are added. */
 td.who { position: relative; white-space: nowrap; }

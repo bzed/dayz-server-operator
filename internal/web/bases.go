@@ -6,9 +6,11 @@ package web
 import (
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/bzed/dayz-server-operator/internal/admin"
 	"github.com/bzed/dayz-server-operator/internal/api"
 )
 
@@ -34,6 +36,56 @@ func (s *Server) basesFragment(w http.ResponseWriter, r *http.Request) {
 		v.Err = err.Error()
 	}
 	s.render(w, "bases", v)
+}
+
+// basePanelView is the action panel of one territory flag: its members, the fields of the member form, what the
+// destroy dialog asks for and the radius the actions reach.
+type basePanelView struct {
+	Backend, Instance string
+	Base              api.Base
+	Online            []admin.Player // the online players, as the pick list of the member form
+	Err               string
+	Can               can
+}
+
+// basePanel is the action block for one territory flag, shown under its row of the base table. It is loaded on
+// demand, so the polled table does not reset an open form or dialog. A flag dzo-admin does not report as one
+// (a house, a flag that went away) is refused.
+func (s *Server) basePanel(w http.ResponseWriter, r *http.Request) {
+	b, c, inst, ok := s.target(w, r)
+	if !ok {
+		return
+	}
+	v := basePanelView{Backend: b.Name, Instance: inst, Can: canOn(r, inst)}
+	bases, err := c.Bases(r.Context(), inst)
+	if err != nil {
+		v.Err = err.Error()
+	}
+	for _, x := range bases {
+		if x.ID == r.PathValue("id") && x.Kind == "flag" {
+			v.Base = x
+		}
+	}
+	if v.Base.ID == "" && v.Err == "" {
+		v.Err = "flag not found"
+	}
+	if v.Base.ID != "" {
+		out, err := c.Players(r.Context(), inst)
+		if err != nil {
+			v.Err = err.Error()
+		}
+		v.Online = out
+	}
+	s.render(w, "bpanel", v)
+}
+
+// baseConfirm is what the destroy of a base is confirmed with: the name of its territory, or the id of the flag
+// when it has none (vanilla has no territories). The API and the mod check the same text.
+func baseConfirm(b api.Base) string {
+	if b.Territory != "" {
+		return b.Territory
+	}
+	return b.ID
 }
 
 // basePlayer is one player of the base table: the name, the page it links to, the tooltip and how the person
@@ -74,17 +126,24 @@ func baseWho(backend string, b api.Base) *basePlayerCell {
 	return c
 }
 
-// baseState is what the State column says: the refresher time a flag has left, or the parts of a house and the
-// time until decay wears the first of them down.
+// baseState is what the State column says: the objects of a running destroy that are left and the refresher
+// time a flag has left, or the parts of a house and the time until decay wears the first of them down.
 func baseState(b api.Base) string {
 	if b.Kind == "flag" {
+		var parts []string
+		if b.Destroying > 0 {
+			parts = append(parts, "destroying, "+strconv.Itoa(b.Destroying)+" left")
+		}
 		switch {
 		case b.Expired:
-			return "refresher expired"
+			parts = append(parts, "refresher expired")
 		case b.TTL > 0:
-			return "refresher " + span(time.Duration(b.TTL)*time.Second)
+			parts = append(parts, "refresher "+span(time.Duration(b.TTL)*time.Second))
 		}
-		return "-"
+		if len(parts) == 0 {
+			return "-"
+		}
+		return strings.Join(parts, ", ")
 	}
 	var parts []string
 	if b.Parts != "" {

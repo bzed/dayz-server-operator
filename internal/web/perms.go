@@ -13,11 +13,14 @@ import (
 // true; the API checks every action again, so a forged request still gets its 403.
 type can struct {
 	Message, Broadcast, Kick, Kill, Heal, FixGear, Teleport, Spawn, Repair, Delete, Raise, BanInstance, EvidenceAdd bool
+	// TerritoryEdit adds a member to an Expansion territory and removes one; BaseDestroy destroys a whole base.
+	TerritoryEdit, BaseDestroy bool
 }
 
 // Any reports whether the person may do anything on the instance.
 func (c can) Any() bool {
-	return c.Message || c.Broadcast || c.Kick || c.Kill || c.Heal || c.FixGear || c.Teleport || c.Spawn || c.Repair || c.Delete || c.Raise || c.BanInstance
+	return c.Message || c.Broadcast || c.Kick || c.Kill || c.Heal || c.FixGear || c.Teleport || c.Spawn || c.Repair || c.Delete || c.Raise || c.BanInstance ||
+		c.TerritoryEdit || c.BaseDestroy
 }
 
 // Help is true when the person may heal or fix gear.
@@ -29,7 +32,8 @@ func canOf(role api.Role) can {
 		Kill: role.Can(api.PermKill), Heal: role.Can(api.PermHeal), FixGear: role.Can(api.PermFixGear),
 		Teleport: role.Can(api.PermTeleport), Spawn: role.Can(api.PermSpawn), Repair: role.Can(api.PermRepair),
 		Delete: role.Can(api.PermDelete), Raise: role.Can(api.PermRaise), BanInstance: role.Can(api.PermBanInstance),
-		EvidenceAdd: role.Can(api.PermEvidenceAdd),
+		EvidenceAdd: role.Can(api.PermEvidenceAdd), TerritoryEdit: role.Can(api.PermTerritoryEdit),
+		BaseDestroy: role.Can(api.PermBaseDestroy),
 	}
 }
 

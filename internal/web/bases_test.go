@@ -5,6 +5,8 @@ package web
 
 import (
 	"context"
+	"fmt"
+	"net/url"
 	"strconv"
 	"testing"
 	"time"
@@ -200,4 +202,112 @@ func TestBaseWho(t *testing.T) {
 		"a player without a name is named by the Steam ID")
 	require.Nil(t, baseWho("main", api.Base{Kind: "flag", Owner: &api.BasePlayer{GUID: "GUID"}}),
 		"an owner without a name reads unknown")
+}
+
+// memberProp is one member of a territory as dzo-admin reports them: a `member` prop of
+// "<BI GUID> <rank int> <name>". The rank is the Expansion rank: 2 owner, 1 moderator, 0 member.
+func memberProp(guid string, rank int, name string) admin.KV {
+	return admin.KV{K: "member", V: fmt.Sprintf("%s %d %s", guid, rank, name)}
+}
+
+// memberSteam is a Steam ID whose BI GUID is only made of URL-safe base64 characters, as all GUIDs of the
+// fixture players are: the remove button of a member carries it in the path of its form.
+func memberSteam(t *testing.T, steamID string) (string, string) {
+	t.Helper()
+	guid, err := moderation.DeriveBIGUID(steamID)
+	require.NoError(t, err)
+	return steamID, guid
+}
+
+func TestBasePanelListsMembers(t *testing.T) {
+	e := newEnv(t, api.RoleOperator)
+	require.NoError(t, e.st.PlayerJoined(t.Context(), "alpha", baseSteam, "Robert", time.Unix(1700000000, 0).UTC()))
+	_, owner := memberSteam(t, baseSteam)
+	stranger := "76561198000000002" // never connected: dzo knows the GUID the mod reports, not the player
+	_, other := memberSteam(t, stranger)
+	syncBases(e,
+		flagMarker(baseFlag, 100, 200, 86000, admin.KV{K: "territory", V: "Bob's Keep"},
+			admin.KV{K: "territory_id", V: "7"}, memberProp(owner, 2, "Robert"), memberProp(other, 0, "Stranger")),
+		territoryMarker(baseFlag, 100, 200, 50, "Bob's Keep"))
+
+	code, body, _ := e.get("/b/main/i/alpha/bases/" + baseFlag + "/panel")
+	require.Equal(t, 200, code, body)
+	require.Contains(t, body, `<tr class="rowpanel">`, "the panel opens as a row under its flag")
+	// A member dzo knows links to the player page; one it does not keeps the name the mod reported, with the
+	// BI GUID as the tooltip and no link.
+	require.Contains(t, body, `<a href="/b/main/players/`+baseSteam+`" title="`+owner+`">Robert</a>`,
+		"a known member links to the player page")
+	require.Contains(t, body, `<span title="`+other+`">Stranger</span>`, "an unknown member has no link")
+	// The rank of every member is shown.
+	require.Contains(t, body, "<td>owner</td>", "the rank of the owner")
+	require.Contains(t, body, "<td>member</td>", "the rank of a member")
+	// Every member but the owner may be removed, by their BI GUID: Expansion's member key.
+	require.Contains(t, body, `/members/`+other+`/remove`, "the remove button of a member")
+	require.NotContains(t, body, `/members/`+owner+`/remove`, "the owner cannot be removed")
+}
+
+func TestBasePanelActionsByRole(t *testing.T) {
+	for role, asAdmin := range map[api.Role]bool{api.RoleAdmin: true, api.RoleOperator: false} {
+		e := newEnv(t, role)
+		_, owner := memberSteam(t, baseSteam)
+		syncBases(e,
+			flagMarker(baseFlag, 100, 200, 86000, admin.KV{K: "territory", V: "Bob's Keep"},
+				admin.KV{K: "territory_id", V: "7"}, memberProp(owner, 2, "Robert")),
+			territoryMarker(baseFlag, 100, 200, 50, "Bob's Keep"),
+			territoryMarker("f2.0.0.0", 300, 400, 30, "second"))
+		_, body, _ := e.get("/b/main/i/alpha/bases/" + baseFlag + "/panel")
+		require.Contains(t, body, "/flags/"+baseFlag+"/raise", "%s raises the flag", role)
+		require.Contains(t, body, "/flags/"+baseFlag+"/charge", "%s charges the codelocks", role)
+		require.Contains(t, body, `name="steam_id"`, "%s adds a member", role)
+		if asAdmin {
+			require.Contains(t, body, `data-dialog="destroy-`+baseFlag+`"`, "an admin sees Destroy")
+			require.Contains(t, body, `data-confirm-name="Bob&#39;s Keep"`,
+				"the dialog asks for the name of the territory, escaped")
+			require.Contains(t, body, "data-confirm-submit disabled", "the submit of the dialog starts disabled")
+		} else {
+			require.NotContains(t, body, "Destroy", "an operator does not see Destroy")
+		}
+	}
+}
+
+func TestBasePanelNoTerritory(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	syncBases(e, flagMarker(baseFlag, 100, 200, 0))
+	_, body, _ := e.get("/b/main/i/alpha/bases/" + baseFlag + "/panel")
+	// Without an Expansion territory the vanilla refresher radius is the scope of the actions.
+	require.Contains(t, body, "/flags/"+baseFlag+"/raise", "Raise works on every flag")
+	require.Contains(t, body, "/flags/"+baseFlag+"/charge", "Charge works on every flag")
+	require.Contains(t, body, "60 m", "the radius of a flag without a territory")
+	// Vanilla has no members, so the panel has no member list and no member form.
+	require.NotContains(t, body, `name="steam_id"`, "no add form")
+	require.NotContains(t, body, "/members", "no member edits")
+	// The destroy is confirmed with the id of the flag, which the dialog shows.
+	require.Contains(t, body, `data-confirm-name="`+baseFlag+`"`, "the dialog asks for the flag id")
+	require.Contains(t, body, ">"+baseFlag+"<", "the panel shows the id it asks for")
+}
+
+func TestBasesStateDestroying(t *testing.T) {
+	require.Equal(t, "destroying, 37 left", baseState(api.Base{Kind: "flag", Destroying: 37}),
+		"a running destroy is the state of the flag")
+	require.Equal(t, "destroying, 37 left, refresher 23h 53m",
+		baseState(api.Base{Kind: "flag", Destroying: 37, TTL: 86000}), "the refresher time stays")
+	e := newEnv(t, api.RoleOperator)
+	syncBases(e, flagMarker(baseFlag, 100, 200, 0, admin.KV{K: "destroying", V: "37"}))
+	_, body, _ := e.get("/b/main/i/alpha/bases")
+	require.Contains(t, body, "destroying, 37 left", "the State column counts the objects down")
+}
+
+func TestDestroyPostsConfirm(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	defer e.answerCommands(true, "destroying 3 objects")()
+	syncBases(e, flagMarker(baseFlag, 100, 200, 86000, admin.KV{K: "territory", V: "Bob's Keep"}))
+	e.hub.Sync(admin.SyncRequest{Proto: 1, Hello: true, Features: []string{"expansion", "base_actions"}})
+	code, body := e.post("/b/main/i/alpha/flags/"+baseFlag+"/destroy", url.Values{"confirm": {"Bob's Keep"}}, nil)
+	require.Equal(t, 200, code, body)
+	require.Eventually(t, func() bool { return e.commandsOf(admin.KindBaseDestroy) == 1 }, 10*time.Second, 20*time.Millisecond)
+	cmd := e.commands()[0]
+	require.Equal(t, baseFlag, cmd.Flag)
+	require.Equal(t, "Bob's Keep", cmd.Text, "the confirmation reaches the API as it was typed")
+	// The button that sent it answers with the flash box of the panel.
+	require.Contains(t, body, "done", "the panel reports the command")
 }
