@@ -55,7 +55,7 @@
       <td>{{if .Covered}}-{{else}}{{pct .Fuel}}{{end}}</td>
       <td>{{.Owner}}</td>
       <td>{{if .LastDriver}}<a href="/b/{{$.Backend}}/players/{{.LastDriver}}" title="{{.LastDriver}}">{{if .LastDriverName}}{{.LastDriverName}}{{else}}{{.LastDriver}}{{end}}</a>{{else}}-{{end}}</td>
-      {{with .LastDriven}}<td data-sort="{{.Unix}}" title="{{stamp .}}">{{ago $.Now .}}</td>{{else}}{{with .FirstSeen}}<td data-sort="{{.Unix}}" title="{{stamp .}}">not since {{day .}}</td>{{else}}<td data-sort="0">-</td>{{end}}{{end}}
+      {{with .LastDriven}}<td data-sort="{{.Unix}}" title="{{stamp .}}">{{ago $.Now .}}</td>{{else}}{{with .FirstSeen}}<td data-sort="{{neverDrivenKey .}}" title="{{stamp .}}">not since {{day .}}</td>{{else}}<td data-sort="">-</td>{{end}}{{end}}
       <td>{{len .Occupants}}</td>
       <td>{{if not .Covered}}<button hx-get="/b/{{$.Backend}}/i/{{$.Instance}}/vehicles/{{.ID}}/panel" hx-target="closest tr" hx-swap="afterend" data-rowpanel><i class="fa fa-cog" aria-hidden="true"></i>Actions</button>{{end}}</td>
     </tr>

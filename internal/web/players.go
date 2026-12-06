@@ -37,6 +37,16 @@ var beGameNames = map[moderation.BEGame]string{moderation.BEDayZ: "DayZ", modera
 
 func ago(now, t time.Time) string { return span(now.Sub(t)) + " ago" }
 
+// neverDrivenOffset moves the sort keys of never-driven vehicles below those of every driven one. Unix
+// times stay under it until the year 2286.
+const neverDrivenOffset = 10_000_000_000
+
+// neverDrivenKey is the "Last driven" sort key of a vehicle nobody was seen driving, from the time dzo
+// first saw it. Such a vehicle sorts as older than every driven vehicle, and the never-driven ones among
+// themselves by their first sighting. With its first sighting as the key, it would sort in between the
+// driven vehicles, although its cell shows no drive at all.
+func neverDrivenKey(firstSeen time.Time) int64 { return firstSeen.Unix() - neverDrivenOffset }
+
 func plural(n int, one, many string) string {
 	if n == 1 {
 		return "1 " + one

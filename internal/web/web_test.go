@@ -682,7 +682,7 @@ func TestVehicleFragmentShowsTheLastDriver(t *testing.T) {
 	require.Contains(t, body, `<a href="/b/main/players/76561198000000001" title="76561198000000001">&lt;i&gt;Dora&lt;/i&gt;</a>`)
 	require.Contains(t, body, "3d 0h ago")
 	require.Contains(t, body, `data-sort="`+strconv.FormatInt(now.Add(-72*time.Hour).Unix(), 10)+`" title="`+now.Add(-72*time.Hour).UTC().Format("2006-01-02 15:04")+`"`)
-	require.Contains(t, body, `data-sort="`+strconv.FormatInt(first.Unix(), 10)+`" title="2026-10-29 12:00">not since 2026-10-29`)
+	require.Contains(t, body, `data-sort="`+strconv.FormatInt(first.Unix()-10_000_000_000, 10)+`" title="2026-10-29 12:00">not since 2026-10-29`)
 }
 
 func TestVehicleFragmentLinksToTheMap(t *testing.T) {

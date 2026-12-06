@@ -88,27 +88,32 @@ func TestE2EVehicleTableSortsByLastDriven(t *testing.T) {
 	now := time.Now()
 	e.hub.Sync(admin.SyncRequest{Proto: 1, Vehicles: []admin.Vehicle{
 		{ID: "a", Kind: "car", Type: "Car5h"}, {ID: "b", Kind: "car", Type: "Car3d"},
-		{ID: "c", Kind: "car", Type: "Car30m"}, {ID: "d", Kind: "car", Type: "CarNever"}}})
-	require.NoError(t, e.st.SyncVehicles(t.Context(), "alpha", []moderation.VehicleSeen{
+		{ID: "c", Kind: "car", Type: "Car30m"}, {ID: "d", Kind: "car", Type: "CarNever"},
+		{ID: "e", Kind: "car", Type: "CarNewNever"}}})
+	seen := []moderation.VehicleSeen{
 		{ID: "a", Type: "Car5h", Driver: "76561198000000001", DrivenAt: now.Add(-5*time.Hour - 2*time.Minute)},
 		{ID: "b", Type: "Car3d", Driver: "76561198000000001", DrivenAt: now.Add(-72 * time.Hour)},
 		{ID: "c", Type: "Car30m", Driver: "76561198000000001", DrivenAt: now.Add(-30 * time.Minute)},
-		{ID: "d", Type: "CarNever"}}, time.Date(2026, 10, 29, 12, 0, 0, 0, time.UTC)))
+		{ID: "d", Type: "CarNever"}}
+	require.NoError(t, e.st.SyncVehicles(t.Context(), "alpha", seen, time.Date(2026, 10, 29, 12, 0, 0, 0, time.UTC)))
+	// CarNewNever turns up an hour ago and is never driven. It has not been driven at all, so it sorts as
+	// older than every vehicle that was, not by the time dzo first saw it, between Car5h and Car30m.
+	require.NoError(t, e.st.SyncVehicles(t.Context(), "alpha", append(seen, moderation.VehicleSeen{ID: "e", Type: "CarNewNever"}), now.Add(-time.Hour)))
 	b := newBrowser(t)
 	const order = `Array.from(document.querySelectorAll("table[data-sort-default] tbody tr")).map(function (r) { return r.cells[0].textContent.trim(); }).join(",")`
 	var got string
 	var posSort bool
 	b.run(t,
 		chromedp.Navigate(e.url("/b/main/i/alpha")),
-		chromedp.Poll(`document.querySelectorAll("table[data-sort-default] tbody tr").length === 4`, nil),
+		chromedp.Poll(`document.querySelectorAll("table[data-sort-default] tbody tr").length === 5`, nil),
 		chromedp.Evaluate(`Array.from(document.querySelectorAll("table[data-sort-default] th")).some(function (h) { return h.textContent === "Position" && h.hasAttribute("data-sort"); })`, &posSort),
 	)
 	require.False(t, posSort, "the Position column has no single order")
 	click := `Array.from(document.querySelectorAll("table[data-sort-default] th")).find(function (h) { return h.textContent === "Last driven"; }).click()`
 	b.run(t, chromedp.Evaluate(click, nil), chromedp.Evaluate(order, &got))
-	require.Equal(t, "CarNever,Car3d,Car5h,Car30m", got, "ascending by time, oldest first")
+	require.Equal(t, "CarNever,CarNewNever,Car3d,Car5h,Car30m", got, "ascending: never driven first (by first sighting), then by time, oldest first")
 	b.run(t, chromedp.Evaluate(click, nil), chromedp.Evaluate(order, &got))
-	require.Equal(t, "Car30m,Car5h,Car3d,CarNever", got, "descending by time")
+	require.Equal(t, "Car30m,Car5h,Car3d,CarNewNever,CarNever", got, "descending by time, never driven last")
 }
 
 // The base table sorts by the name of the base before anyone clicks a header, and a click reverses it.
