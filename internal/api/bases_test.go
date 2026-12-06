@@ -280,3 +280,121 @@ func TestBasesOwnerLookupError(t *testing.T) {
 	c, _ := e.do("GET", "/api/v1/instances/alpha/bases", e.token(RoleOperator, nil, false), "")
 	require.Equal(t, http.StatusInternalServerError, c)
 }
+
+// The flag marker lists the members of its territory: the BI GUID, the rank (owner, moderator, member) and the
+// name; a member a player of these servers is known behind gets their Steam ID. A malformed prop is skipped.
+func TestBasesListMembers(t *testing.T) {
+	e := newEnv(t)
+	guidB := baseStore(t, e) // the database knows baseSteam as Robert
+	guidA, err := moderation.DeriveBIGUID("76561198000000009")
+	require.NoError(t, err)
+	syncBaseMarkers(e,
+		flagMark(baseFlag, 100, 200, 86000,
+			admin.KV{K: "territory", V: "Bob's Keep"},
+			admin.KV{K: "territory_id", V: "7"},
+			admin.KV{K: "member", V: guidA + " 2 Bob"},
+			admin.KV{K: "member", V: guidB + " 0 Al Ice"},
+			admin.KV{K: "member", V: "onlyguid"}),
+		territoryMark(baseFlag, 100, 200, 50, "Bob's Keep"))
+	c, b, got := basesOf(t, e, e.token(RoleOperator, nil, false))
+	require.Equal(t, 200, c, "%s", b)
+	require.Len(t, got, 1)
+	require.Equal(t, 7, got[0].TerritoryID)
+	require.Equal(t, []BaseMember{
+		{GUID: guidA, Name: "Bob", Rank: "owner"},
+		{GUID: guidB, SteamID: baseSteam, Name: "Robert", Rank: "member"},
+	}, got[0].Members)
+}
+
+// The base actions need a mod that reports them: without the hello feature every route answers 409.
+func TestBaseActionsNeedFeature(t *testing.T) {
+	e := newEnv(t)
+	syncBaseMarkers(e, flagMark(baseFlag, 100, 200, 86000, admin.KV{K: "territory", V: "Bob's Keep"}))
+	tok := e.token(RoleAdmin, nil, false)
+	for _, rq := range []struct{ method, path, body string }{
+		{"POST", "/api/v1/instances/alpha/flags/" + baseFlag + "/charge", ""},
+		{"POST", "/api/v1/instances/alpha/flags/" + baseFlag + "/members", `{"steam_id":"` + baseSteam + `"}`},
+		{"DELETE", "/api/v1/instances/alpha/flags/" + baseFlag + "/members/x", ""},
+		{"POST", "/api/v1/instances/alpha/flags/" + baseFlag + "/destroy", `{"confirm":"Bob's Keep"}`},
+	} {
+		c, b := e.do(rq.method, rq.path, tok, rq.body)
+		require.Equal(t, 409, c, "%s %s: %s", rq.method, rq.path, b)
+		require.Contains(t, string(b), "does not report base actions", "%s", b)
+	}
+}
+
+// The destroy is confirmed with the name of the territory, trimmed, and with the id of a flag that has no
+// territory; a typo is refused before anything is queued.
+func TestDestroyConfirm(t *testing.T) {
+	e := newEnv(t)
+	defer e.modAnswers("")()
+	syncBaseMarkers(e,
+		flagMark(baseFlag, 100, 200, 86000, admin.KV{K: "territory", V: "Bob's Keep"}),
+		flagMark("f9.9.9.9", 300, 400, 86000),
+		territoryMark(baseFlag, 100, 200, 50, "Bob's Keep"))
+	e.helloFeatures("base_actions")
+	tok := e.token(RoleAdmin, nil, false)
+	c, b := e.do("POST", "/api/v1/instances/alpha/flags/"+baseFlag+"/destroy", tok, `{"confirm":"  Bob's Keep "}`)
+	require.Equal(t, 200, c, "%s", b)
+	require.Contains(t, string(b), `"ok":true`)
+	cmd := e.lastCommand(t, admin.KindBaseDestroy)
+	require.Equal(t, baseFlag, cmd.Flag)
+	require.Equal(t, "Bob's Keep", cmd.Text, "the confirmation is trimmed")
+	c, b = e.do("POST", "/api/v1/instances/alpha/flags/"+baseFlag+"/destroy", tok, `{"confirm":"bob's keep"}`)
+	require.Equal(t, 400, c)
+	require.Contains(t, string(b), "confirm does not match the territory name", "%s", b)
+	c, b = e.do("POST", "/api/v1/instances/alpha/flags/f9.9.9.9/destroy", tok, `{"confirm":"f9.9.9.9"}`)
+	require.Equal(t, 200, c, "%s", b)
+	require.Equal(t, "f9.9.9.9", e.lastCommand(t, admin.KindBaseDestroy).Text)
+	c, b = e.do("POST", "/api/v1/instances/alpha/flags/f9.9.9.9/destroy", tok, `{"confirm":"Flag"}`)
+	require.Equal(t, 400, c)
+	require.Contains(t, string(b), "confirm does not match the flag id", "%s", b)
+	c, _ = e.do("POST", "/api/v1/instances/alpha/flags/f0.0.0.0/destroy", tok, `{"confirm":"x"}`)
+	require.Equal(t, 404, c)
+}
+
+// Adding a member takes the plain Steam ID: dzo derives the BI GUID Expansion keys a member by, and names the
+// member with the name the player database knows (the Steam ID when it knows none).
+func TestMemberAddDerivesGUID(t *testing.T) {
+	e := newEnv(t)
+	defer e.modAnswers("")()
+	baseStore(t, e)
+	syncBaseMarkers(e, flagMark(baseFlag, 100, 200, 86000, admin.KV{K: "territory", V: "Bob's Keep"}))
+	e.helloFeatures("base_actions")
+	tok := e.token(RoleOperator, nil, false)
+	c, b := e.do("POST", "/api/v1/instances/alpha/flags/"+baseFlag+"/members", tok, `{"steam_id":"`+baseSteam+`"}`)
+	require.Equal(t, 200, c, "%s", b)
+	cmd := e.lastCommand(t, admin.KindTerritoryMemberAdd)
+	want, err := moderation.DeriveBIGUID(baseSteam)
+	require.NoError(t, err)
+	require.Equal(t, want, cmd.GUID)
+	require.Equal(t, baseSteam, cmd.SteamID)
+	require.Equal(t, "Robert", cmd.Text)
+	// A Steam ID no player here has been seen with stays the name.
+	c, b = e.do("POST", "/api/v1/instances/alpha/flags/"+baseFlag+"/members", tok, `{"steam_id":"76561198000000042"}`)
+	require.Equal(t, 200, c, "%s", b)
+	require.Equal(t, "76561198000000042", e.lastCommand(t, admin.KindTerritoryMemberAdd).Text)
+	c, b = e.do("POST", "/api/v1/instances/alpha/flags/"+baseFlag+"/members", tok, `{"steam_id":"abc"}`)
+	require.Equal(t, 400, c)
+	require.Contains(t, string(b), "Steam ID", "%s", b)
+}
+
+// Charge and the member edits are for operators; destroying a base is for admins.
+func TestBaseActionPermissions(t *testing.T) {
+	e := newEnv(t)
+	defer e.modAnswers("")()
+	syncBaseMarkers(e, flagMark(baseFlag, 100, 200, 86000, admin.KV{K: "territory", V: "Bob's Keep"}))
+	e.helloFeatures("base_actions")
+	op := e.token(RoleOperator, nil, false)
+	c, _ := e.do("POST", "/api/v1/instances/alpha/flags/"+baseFlag+"/destroy", op, `{"confirm":"Bob's Keep"}`)
+	require.Equal(t, 403, c)
+	c, b := e.do("POST", "/api/v1/instances/alpha/flags/"+baseFlag+"/members", op, `{"steam_id":"`+baseSteam+`"}`)
+	require.Equal(t, 200, c, "%s", b)
+	c, b = e.do("POST", "/api/v1/instances/alpha/flags/"+baseFlag+"/charge", op, "")
+	require.Equal(t, 200, c, "%s", b)
+	c, b = e.do("DELETE", "/api/v1/instances/alpha/flags/"+baseFlag+"/members/mF_Wg3Kb36jaNjTWf9B_iQQzAsqyHEXsppQOVEXBBWE=", op, "")
+	require.Equal(t, 200, c, "%s", b)
+	adm := e.token(RoleAdmin, nil, false)
+	c, b = e.do("POST", "/api/v1/instances/alpha/flags/"+baseFlag+"/destroy", adm, `{"confirm":"Bob's Keep"}`)
+	require.Equal(t, 200, c, "%s", b)
+}

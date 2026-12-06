@@ -302,6 +302,30 @@ func (c *Client) RaiseFlag(ctx context.Context, name, flag string) (api.ActionRe
 	return c.action(ctx, http.MethodPost, inst(name)+"/flags/"+url.PathEscape(flag)+"/raise", nil)
 }
 
+// ChargeFlag fills the battery of every vanilla codelock inside the radius of a flag.
+func (c *Client) ChargeFlag(ctx context.Context, name, flag string) (api.ActionResult, error) {
+	return c.action(ctx, http.MethodPost, inst(name)+"/flags/"+url.PathEscape(flag)+"/charge", nil)
+}
+
+// AddTerritoryMember adds a player to the Expansion territory of a flag as a plain member, by Steam ID: dzo
+// derives the BI GUID Expansion keys a member by.
+func (c *Client) AddTerritoryMember(ctx context.Context, name, flag, steamID string) (api.ActionResult, error) {
+	return c.action(ctx, http.MethodPost, inst(name)+"/flags/"+url.PathEscape(flag)+"/members",
+		map[string]string{"steam_id": steamID})
+}
+
+// RemoveTerritoryMember removes a member of a territory by their BI GUID.
+func (c *Client) RemoveTerritoryMember(ctx context.Context, name, flag, guid string) (api.ActionResult, error) {
+	return c.action(ctx, http.MethodDelete, inst(name)+"/flags/"+url.PathEscape(flag)+"/members/"+url.PathEscape(guid), nil)
+}
+
+// DestroyBase deletes everything inside the radius of a flag and the flag last. confirm is the name of the
+// territory, or the id of a flag that has no territory: the API refuses a destroy that names anything else.
+func (c *Client) DestroyBase(ctx context.Context, name, flag, confirm string) (api.ActionResult, error) {
+	return c.action(ctx, http.MethodPost, inst(name)+"/flags/"+url.PathEscape(flag)+"/destroy",
+		map[string]string{"confirm": confirm})
+}
+
 // DeleteVehicle deletes a vehicle. A vehicle with crew inside is never deleted: the mod refuses it, because
 // the DayZ 1.30 server crashes after the deletion of a vehicle a player sits in
 // (https://report.bistudio.com/issues/DZG-3111, to be fixed in DayZ).

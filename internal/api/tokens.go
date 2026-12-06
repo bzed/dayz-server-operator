@@ -45,7 +45,11 @@ const (
 	PermRepair    = "vehicle.repair"
 	PermDelete    = "vehicle.delete"
 	PermRaise     = "flag.raise"
-	PermAuditView = "audit.view"
+	// PermTerritoryEdit adds a member to an Expansion territory and removes one; PermBaseDestroy destroys a
+	// whole base, so it is the admin's alone.
+	PermTerritoryEdit = "territory.edit"
+	PermBaseDestroy   = "base.destroy"
+	PermAuditView     = "audit.view"
 
 	PermBanView      = "ban.view"
 	PermBanInstance  = "ban.instance"
@@ -76,8 +80,8 @@ var rolePerms = map[Role][]string{
 	RoleViewer:    {PermView},
 	RoleAnnouncer: {PermView, PermBroadcast},
 	RoleModerator: {PermView, PermMessage, PermKick, PermBanView, PermBanInstance, PermEvidenceAdd, PermPlayerHistory},
-	RoleOperator:  {PermView, PermMessage, PermKick, PermKill, PermHeal, PermFixGear, PermBroadcast, PermTeleport, PermSpawn, PermRepair, PermDelete, PermRaise, PermBanView, PermBanInstance, PermBanLong, PermBanIP, PermEvidenceAdd, PermPlayerIP, PermPlayerHistory},
-	RoleAdmin: {PermView, PermMessage, PermKick, PermKill, PermHeal, PermFixGear, PermBroadcast, PermTeleport, PermSpawn, PermRepair, PermDelete, PermRaise, PermAuditView,
+	RoleOperator:  {PermView, PermMessage, PermKick, PermKill, PermHeal, PermFixGear, PermBroadcast, PermTeleport, PermSpawn, PermRepair, PermDelete, PermRaise, PermTerritoryEdit, PermBanView, PermBanInstance, PermBanLong, PermBanIP, PermEvidenceAdd, PermPlayerIP, PermPlayerHistory},
+	RoleAdmin: {PermView, PermMessage, PermKick, PermKill, PermHeal, PermFixGear, PermBroadcast, PermTeleport, PermSpawn, PermRepair, PermDelete, PermRaise, PermTerritoryEdit, PermBaseDestroy, PermAuditView,
 		PermBanView, PermBanInstance, PermBanLong, PermBanIP, PermBanGlobal, PermBanRevokeAny, PermEvidenceAdd, PermPlayerIP, PermIPHistory, PermPlayerHistory, PermUsersManage},
 }
 

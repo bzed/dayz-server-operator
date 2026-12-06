@@ -344,6 +344,10 @@ func (s *Server) Handler() http.Handler {
 	route("POST "+base+"/instances/{instance}/vehicles/{id}/retrieve", PermTeleport, true, s.retrieveStoredVehicle)
 	route("POST "+base+"/instances/{instance}/vehicles/{id}/spawnmove", PermTeleport, true, s.moveStoredVehicle)
 	route("POST "+base+"/instances/{instance}/flags/{id}/raise", PermRaise, true, s.raiseFlag)
+	route("POST "+base+"/instances/{instance}/flags/{id}/charge", PermRaise, true, s.chargeFlag)
+	route("POST "+base+"/instances/{instance}/flags/{id}/members", PermTerritoryEdit, true, s.addTerritoryMember)
+	route("DELETE "+base+"/instances/{instance}/flags/{id}/members/{guid}", PermTerritoryEdit, true, s.removeTerritoryMember)
+	route("POST "+base+"/instances/{instance}/flags/{id}/destroy", PermBaseDestroy, true, s.destroyBase)
 	route("GET "+base+"/instances/{instance}/vehicles/unused", PermDelete, true, s.unusedVehicles)
 	route("POST "+base+"/instances/{instance}/vehicles/cleanup", PermDelete, true, s.cleanupVehicles)
 	route("DELETE "+base+"/instances/{instance}/vehicles/{id}", PermDelete, true, s.deleteVehicle)
@@ -1026,6 +1030,132 @@ func (s *Server) moveStoredVehicle(w http.ResponseWriter, r *http.Request, c *ca
 func (s *Server) raiseFlag(w http.ResponseWriter, r *http.Request, c *call) {
 	cmd := admin.Command{Kind: admin.KindFlagRaise, Flag: r.PathValue("id")}
 	s.run(w, r, c, cmd, "flag_raise", cmd.Flag)
+}
+
+// baseActionReady refuses a base action on an instance whose mod does not report the base actions: an old
+// mod, or one that is offline.
+func baseActionReady(w http.ResponseWriter, c *call) bool {
+	st := c.hub.Status()
+	if !st.Connected {
+		fail(w, statusFor(admin.ErrOffline), "%v", admin.ErrOffline)
+		return false
+	}
+	if !st.Hello.Has(admin.FeatureBaseActions) {
+		fail(w, http.StatusConflict, "the dzo-admin mod of this instance does not report base actions; update it")
+		return false
+	}
+	return true
+}
+
+// chargeFlag fills the battery of every vanilla codelock inside the radius of a flag.
+func (s *Server) chargeFlag(w http.ResponseWriter, r *http.Request, c *call) {
+	if !baseActionReady(w, c) {
+		return
+	}
+	cmd := admin.Command{Kind: admin.KindFlagCharge, Flag: r.PathValue("id")}
+	s.run(w, r, c, cmd, "flag_charge", cmd.Flag)
+}
+
+// territoryMemberBody is the body of the add-member route.
+type territoryMemberBody struct {
+	SteamID string `json:"steam_id"`
+}
+
+// addTerritoryMember adds a player to the territory of a flag as a plain member. dzo derives the BI GUID
+// Expansion keys a member by from the Steam ID, and names the member with the name the player database knows.
+func (s *Server) addTerritoryMember(w http.ResponseWriter, r *http.Request, c *call) {
+	var b territoryMemberBody
+	if !decode(w, r, &b) {
+		return
+	}
+	if !baseActionReady(w, c) {
+		return
+	}
+	steamID := strings.TrimSpace(b.SteamID)
+	if !moderation.ValidSteamID(steamID) {
+		fail(w, http.StatusBadRequest, "invalid Steam ID %q", b.SteamID)
+		return
+	}
+	guid, err := moderation.DeriveBIGUID(steamID)
+	if err != nil {
+		fail(w, http.StatusBadRequest, "%v", err)
+		return
+	}
+	name := s.memberName(r, steamID)
+	cmd := admin.Command{Kind: admin.KindTerritoryMemberAdd, Flag: r.PathValue("id"), GUID: guid, SteamID: steamID, Text: name}
+	s.run(w, r, c, cmd, "territory_member_add", cmd.Flag+"/"+name)
+}
+
+// memberName is the name a new member gets: the one the player database knows for the Steam ID, else the
+// Steam ID itself, so that the member list always shows something a person recognizes.
+func (s *Server) memberName(r *http.Request, steamID string) string {
+	if s.Moderation != nil {
+		if p, err := s.Moderation.Store().Player(r.Context(), steamID); err == nil && p.Name != "" {
+			return p.Name
+		}
+	}
+	return steamID
+}
+
+// removeTerritoryMember removes a member from the territory of a flag.
+func (s *Server) removeTerritoryMember(w http.ResponseWriter, r *http.Request, c *call) {
+	if !baseActionReady(w, c) {
+		return
+	}
+	guid := r.PathValue("guid")
+	if !moderation.ValidBIGUID(guid) {
+		fail(w, http.StatusBadRequest, "invalid member GUID %q", guid)
+		return
+	}
+	cmd := admin.Command{Kind: admin.KindTerritoryMemberRemove, Flag: r.PathValue("id"), GUID: guid}
+	s.run(w, r, c, cmd, "territory_member_remove", cmd.Flag+"/"+guid)
+}
+
+// destroyBody is the body of the destroy route: the name of the territory, or the id of a flag that has no
+// territory, typed by the operator.
+type destroyBody struct {
+	Confirm string `json:"confirm"`
+}
+
+// destroyBase deletes everything inside the radius of a flag and the flag last. The operator has to type the
+// name of the territory (the id of a flag without one): dzo checks it here as well as the mod does, so a typo
+// never destroys the wrong base.
+func (s *Server) destroyBase(w http.ResponseWriter, r *http.Request, c *call) {
+	var b destroyBody
+	if !decode(w, r, &b) {
+		return
+	}
+	if !baseActionReady(w, c) {
+		return
+	}
+	id := r.PathValue("id")
+	m, ok := flagMarker(c.hub, id)
+	if !ok {
+		fail(w, http.StatusNotFound, "flag %s not found", id)
+		return
+	}
+	confirm := strings.TrimSpace(b.Confirm)
+	if name := prop(m, "territory"); name != "" {
+		if confirm != name {
+			fail(w, http.StatusBadRequest, "confirm does not match the territory name")
+			return
+		}
+	} else if confirm != id {
+		fail(w, http.StatusBadRequest, "confirm does not match the flag id")
+		return
+	}
+	cmd := admin.Command{Kind: admin.KindBaseDestroy, Flag: id, Text: confirm}
+	s.run(w, r, c, cmd, "base_destroy", id+"/"+confirm)
+}
+
+// flagMarker is the marker of a flag by its id.
+func flagMarker(h *admin.Hub, id string) (admin.Marker, bool) {
+	for _, m := range h.Markers("") {
+		if m.Source == "flags" && m.ID == id {
+			return m, true
+		}
+	}
+	return admin.Marker{}, false
 }
 
 // deleteVehicle deletes a vehicle. A vehicle with crew inside is never deleted, so an old ?force is ignored:
