@@ -22,6 +22,7 @@ var feedIcons = map[string]string{
 	admin.FeedChat: "comment", admin.FeedKick: "ban", admin.FeedBuild: "cube", admin.FeedRepair: "wrench", admin.FeedDismantle: "wrench",
 	admin.FeedDestroy: "bomb", admin.FeedLockCut: "unlock", admin.FeedFlagRaised: "flag", admin.FeedFlagLowered: "flag-o",
 	admin.FeedStashBuried: "archive", admin.FeedStashDugUp: "archive", admin.FeedAdmin: "user-secret", admin.FeedDropped: "exclamation-triangle",
+	admin.FeedBaseDestroyed: "bomb",
 }
 
 // who is a player in a row: a link to the player's row on the instance page when the Steam ID is known.

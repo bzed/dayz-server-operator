@@ -120,6 +120,11 @@ const FeatureGarage = "garage"
 // and repairs it reports: without it, a build or a repair names no object and dzo records no builder.
 const FeatureBuilders = "builders"
 
+// FeatureBaseActions is the hello feature of a mod that carries the base actions: the codelock charge, the
+// Expansion territory members and the batched base destroy. Charge and destroy work on every flag; the member
+// kinds need an Expansion territory.
+const FeatureBaseActions = "base_actions"
+
 // GarageOwner is one owner of a garage-stored vehicle: the BI GUID the mod reports and, when a player
 // with that GUID is known, their Steam ID and name. An owner who never connected to these servers has
 // only the GUID.
@@ -233,6 +238,10 @@ const (
 	KindStoredVehicleRetrieve = "storedvehicle_retrieve"
 	KindStoredVehicleMove     = "storedvehicle_move"
 	KindFlagRaise             = "flag_raise"
+	KindFlagCharge            = "flag_charge"
+	KindTerritoryMemberAdd    = "territory_member_add"
+	KindTerritoryMemberRemove = "territory_member_remove"
+	KindBaseDestroy           = "base_destroy"
 )
 
 // Command is one action for the mod. All fields are always serialised (the
@@ -261,8 +270,11 @@ type Command struct {
 	Z           float64 `json:"z"`
 	HasY        bool    `json:"has_y"`
 	Vehicle     string  `json:"vehicle"`
-	// Flag is the id of the territory flag (the id of its marker on the Flags layer) of flag_raise.
-	Flag  string `json:"flag,omitempty"`
+	// Flag is the id of the territory flag (the id of its marker on the Flags layer) of the base actions.
+	Flag string `json:"flag,omitempty"`
+	// GUID is the BI GUID of the member a territory_member_add or territory_member_remove acts on: the hashed
+	// Steam ID PlayerIdentity.GetId() reports, which is what Expansion keys a territory member by.
+	GUID  string `json:"guid,omitempty"`
 	Scope string `json:"scope"`
 	// Force stays in the protocol for the dzo-admin mod, which keeps the field for older dzo versions.
 	// Nothing sets it: a vehicle with crew inside is never deleted, because the DayZ 1.30 server crashes

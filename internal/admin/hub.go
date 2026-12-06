@@ -6,6 +6,7 @@ package admin
 import (
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -289,6 +290,16 @@ func validSteamID(s string) bool {
 	}
 	_, err := strconv.ParseUint(s, 10, 64)
 	return err == nil
+}
+
+// validBIGUID is moderation.ValidBIGUID (moderation imports admin, so admin cannot import it): 44 characters
+// of URL-safe base64 that decode to the 32 bytes of a SHA-256, the ID Expansion keys a territory member by.
+func validBIGUID(s string) bool {
+	if len(s) != 44 || !strings.HasSuffix(s, "=") {
+		return false
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(s[:43])
+	return err == nil && len(raw) == 32
 }
 
 // linkVehiclesLocked sets Player.Vehicle from the vehicles' occupants.
@@ -700,8 +711,38 @@ func (h *Hub) validate(c *Command) error {
 		if c.X == 0 && c.Z == 0 {
 			return fmt.Errorf("admin: %s needs a position", c.Kind)
 		}
-	case KindFlagRaise:
+	case KindFlagRaise, KindFlagCharge:
 		return need("flag", c.Flag)
+	case KindTerritoryMemberAdd:
+		if err := need("flag", c.Flag); err != nil {
+			return err
+		}
+		if !validBIGUID(c.GUID) {
+			return fmt.Errorf("admin: %s needs the guid of the member (a BI GUID), and %q is none", c.Kind, c.GUID)
+		}
+		if err := need("name", c.Text); err != nil {
+			return err
+		}
+		if len(c.Text) > maxFeedName {
+			return errors.New("admin: the member name is longer than 64 bytes")
+		}
+	case KindTerritoryMemberRemove:
+		if err := need("flag", c.Flag); err != nil {
+			return err
+		}
+		if !validBIGUID(c.GUID) {
+			return fmt.Errorf("admin: %s needs the guid of the member (a BI GUID), and %q is none", c.Kind, c.GUID)
+		}
+	case KindBaseDestroy:
+		if err := need("flag", c.Flag); err != nil {
+			return err
+		}
+		if err := need("text", c.Text); err != nil {
+			return err
+		}
+		if len(c.Text) > maxFeedName {
+			return errors.New("admin: the confirmation is longer than 64 bytes")
+		}
 	default:
 		return fmt.Errorf("admin: unknown command kind %q", c.Kind)
 	}
