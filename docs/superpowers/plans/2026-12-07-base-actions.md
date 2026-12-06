@@ -23,6 +23,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - Hello feature name: `base_actions`. Command kinds: `flag_charge`, `territory_member_add`, `territory_member_remove`, `base_destroy`. Feed kind: `base_destroyed`.
 - Marker props on a territory flag: `member` = `"<BI GUID> <rank int> <name>"` (one per member), `territory_id`, `destroying` (remaining count, only while a job runs).
 - Destroy constants in the mod: `DESTROY_BATCH = 20`, `DESTROY_INTERVAL_MS = 1000`.
+- Radius of charge and destroy: Expansion `TerritorySize` for a flag with a territory, else vanilla `GameConstants.REFRESHER_RADIUS` (60 m). Charge and destroy work on every flag; members and member edits need an Expansion territory. Destroy confirm = territory name, or the flag id (marker id) for a flag without territory.
 - Permissions: `PermTerritoryEdit = "territory.edit"` (operator, admin); `PermBaseDestroy = "base.destroy"` (admin only). Charge uses the existing `PermRaise`.
 - Never delete an occupied vehicle (DZG-3111) or a dead `PlayerBase` that still has an identity. No `force` anywhere.
 - Large temporary content goes to `/var/tmp`, never `$HOME`. One local DayZ server at a time; `make test-client` needs MemoryMax=16G.
@@ -31,7 +32,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 ## Review Focus
 
 - **Destroy with a living player standing in the base** — their worn/held gear must survive (only `GetHierarchyParent() == null` items go). Pinned by a test-client check in Task 7.
-- **Destroy confirm with surrounding spaces or wrong case** — trimmed exact match only; `"bob's keep"` for `"Bob's Keep"` is refused with 400. Test in Task 4.
+- **Destroy confirm with surrounding spaces or wrong case** — trimmed exact match only; `"bob's keep"` for `"Bob's Keep"` is refused with 400; a plain flag is confirmed with its id. Test in Task 4.
 - **A second destroy of the same flag while one runs** — the mod refuses ("already being destroyed"); the API passes the mod's message through. Mod check in Task 2, test-client in Task 7.
 - **Member add of an unknown/invalid Steam ID or one already a member** — invalid → 400 before anything is queued; already a member → mod refusal surfaces. Tests in Tasks 3/4.
 - **Removing the owner** — refused by the mod ("the owner cannot be removed"); the web shows no remove button on the owner row. Tests in Tasks 2 (mod), 6 (web).
@@ -52,13 +53,13 @@ Work in the submodule on branch `feature/base-actions` (`git -C servermods/dzo-a
 **Interfaces:**
 - Produces (wire): props and command kinds from Global Constraints; result messages exactly:
   - charge ok: `charged N batteries; M codelocks without battery`
-  - errors: `flag not found`, `flag has no territory`, `already a member`, `not a member`, `the owner cannot be removed`
-- Produces (script): `static TerritoryFlag DZOAdminFlags.FindFlag(string id)`; `static string DZOAdminBases.Charge(DZOAdminCommand c)`, `MemberAdd(c)`, `MemberRemove(c)`; `static void DZOAdminBases.TargetsInRadius(TerritoryFlag f, float radius, out array<Object> objs)` shared with Task 2.
+  - errors: `flag not found`, `flag has no territory` (member kinds only), `already a member`, `not a member`, `the owner cannot be removed`
+- Produces (script): `static TerritoryFlag DZOAdminFlags.FindFlag(string id)`; `static float DZOAdminBases.Radius(TerritoryFlag f)`; `static string DZOAdminBases.Charge(DZOAdminCommand c)`, `MemberAdd(c)`, `MemberRemove(c)`; `static void DZOAdminBases.TargetsInRadius(TerritoryFlag f, float radius, out array<Object> objs)` shared with Task 2.
 
 - [ ] **Step 1:** Look up and note (in the commit message) every API used: `ExpansionTerritory.GetTerritoryMembers/AddMember/RemoveMember/IsMember/GetMember/GetTerritoryID`, `ExpansionTerritoryMember.GetID/GetName/GetRank`, `ExpansionTerritoryModule.s_Instance` / `UpdateClient(int)`, `GetExpansionSettings().GetTerritory().TerritorySize`, `DigitalCodeLock.HasBattery/GetBattery`, `GetCompEM().SetEnergy0To1`, `GetObjectsAtPosition3D`, `GetInventory().AttachmentCount/GetAttachmentFromIndex`.
 - [ ] **Step 2:** `Flags.c`: replace the loop in `Raise` with `FindFlag`; in `Collect` (inside the `#ifdef`) add `territory_id` and one `member` prop per member (`guid + " " + rank.ToString() + " " + name`).
-- [ ] **Step 3:** `Bases.c`: `Charge` collects objects in the radius (x/z distance ≤ radius), walks each `EntityAI`'s attachments (buildings included), counts `DigitalCodeLock`s, fills those with a battery. `MemberAdd` / `MemberRemove` per spec, then `UpdateClient(territory.GetTerritoryID())`. Try a modded `ExpansionTerritoryModule` method that calls `Send_UpdateClient(id, null, identity)` for a removed online member; if `private` blocks it, leave a comment and skip.
-- [ ] **Step 4:** Dispatch the three kinds in `Service.c` (inside `#ifdef EXPANSIONMODBASEBUILDING`), insert feature `base_actions` there, bump version, README: kinds, props, feature, messages.
+- [ ] **Step 3:** `Bases.c`: `Radius` per Global Constraints (the Expansion part under `#ifdef EXPANSIONMODBASEBUILDING`). `Charge` collects objects in `Radius(f)` (x/z distance ≤ radius), walks each `EntityAI`'s attachments (buildings included), counts `DigitalCodeLock`s, fills those with a battery. `MemberAdd` / `MemberRemove` per spec, then `UpdateClient(territory.GetTerritoryID())`. Try a modded `ExpansionTerritoryModule` method that calls `Send_UpdateClient(id, null, identity)` for a removed online member; if `private` blocks it, leave a comment and skip.
+- [ ] **Step 4:** Dispatch `flag_charge` in `Service.c` for every server and the two member kinds inside `#ifdef EXPANSIONMODBASEBUILDING`; insert feature `base_actions` unconditionally, bump version, README: kinds, props, feature, messages.
 - [ ] **Step 5:** Build the PBO and boot a local server with Expansion per the `dayz-dev` skill (`testing/local-server.md`, tree under `/var/tmp`, free ports). Expected: script module counts as with 0.9.1, `[DZOAdmin] features:` lists `base_actions`, no script errors in the RPT.
 - [ ] **Step 6:** Commit in the submodule: `mod: territory members, codelock charge and member edits`.
 
@@ -70,9 +71,9 @@ Work in the submodule on branch `feature/base-actions` (`git -C servermods/dzo-a
 
 **Interfaces:**
 - Consumes: `FindFlag`, `TargetsInRadius` (Task 1).
-- Produces: result `destroying N objects`; errors `territory name does not match`, `flag has no territory`, `already being destroyed`, `flag not found`; feed event `base_destroyed` (`text` = name, `object` = deleted count as string, `has_pos` + flag position); static `int DZOAdminBases.Remaining(string flagId)` (−1 when no job) used by `Collect`.
+- Produces: result `destroying N objects`; errors `confirmation does not match`, `already being destroyed`, `flag not found`; feed event `base_destroyed` (`text` = name, `object` = deleted count as string, `has_pos` + flag position); static `int DZOAdminBases.Remaining(string flagId)` (−1 when no job) used by `Collect`.
 
-- [ ] **Step 1:** `Destroy(c)`: checks in this order: flag, territory, `c.text == territory.GetTerritoryName()`, no running job. Collect targets by the spec's scope (ItemBase at hierarchy root; dead `DayZCreature`/`ZombieBase`; dead `PlayerBase` with `GetIdentity() == null`; `CarScript`/`MotorbikeScript`/`BoatScript` without crew; `DigitalCodeLock` attachments of `BuildingBase`), excluding the flag; sort into the spec's order; append the flag last.
+- [ ] **Step 1:** `Destroy(c)` (dispatched for every server, not only Expansion): checks in this order: flag, `c.text ==` the territory name (flag with territory) or `FlagId(f)` (flag without), no running job. Radius `Radius(f)`. Collect targets by the spec's scope (ItemBase at hierarchy root; dead `DayZCreature`/`ZombieBase`; dead `PlayerBase` with `GetIdentity() == null`; `CarScript`/`MotorbikeScript`/`BoatScript` without crew; `DigitalCodeLock` attachments of `BuildingBase`), excluding the flag; sort into the spec's order; append the flag last.
 - [ ] **Step 2:** Job ticks with `GetGame().GetCallQueue(CALL_CATEGORY_SYSTEM).CallLater(Tick, DESTROY_INTERVAL_MS, true)`; each tick deletes up to `DESTROY_BATCH`, re-checking each target (null, crew, identity) and skipping it if it no longer qualifies; on the last one removes the call, drops the job and sends `base_destroyed`. Jobs live in a `static ref map<string, ref DZOAdminDestroyJob>` keyed by flag id.
 - [ ] **Step 3:** `Collect` adds prop `destroying` with `Remaining(id)` when ≥ 0.
 - [ ] **Step 4:** Local boot as in Task 1 Step 5: no script errors. Settle the open builder question "codelock on a map door: `ObjectDelete` or `UnlockOnServer` first" with a placed lock (or note it for Task 7).
@@ -120,7 +121,7 @@ Work in the submodule on branch `feature/base-actions` (`git -C servermods/dzo-a
 - [ ] **Step 1: Failing tests:**
   - `TestBasesListMembers`: a flag marker with props `member`=`"<guidA> 2 Bob"`, `"<guidB> 0 Al Ice"` (name with a space) and a known player for guidB → `Members == [{guidA,"", "Bob","owner"}, {guidB,"7656…","Al Ice","member"}]`; a malformed `member` prop (`"onlyguid"`) is skipped.
   - `TestBaseActionsNeedFeature`: without `base_actions` in the hello, each of the four routes → 409 with the spec's message.
-  - `TestDestroyConfirm`: territory "Bob's Keep": `confirm:"  Bob's Keep "` → command queued with `Text == "Bob's Keep"`; `"bob's keep"` → 400 `confirm does not match the territory name`; unknown flag id → 404.
+  - `TestDestroyConfirm`: territory "Bob's Keep": `confirm:"  Bob's Keep "` → command queued with `Text == "Bob's Keep"`; `"bob's keep"` → 400 `confirm does not match the territory name`; a flag marker without `territory` prop, id `f1.2.3.4`: `confirm:"f1.2.3.4"` → queued, `"Flag"` → 400 `confirm does not match the flag id`; unknown flag id → 404.
   - `TestMemberAddDerivesGUID`: `steam_id:"76561198000000000"` → queued command `GUID == DeriveBIGUID(...)`, `SteamID` set, `Text` = the known player's name (or the Steam ID when unknown); `steam_id:"abc"` → 400.
   - `TestBaseActionPermissions`: operator token → destroy 403, members 2xx; admin → destroy 2xx.
   - apiclient: one test per method checking method, path and body against an `httptest` server.
@@ -157,7 +158,7 @@ Work in the submodule on branch `feature/base-actions` (`git -C servermods/dzo-a
 - [ ] **Step 1: Failing tests:**
   - `TestBasePanelListsMembers`: panel shows each member name (linked when Steam ID known), rank, a remove button for non-owners only.
   - `TestBasePanelActionsByRole`: operator sees Raise, Charge, member add/remove, **no** Destroy; admin sees Destroy with a dialog whose input has `data-confirm-name="Bob's Keep"` (escaped) and a disabled submit.
-  - `TestBasePanelNoTerritory`: a plain flag shows only Raise and "No Expansion territory".
+  - `TestBasePanelNoTerritory`: a plain flag shows Raise, Charge, the radius "60 m", no members section, and (admin) Destroy whose dialog asks for the flag id (`data-confirm-name="f1.2.3.4"`).
   - `TestBasesStateDestroying`: `Destroying: 37` → State cell `destroying, 37 left`.
   - `TestDestroyPostsConfirm`: POST form `confirm` reaches the fake API body unchanged.
   - e2e `TestE2EBaseDestroyButtonEnablesOnExactName`: typing `bob's keep` keeps the button disabled, `Bob's Keep` enables it.
@@ -170,7 +171,7 @@ Work in the submodule on branch `feature/base-actions` (`git -C servermods/dzo-a
 **Files:**
 - Modify: `scripts/test-client.sh`, `servermods.lock`, `servermods/dzo-admin` (submodule pointer), `docs/admin-map.rst`
 
-- [ ] **Step 1:** Extend `scripts/test-client.sh` next to the existing flag checks (Expansion run): the flag marker has a `member` prop for the client's player as rank 2; `dzo flag charge` on a flag with a placed `DigitalCodeLock` + `Battery9V` reports `charged 1 batteries`; `member-add` of a derived second Steam ID then `members` lists it; `member-remove` of the owner is refused; `destroy` with a wrong name is refused; `destroy` with the right name: `destroying N`, `destroying` prop decreases, a `base_destroyed` event arrives, the flag and territory are gone, the connected player's inventory count is unchanged, a crewed vehicle in the radius survives; door-lock check from Task 2 Step 4.
+- [ ] **Step 1:** Extend `scripts/test-client.sh` next to the existing flag checks (Expansion run; and a destroy of a plain flag confirmed by its id if the run has one): the flag marker has a `member` prop for the client's player as rank 2; `dzo flag charge` on a flag with a placed `DigitalCodeLock` + `Battery9V` reports `charged 1 batteries`; `member-add` of a derived second Steam ID then `members` lists it; `member-remove` of the owner is refused; `destroy` with a wrong name is refused; `destroy` with the right name: `destroying N`, `destroying` prop decreases, a `base_destroyed` event arrives, the flag and territory are gone, the connected player's inventory count is unchanged, a crewed vehicle in the radius survives; door-lock check from Task 2 Step 4.
 - [ ] **Step 2:** `make test-client` (stable). Expected: all verdicts ok. Fix the mod as needed (amend the submodule commits).
 - [ ] **Step 3:** Push the submodule branch, open the dzo-admin PR (`mod 0.10.0`), bump the submodule pointer, `make servermods-lock`, `docs/admin-map.rst` (props, kinds, feature, messages, destroy pacing).
 - [ ] **Step 4:** `make check`. Expected: all steps pass, coverage ≥ 85%.

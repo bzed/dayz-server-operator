@@ -23,22 +23,25 @@ This reverses the non-goal "No base cleanup or base deletion actions" of `2026-1
    flag row of the Bases section, like the player panel opens on a player row.
 2. **Raise and charge.** The panel has *Raise flag* (the existing `flag_raise`) and *Charge codelocks*: every
    vanilla `DigitalCodeLock` inside the territory radius that holds a battery (slot `BatteryD`, `Battery9V`) gets
-   that battery's energy set to full. A codelock without a battery gets none (counted and reported). Expansion's
+   that battery's energy set to full. This works on every flag: the radius is Expansion's `TerritorySize` for a
+   flag with a territory, else the vanilla refresher radius `GameConstants.REFRESHER_RADIUS` (60 m). A codelock without a battery gets none (counted and reported). Expansion's
    own `ExpansionCodeLock` has no battery and is not touched.
 3. **Edit members.** *Add* a player by Steam ID (a field, plus a pick list of the online players), as rank
    `member`. *Remove* any member but the owner (rank `ADMIN`). dzo derives the BI GUID from the Steam ID
    (`moderation.DeriveBIGUID`), Expansion's member key.
-4. **Destroy.** *Destroy…* opens a dialog that names what goes and asks for the territory name. The button
+4. **Destroy.** *Destroy…* opens a dialog that names what goes and asks for the territory name (for a flag
+   without an Expansion territory: the flag's id, e.g. `f1.2.3.4`, shown in the panel). The button
    stays disabled until the typed text equals the name; the API checks it again, and the mod checks it a third
-   time. The mod then deletes, in batches, everything in scope inside the territory radius, and the flag last
-   (deleting the flag deletes the Expansion territory: `TerritoryFlag.EEDelete` calls
+   time. The mod then deletes, in batches, everything in scope inside the radius (as for the charge), and the flag
+   last (deleting the flag of a territory deletes the Expansion territory: `TerritoryFlag.EEDelete` calls
    `ExpansionTerritoryModule.Exec_DeleteTerritoryAdmin`).
 5. The same actions in the API, the API client and the CLI (`dzo flag ...`), with audit entries, like every
    other action.
 
 ### Destroy scope (the user picked option C)
 
-Inside the radius (distance on the ground x/z from the flag, radius = Expansion `TerritorySize`), deleted:
+Inside the radius (distance on the ground x/z from the flag; radius = Expansion `TerritorySize` with a territory,
+else `GameConstants.REFRESHER_RADIUS`, 60 m), deleted:
 
 - every `ItemBase` that lies in the world (`GetHierarchyParent() == null`): base parts (fences, watchtowers,
   Expansion walls and floors), tents, barrels, crates, stashes, loose loot, codelocks on doors of map buildings
@@ -53,8 +56,8 @@ after it).
 
 ## Non-goals
 
-- No vanilla (non-Expansion) flag actions beyond the existing raise. Charge, members and destroy need an
-  Expansion territory, because only it defines a radius.
+- No member list or member edits for a flag without an Expansion territory (vanilla has no members). Raise,
+  charge and destroy work on every flag.
 - No rank changes (promote/demote), no invites.
 - No undo, no backup of the destroyed base. The game's own storage backup is the undo.
 - No progress page. Progress shows in the State column of the flag row, and the end comes as a feed event.
@@ -105,8 +108,8 @@ Where the long-running destroy runs:
     be removed"). `RemoveMember`, `UpdateClient(territoryID)`. A removed player who is online may see the old
     membership until they reconnect (Expansion's `Send_UpdateClient` is private); the builder checks whether a
     modded class can reach it.
-  - `base_destroy` (`c.flag`, `c.text` = territory name): refuse a name mismatch ("territory name does not
-    match"), a flag without territory, and a flag that is already being destroyed. Otherwise answer
+  - `base_destroy` (`c.flag`, `c.text` = territory name, or the flag id for a flag without territory): refuse a
+    mismatch ("confirmation does not match") and a flag that is already being destroyed. Otherwise answer
     `destroying N objects` and start the job.
 - **Job**: targets collected once with `GetGame().GetObjectsAtPosition3D(flagPos, radius, objects, proxies)`,
   filtered by the scope above and by the x/z distance (the call is a sphere). Order: loose items and containers,
@@ -116,7 +119,10 @@ Where the long-running destroy runs:
   event `base_destroyed` (`text` = territory name, `object` = deleted count, `has_pos` with the flag
   position). A server restart mid-job stops it; the flag still stands (it goes last), so the admin can run it
   again.
-- **Hello feature** `base_actions`.
+- **Radius**: `DZOAdminBases.Radius(TerritoryFlag f)`: `TerritorySize` when the flag has an Expansion
+  territory, else `GameConstants.REFRESHER_RADIUS`.
+- **Hello feature** `base_actions`, sent with and without Expansion. `flag_charge` and `base_destroy` work
+  everywhere; the member kinds exist only under `#ifdef EXPANSIONMODBASEBUILDING`.
 
 ### dzo
 
@@ -131,8 +137,8 @@ Where the long-running destroy runs:
   - `POST .../flags/{id}/members` body `{"steam_id"}` — new `PermTerritoryEdit = "territory.edit"`
   - `DELETE .../flags/{id}/members/{guid}` — `PermTerritoryEdit`
   - `POST .../flags/{id}/destroy` body `{"confirm"}` — new `PermBaseDestroy = "base.destroy"`. 400 when
-    `confirm` (trimmed) differs from the current territory name of that flag in the hub's markers; 404 for an
-    unknown flag.
+    `confirm` (trimmed) differs from the current territory name of that flag in the hub's markers (the flag id
+    when the marker has no `territory` prop); 404 for an unknown flag.
   - All four answer 409 "the dzo-admin mod of this instance does not report base actions; update it" without
     the feature, like `storedVehicleReady`.
   - Roles: `territory.edit` for operator and admin; `base.destroy` for admin only (builder's call, stated here).
@@ -142,7 +148,7 @@ Where the long-running destroy runs:
 - Web: flag rows of the Bases table open `GET .../bases/{id}/panel` (template `bpanel`). Panel: members table
   (remove button per non-owner, `hx-confirm`), add form, Raise flag, Charge codelocks, Destroy… dialog with a
   name field (`pattern` is not enough; a small script in the existing static JS enables the button on an exact
-  match). State column: `destroying, N left` when `Destroying > 0`. The map's flag menu gets *Charge codelocks*.
+  match). A flag without territory shows Raise, Charge and Destroy (confirm with the flag id), and no members. State column: `destroying, N left` when `Destroying > 0`. The map's flag menu gets *Charge codelocks*.
 - Events page renders `base_destroyed`.
 
 ### Docs
