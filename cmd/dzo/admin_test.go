@@ -471,3 +471,106 @@ func TestRenderWritesBansTxtFromTheDatabase(t *testing.T) {
 	require.NoError(t, err, "bans.txt")
 	require.Contains(t, string(b), guid+" -1 cheater", "bans.txt")
 }
+
+// The base actions of `dzo flag`: charge, members, member-add, member-remove and the confirmed destroy. The
+// mod has to report the feature, the flag marker carries the territory, and the confirmation goes to the API
+// unchanged; without --confirm nothing is sent.
+func TestFlagBaseActions(t *testing.T) {
+	dir := t.TempDir()
+	hubs := admin.NewRegistry(dir)
+	hub := hubs.Add(admin.NewHub("alpha"))
+	srv := api.New("s", "v", hubs, api.NewTokenStore(filepath.Join(dir, "t.json")), admin.NewAudit(filepath.Join(dir, "a.jsonl")))
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	secret, _, _ := srv.Tokens.Create("cli", api.RoleAdmin, nil, true, false, time.Hour)
+	tokenFile := filepath.Join(dir, "token")
+	writeFile(t, tokenFile, secret+"\n")
+	const guid = "mF_Wg3Kb36jaNjTWf9B_iQQzAsqyHEXsppQOVEXBBWE="
+	hello := admin.SyncRequest{Proto: 1, Hello: true, Features: []string{admin.FeatureBaseActions},
+		Markers: []admin.Marker{
+			{Layer: "Flags", ID: "f1", Source: "flags", Visibility: "operator",
+				Props: []admin.KV{{K: "territory", V: "Bob's Keep"}, {K: "member", V: guid + " 2 Bob"}}},
+			{Layer: "Flags", ID: "f9", Source: "flags", Visibility: "operator"},
+		}}
+	hub.Sync(hello)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	stopped := make(chan struct{})
+	defer func() {
+		cancel()
+		<-stopped
+	}()
+	sent := make(chan admin.Command, 32)
+	go func() {
+		defer close(stopped)
+		tick := time.NewTicker(time.Millisecond)
+		defer tick.Stop()
+		for ctx.Err() == nil {
+			var res []admin.Result
+			for _, c := range hub.Sync(admin.SyncRequest{Proto: 1}).Commands {
+				select {
+				case sent <- c:
+				default:
+				}
+				report := ""
+				switch c.Kind {
+				case admin.KindFlagCharge:
+					report = "charged 1 batteries; 0 codelocks without battery"
+				case admin.KindBaseDestroy:
+					report = "destroying 103 objects"
+				}
+				res = append(res, admin.Result{ID: c.ID, OK: true, Message: report})
+			}
+			if len(res) > 0 {
+				hub.Sync(admin.SyncRequest{Proto: 1, Results: res})
+			}
+			select {
+			case <-ctx.Done():
+			case <-tick.C:
+			}
+		}
+	}()
+
+	common := []string{"--api", ts.URL, "--token-file", tokenFile}
+	run := func(args ...string) (string, error) { return runCmd(t, append(args, common...)...) }
+
+	out, err := run("flag", "charge", "alpha", "f1")
+	require.NoError(t, err, "charge: %s", out)
+	require.Contains(t, out, "ok: charged 1 batteries", "the mod's report reaches the terminal")
+	require.Equal(t, admin.KindFlagCharge, (<-sent).Kind)
+
+	out, err = run("flag", "members", "alpha", "f1")
+	require.NoError(t, err, "members: %s", out)
+	require.Contains(t, out, "owner")
+	require.Contains(t, out, "Bob")
+	require.Contains(t, out, guid)
+	_, err = run("flag", "members", "alpha", "f404")
+	require.ErrorContains(t, err, "flag f404 not found")
+
+	out, err = run("flag", "member-add", "alpha", "f1", "76561198000000001")
+	require.NoError(t, err, "member-add: %s", out)
+	want, err := moderation.DeriveBIGUID("76561198000000001")
+	require.NoError(t, err)
+	cmd := <-sent
+	require.Equal(t, admin.KindTerritoryMemberAdd, cmd.Kind)
+	require.Equal(t, want, cmd.GUID, "the API derives the BI GUID from the Steam ID")
+	require.Equal(t, "76561198000000001", cmd.SteamID)
+
+	out, err = run("flag", "member-remove", "alpha", "f1", guid)
+	require.NoError(t, err, "member-remove: %s", out)
+	require.Equal(t, admin.KindTerritoryMemberRemove, (<-sent).Kind)
+
+	// The confirmation is required, and it goes to the API unchanged.
+	_, err = run("flag", "destroy", "alpha", "f1")
+	require.ErrorContains(t, err, "--confirm needs the territory name")
+	out, err = run("flag", "destroy", "alpha", "f1", "--confirm", "Bob's Keep")
+	require.NoError(t, err, "destroy: %s", out)
+	require.Contains(t, out, "ok: destroying 103 objects")
+	cmd = <-sent
+	require.Equal(t, admin.KindBaseDestroy, cmd.Kind)
+	require.Equal(t, "Bob's Keep", cmd.Text)
+	// A flag without a territory is confirmed with its id.
+	out, err = run("flag", "destroy", "alpha", "f9", "--confirm", "f9")
+	require.NoError(t, err, "destroy of a plain flag: %s", out)
+	require.Equal(t, "f9", (<-sent).Text)
+}

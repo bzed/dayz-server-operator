@@ -288,6 +288,21 @@ installation (default: the local ``serve.listen``). They need the
        no flag to force it
    * - ``dzo flag raise <instance> <id>``
      - raise a territory flag and fill its timer; the id is the id of its marker on the ``Flags`` layer (``/map/markers``)
+   * - ``dzo flag charge <instance> <id>``
+     - fill the battery of every codelock inside the radius of a flag (its Expansion territory, else the 60 metres a
+       flag has) and print how many it filled and how many locks have no battery
+   * - ``dzo flag members <instance> <id>``
+     - list the members of the flag's Expansion territory: the rank (``owner``, ``moderator`` or ``member``), the
+       name and the Steam ID, or the BI GUID when the player never connected to these servers. An id no flag has is
+       an error ``flag <id> not found``
+   * - ``dzo flag member-add <instance> <id> <steamid>``
+     - add a player to the flag's Expansion territory as a member; the name is the one the player database knows
+   * - ``dzo flag member-remove <instance> <id> <guid>``
+     - remove a member by their BI GUID (the third column of ``dzo flag members``). The owner cannot be removed
+   * - ``dzo flag destroy <instance> <id> --confirm <name>``
+     - delete everything inside the radius of the flag and the flag last, and print how many objects it took on.
+       ``--confirm`` is required and has to be the name of the territory, or the id of a flag without a territory;
+       without it the command fails before it sends anything
 
 Bans and evidence
 -----------------

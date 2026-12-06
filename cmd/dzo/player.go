@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -58,6 +59,11 @@ func printResult(cmd *cobra.Command, r api.ActionResult) error {
 	case r.Pending:
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "queued %s\n", r.ID)
 	case r.OK:
+		// Some commands report what they did (the batteries a charge filled, the objects a destroy took on).
+		if r.Message != "" {
+			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "ok: "+r.Message)
+			return nil
+		}
 		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "ok")
 	default:
 		return fmt.Errorf("the game server refused: %s", r.Message)
@@ -358,7 +364,100 @@ func newFlagCmd() *cobra.Command {
 			return printResult(cmd, r)
 		},
 	}
-	cmd.AddCommand(raise)
+	charge := &cobra.Command{
+		Use: "charge <instance> <id>", Short: "Fill the battery of every codelock inside the radius of a flag", Args: cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c, err := t.client()
+			if err != nil {
+				return err
+			}
+			r, err := c.ChargeFlag(ctxOf(cmd), args[0], args[1])
+			if err != nil {
+				return err
+			}
+			return printResult(cmd, r)
+		},
+	}
+	members := &cobra.Command{
+		Use: "members <instance> <id>", Short: "List the members of the Expansion territory of a flag", Args: cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c, err := t.client()
+			if err != nil {
+				return err
+			}
+			bases, err := c.Bases(ctxOf(cmd), args[0])
+			if err != nil {
+				return err
+			}
+			for _, b := range bases {
+				if b.ID != args[1] {
+					continue
+				}
+				w := cmd.OutOrStdout()
+				for _, m := range b.Members {
+					who := m.SteamID
+					if who == "" {
+						who = m.GUID
+					}
+					if _, err := fmt.Fprintf(w, "%-9s  %s  %s\n", m.Rank, m.Name, who); err != nil {
+						return err
+					}
+				}
+				return nil
+			}
+			return fmt.Errorf("flag %s not found", args[1])
+		},
+	}
+	memberAdd := &cobra.Command{
+		Use: "member-add <instance> <id> <steamid>", Short: "Add a player to the Expansion territory of a flag as a member", Args: cobra.ExactArgs(3),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c, err := t.client()
+			if err != nil {
+				return err
+			}
+			r, err := c.AddTerritoryMember(ctxOf(cmd), args[0], args[1], args[2])
+			if err != nil {
+				return err
+			}
+			return printResult(cmd, r)
+		},
+	}
+	memberRemove := &cobra.Command{
+		Use: "member-remove <instance> <id> <guid>", Short: "Remove a member of an Expansion territory by their BI GUID (see `dzo flag members`)", Args: cobra.ExactArgs(3),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c, err := t.client()
+			if err != nil {
+				return err
+			}
+			r, err := c.RemoveTerritoryMember(ctxOf(cmd), args[0], args[1], args[2])
+			if err != nil {
+				return err
+			}
+			return printResult(cmd, r)
+		},
+	}
+	confirm := ""
+	destroy := &cobra.Command{
+		Use: "destroy <instance> <id> --confirm <name>",
+		Short: "Delete everything inside the radius of a flag and the flag last: --confirm needs the territory name, " +
+			"or the id of a flag without a territory", Args: cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if confirm == "" {
+				return errors.New("--confirm needs the territory name (or the id of a flag without a territory)")
+			}
+			c, err := t.client()
+			if err != nil {
+				return err
+			}
+			r, err := c.DestroyBase(ctxOf(cmd), args[0], args[1], confirm)
+			if err != nil {
+				return err
+			}
+			return printResult(cmd, r)
+		},
+	}
+	destroy.Flags().StringVar(&confirm, "confirm", "", "the name of the territory, or the id of a flag without one")
+	cmd.AddCommand(raise, charge, members, memberAdd, memberRemove, destroy)
 	return cmd
 }
 
