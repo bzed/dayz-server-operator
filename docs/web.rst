@@ -326,8 +326,9 @@ Instance
    Fuel, Owner, Last driver, Last driven and Crew. The base table sorts by Name, Player, When, Kind
    and State. Position and Actions do not sort.
 
-   "Last driven" sorts by the time itself. A vehicle with "not since" sorts by the date dzo first saw
-   it. A vehicle with "-" sorts first in ascending order.
+   "Last driven" sorts by the time of the drive. A vehicle with "not since" has no drive, so it sorts
+   as older than every driven vehicle. The "not since" vehicles sort among themselves by the date dzo
+   first saw them. A vehicle with "-" has no record and sorts first in ascending order.
 
    Vehicles in the virtual garage of DayZ Expansion are not in the world. The list shows them apart,
    under **Stored in the Expansion garage**: class, position with the map link, stored by, owners and
