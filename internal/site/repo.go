@@ -31,13 +31,26 @@ type Repo struct {
 // edits that have not been committed yet.
 var ErrDirty = fmt.Errorf("site: checkout has uncommitted local changes")
 
+// shellQuote quotes s for a POSIX shell, as git runs GIT_SSH_COMMAND through one.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
 func (r *Repo) env() []string {
 	env := os.Environ()
-	if r.DeployKeyPath != "" {
-		ssh := fmt.Sprintf("ssh -i %s -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new", r.DeployKeyPath)
-		env = append(env, "GIT_SSH_COMMAND="+ssh)
+	if r.DeployKeyPath == "" {
+		return env
 	}
-	return env
+	// Drop an inherited ssh override so only the deploy key command applies.
+	kept := make([]string, 0, len(env)+1)
+	for _, e := range env {
+		if strings.HasPrefix(e, "GIT_SSH=") || strings.HasPrefix(e, "GIT_SSH_COMMAND=") {
+			continue
+		}
+		kept = append(kept, e)
+	}
+	ssh := fmt.Sprintf("ssh -i %s -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new", shellQuote(r.DeployKeyPath))
+	return append(kept, "GIT_SSH_COMMAND="+ssh)
 }
 
 func (r *Repo) run(ctx context.Context, dir string, args ...string) (string, error) {
