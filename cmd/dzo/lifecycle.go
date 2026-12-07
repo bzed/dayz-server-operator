@@ -395,9 +395,11 @@ func newMissionUpdateCmd() *cobra.Command {
 				dest = filepath.Join(tmp, "pristine")
 				cp.Paths.Pristine = dest
 			}
-			if _, err := mission.UpdatePristine(cmd.Context(), src, inst.Product.Dir, inst.Product.Build, dest, inst.Paths.Pristine); err != nil {
+			up, err := mission.UpdatePristine(cmd.Context(), src, inst.Product.Dir, inst.Product.Build, dest, inst.Paths.Pristine)
+			if err != nil {
 				return err
 			}
+			printUpdate(cmd, up)
 			return renderInstance(cmd, cfg, &cp, true, false)
 		},
 	}

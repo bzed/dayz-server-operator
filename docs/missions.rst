@@ -123,7 +123,7 @@ dzo touches the live mission, also with ``--dry-run``.
 
 dzo fetches the pristine mission from ``mission_source`` the first time it is
 missing, and never again on its own. A start does not need the network. ``--update-pristine`` fetches it again; the live
-mission follows on that same render. dzo takes a base file that the map lacks
+mission follows on that same render. Both print the update report (see below). dzo takes a base file that the map lacks
 (for example ``cfgweather.xml``) from ``fallback_mission`` in the installed
 server build, when a build is installed.
 
@@ -132,10 +132,53 @@ server build, when a build is installed.
 ``mission_source`` uses the folder named like its ``map`` (``dayzOffline.chernarusplus``,
 ``dayzOffline.enoch``, ``dayzOffline.sakhal``) at ``master``, not the files that ship
 inside the server build. ``ref`` and ``path`` alone change that default, for example
-``mission_source: {ref: DZ_1.29}`` pins a tag. A map the repository does not have (a
+``mission_source: {ref: DZ_1.29}`` pins a tag. ``ref`` is a branch, a tag or a full
+40-character commit ID. A short commit ID does not work. A map the repository does not have (a
 modded map) needs a ``mission_source`` of its own (``git``/``ref``/``path``, or a
 ``preset``). ``dzo instance render <name> --update-pristine`` fetches the repository
 again; the live mission follows, with the usual drift handling.
+
+**The install source** copies the mission from the installed server build
+instead of a git repository: ``mission_source: {install: true}``. The optional
+``path`` names the folder below ``mpmissions/`` of the build. It defaults to
+the instance's ``map``. ``install`` cannot be used with ``git``, ``preset`` or
+``ref``. A build must be installed (``dzo instance upgrade``). dzo copies the
+mission when it fetches the pristine mission, as for git. A build upgrade alone
+does not change the pristine mission.
+
+**The update report.** Each time dzo fetches the pristine mission, it prints
+what changed against the previous pristine mission. A fetch happens on the first
+render, with ``dzo instance render --update-pristine`` and with
+``dzo mission update``. The report comes before the render plan:
+
+.. code-block:: text
+
+   mission source: https://github.com/BohemiaInteractive/DayZ-Central-Economy master
+     3f2a91c0 → 8be04d7a
+     changed  db/types.xml            +12 −3
+     changed  areaflags.map           41.2 MiB → 41.3 MiB
+     added    env/new_territory.xml
+     removed  old.xml
+     412 file(s) unchanged
+
+For a text file, the numbers are the added and removed lines. dzo counts lines
+that occur more often on one side. A moved line can show as one removed and one
+added line. For a binary file, the numbers are the old and new size. The report
+only counts unchanged files. A first fetch prints ``first fetch, N file(s)``.
+When the source and all files are the same, the report is one line:
+``mission source: unchanged (3f2a91c0)``. For an install source, the report
+shows the build ID in place of the commit. The old side reads ``unknown`` when
+the previous pristine mission has no identity file.
+
+With ``dzo mission update --dry-run``, dzo fetches into a scratch directory,
+prints the same report and leaves the pristine mission alone.
+
+dzo records where the pristine mission came from in
+``servermpmissions/<map>.source.json`` (next to the pristine directory). The file
+holds the git URL, the ref, the full commit ID (or the build for an install
+source), the path and the time of the fetch. ``dzo mission status <name>``
+shows it in its ``source:`` line. Without the file, the line shows the
+configured source.
 
 How dzo merges mod files
 ------------------------

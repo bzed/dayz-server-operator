@@ -144,9 +144,9 @@ Missions and config
    :widths: 45 55
 
    * - ``dzo instance render <name> [--dry-run] [--update-pristine]``
-     - build the mission and apply it in place, or show what would change
-   * - ``dzo mission init | update <name>``
-     - first live mission; fetch a new pristine version and show the plan
+     - build the mission and apply it in place, or show what would change; a fetch (first render, ``--update-pristine``) prints the update report
+   * - ``dzo mission init | update <name> [--dry-run]``
+     - first live mission; ``update`` fetches a new pristine version, prints the update report and shows the plan; ``--dry-run`` prints the report and installs nothing
    * - ``dzo mission status <name>``
      - source, age of the pristine copy, what the next render would change
    * - ``dzo mission rollback <name> [<time>] [--list]``

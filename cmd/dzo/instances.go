@@ -223,7 +223,11 @@ func newMissionStatusCmd() *cobra.Command {
 			}
 			out := cmd.OutOrStdout()
 			src := inst.Mission.Source
-			_, _ = fmt.Fprintf(out, "source: %s@%s %s\n", src.Git, src.Ref, src.Path)
+			if id, err := mission.ReadIdentity(inst.Paths.Pristine); err == nil && id != nil {
+				_, _ = fmt.Fprintf(out, "source: %s (fetched %s)\n", id, id.Fetched.Local().Format("2006-01-02 15:04"))
+			} else {
+				_, _ = fmt.Fprintf(out, "source: %s@%s %s\n", src.Git, src.Ref, src.Path)
+			}
 			if fi, err := os.Stat(inst.Paths.Pristine); err == nil {
 				_, _ = fmt.Fprintf(out, "pristine: %s (fetched %s)\n", inst.Paths.Pristine, fi.ModTime().Format("2006-01-02 15:04"))
 			} else {
