@@ -43,6 +43,7 @@
 {{- else if eq $e.Kind "lock_cut"}} {{template "who" .Actor}} cut the combination lock of {{$e.Text}}{{if $e.Weapon}} with {{$e.Weapon}}{{end}}
 {{- else if eq $e.Kind "flag_raised"}} {{template "who" .Actor}} raised {{$e.Text}}
 {{- else if eq $e.Kind "flag_lowered"}} {{template "who" .Actor}} lowered {{$e.Text}}
+{{- else if eq $e.Kind "base_destroyed"}} destroyed base {{$e.Text}}{{if $e.Object}} ({{$e.Object}} objects){{end}}
 {{- else if eq $e.Kind "stash_buried"}} {{template "who" .Actor}} buried a stash{{if $e.Object}} ({{$e.Object}}){{end}}
 {{- else if eq $e.Kind "stash_dug_up"}} {{template "who" .Actor}} dug up a stash{{if $e.Object}} ({{$e.Object}}){{end}}
 {{- else if eq $e.Kind "admin"}} <span class="adm">{{$e.Name}}</span> {{$e.Text}}{{if $e.Object}} <em>(refused: {{$e.Object}})</em>{{end}}

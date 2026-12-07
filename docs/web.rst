@@ -433,9 +433,10 @@ Instance
    map, which opens on the base with its name as the label. Kind is ``flag`` or ``house`` with an icon.
 
    State is what the map also shows. A flag reads ``refresher 8h 12m`` (the time the refresher has
-   left) or ``refresher expired``. A house reads its parts, ``parts 3/7``, then ``decays in 2d 3h``
-   (the time until decay wears the first part down), ``decay off`` or ``worn down``. A row without a
-   state reads ``-``.
+   left) or ``refresher expired``. While a base destroy runs, the state starts with
+   ``destroying, 24 left``: the objects the mod still has to delete (see below). A house reads its
+   parts, ``parts 3/7``, then ``decays in 2d 3h`` (the time until decay wears the first part down),
+   ``decay off`` or ``worn down``. A row without a state reads ``-``.
 
    The section needs a ``dzo-admin`` that marks the flags, the territories and the rebuilt houses, and
    that reports builders (0.9.0). Without the records the rows show ``unknown`` and no time.
@@ -453,6 +454,62 @@ Instance
    a red marker after the name in the player table. The flag is a BattlEye global ban, a Steam ban
    or a ban of ours. The player table has no Steam ID column; the
    panel shows it. On a phone the table shows only the name, the health and the actions.
+
+The panel of a base
+   A flag row has an **Actions** button. It opens a panel under the row, as the player table does. A
+   house has no panel. The panel needs a ``dzo-admin`` that reports base actions (0.10.0); an older mod
+   answers every action with ``the dzo-admin mod of this instance does not report base actions; update
+   it``.
+
+   The panel of a flag with an Expansion territory lists the members of that territory: the name, the
+   rank (``owner``, ``moderator`` or ``member``) and, where the person may edit members, a **Remove**
+   button for every member but the owner. A name links to the player page when dzo knows the Steam ID.
+   A member dzo does not know keeps the name the mod reports, with the BI GUID as the tooltip.
+   Expansion keeps the members by BI GUID; the panel shows the player behind it.
+
+   The member form adds one player as a plain member. Type the Steam ID, or tap the name of an online
+   player to fill it in. dzo derives the BI GUID from the Steam ID and names the member with the name
+   of the player database. A player who is already a member is refused with ``already a member``. A
+   removed player who is online keeps the territory until they reconnect, because Expansion sends a
+   membership update only on connect.
+
+   A flag without an Expansion territory has no members: vanilla knows no memberships. The panel says
+   so, and shows the other buttons all the same.
+
+   **Raise flag** fills the refresher timer of the flag, as the menu of the flag on the map does.
+
+   **Charge codelocks** sets the battery of every vanilla ``DigitalCodeLock`` inside the radius of the
+   flag to full. The radius is the size of the territory, or for a flag without one the radius the
+   game itself uses for a refresher, 60 m; the panel shows it. The battery in the slot ``BatteryD`` or
+   ``Battery9V`` of the lock is filled. A codelock without a battery gets none, and the answer counts
+   them: ``charged 3 batteries; 1 codelocks without battery``. Expansion's own code lock has no battery
+   and stays as it is. The same action is *Charge codelocks* in the menu of the flag on the map.
+
+   **Destroy…** opens a dialog that names what goes. Type the name of the territory (or, for a flag
+   without a territory, the id of the flag, ``f1.2.3.4``) to enable its button. A typo keeps it
+   disabled: the name must match exactly, in the same case. The API checks the name a second time and
+   the mod a third time, so a typed name that does not match destroys nothing. The mod then deletes
+   everything inside the radius of the flag, in batches of 20 objects per second, and the flag last:
+
+   * base parts: fences, watchtowers, walls and floors of Expansion, and the flag,
+   * containers, tents, stashes and the loose items of the base,
+   * dead bodies that belong to nobody who is connected,
+   * vehicles without crew that are in the world (a vehicle Expansion keeps in its garage is not).
+
+   Nothing alive is deleted. A vehicle with crew stays, because the DayZ 1.30 server crashes after the
+   deletion of a vehicle a player sits in (DayZ issue DZG-3111). A player who is connected keeps their
+   body until they respawn. Map buildings and the map itself stay, so a rebuilt house loses its built
+   parts but not the house. Deleting the flag of a territory deletes the Expansion territory too.
+
+   The dialog closes, and the row of the flag counts the objects down in its State column
+   (``destroying, 24 left``). The end of the destroy arrives in the Events page as ``destroyed base Bob's
+   Keep (103 objects)``. There is no undo and no copy of the base; the storage backup of the game is
+   the only way back. A restart of the game server while a destroy runs stops it, with the flag still
+   standing and the base half gone; run **Destroy…** again then.
+
+   The buttons follow the role: an operator raises, charges and edits members
+   (``territory.edit``), and only an admin destroys a base (``base.destroy``). The API checks every
+   action again, so a forged request gets its 403.
 
 Events
    A live log of what happens in the game, in the style of ``tail -f`` (the ``Events`` tab). It

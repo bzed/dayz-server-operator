@@ -279,3 +279,40 @@ func TestUnusedAndCleanupVehicles(t *testing.T) {
 	require.Empty(t, r.Deleted)
 	require.Len(t, r.Skipped, 2)
 }
+
+// The base actions: the charge and the destroy post, the member routes take the Steam ID and the member GUID.
+// The paths and bodies are what the API expects; the destroy carries the confirmation unchanged.
+func TestBaseActions(t *testing.T) {
+	c, hub, _ := setup(t)
+	hub.Sync(admin.SyncRequest{Proto: 1, Hello: true, Features: []string{admin.FeatureBaseActions},
+		Markers: []admin.Marker{{Layer: "Flags", ID: "f1.2.3.4", Source: "flags", Visibility: "operator",
+			Props: []admin.KV{{K: "territory", V: "Bob's Keep"}}}}})
+	defer answer(t, hub, true)()
+	ctx := t.Context()
+	for name, f := range map[string]func() (api.ActionResult, error){
+		"charge": func() (api.ActionResult, error) { return c.ChargeFlag(ctx, "alpha", "f1.2.3.4") },
+		"add": func() (api.ActionResult, error) {
+			return c.AddTerritoryMember(ctx, "alpha", "f1.2.3.4", "76561198000000001")
+		},
+		"remove": func() (api.ActionResult, error) {
+			return c.RemoveTerritoryMember(ctx, "alpha", "f1.2.3.4", "mF_Wg3Kb36jaNjTWf9B_iQQzAsqyHEXsppQOVEXBBWE=")
+		},
+		"destroy": func() (api.ActionResult, error) { return c.DestroyBase(ctx, "alpha", "f1.2.3.4", "Bob's Keep") },
+	} {
+		r, err := f()
+		require.NoError(t, err, name)
+		require.True(t, r.OK, "%s: %+v", name, r)
+	}
+}
+
+// A destroy that names the wrong territory is refused by the API, and the client reports its message.
+func TestDestroyBaseRefused(t *testing.T) {
+	c, hub, _ := setup(t)
+	hub.Sync(admin.SyncRequest{Proto: 1, Hello: true, Features: []string{admin.FeatureBaseActions},
+		Markers: []admin.Marker{{Layer: "Flags", ID: "f1", Source: "flags", Visibility: "operator",
+			Props: []admin.KV{{K: "territory", V: "Bob's Keep"}}}}})
+	defer answer(t, hub, true)()
+	_, err := c.DestroyBase(t.Context(), "alpha", "f1", "bob's keep")
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "confirm does not match the territory name")
+}

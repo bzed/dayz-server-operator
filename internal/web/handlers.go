@@ -579,6 +579,25 @@ func actRaise(r *http.Request, c *apiclient.Client, inst string) (api.ActionResu
 	return c.RaiseFlag(r.Context(), inst, r.PathValue("id"))
 }
 
+// The actions of a territory flag: charge its codelocks, edit its members and destroy the base around it.
+func actCharge(r *http.Request, c *apiclient.Client, inst string) (api.ActionResult, error) {
+	return c.ChargeFlag(r.Context(), inst, r.PathValue("id"))
+}
+
+func actMemberAdd(r *http.Request, c *apiclient.Client, inst string) (api.ActionResult, error) {
+	return c.AddTerritoryMember(r.Context(), inst, r.PathValue("id"), strings.TrimSpace(r.PostFormValue("steam_id")))
+}
+
+func actMemberRemove(r *http.Request, c *apiclient.Client, inst string) (api.ActionResult, error) {
+	return c.RemoveTerritoryMember(r.Context(), inst, r.PathValue("id"), r.PathValue("guid"))
+}
+
+// actDestroy sends the typed confirmation as it is: the API trims it and compares it with the name of the
+// territory (or the id of the flag), so a form that would trim it too could confirm what a person did not type.
+func actDestroy(r *http.Request, c *apiclient.Client, inst string) (api.ActionResult, error) {
+	return c.DestroyBase(r.Context(), inst, r.PathValue("id"), r.PostFormValue("confirm"))
+}
+
 func actDelete(r *http.Request, c *apiclient.Client, inst string) (api.ActionResult, error) {
 	return c.DeleteVehicle(r.Context(), inst, r.PathValue("id"))
 }

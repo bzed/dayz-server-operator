@@ -36,7 +36,8 @@ admin actions:
   unconsciousness; food and water stay as they are), repair everything a player carries and wears, or kill them,
 * spawn items into a player's inventory, hands or on the ground, and items and vehicles at a point of the map,
 * repair vehicles (including refuelling and fitting missing parts), flip them upright, move them (to get a stuck one out), or delete them (never with crew inside),
-* raise a territory flag (fills its timer).
+* raise a territory flag (fills its timer),
+* charge the codelocks inside a base, edit the members of an Expansion territory and destroy a whole base.
 
 The mod connects *out* to dzo. About once a second it posts what changed and the
 results of finished actions to ``dzo serve``, and gets the next actions in the
@@ -426,7 +427,8 @@ every flag as a ``TerritoryFlag``.
 Operators (and admins) can right-click a flag and choose **Raise flag (fills the timer)**. The
 flag goes to the top of its pole, and the action fills its timer to the full 40 days. That
 is as if a player had raised a new flag (``dzo flag raise``, ``POST /instances/<i>/flags/<id>/raise`` in
-the API, permission ``flag.raise``).
+the API, permission ``flag.raise``). The menu of the flag has **Charge codelocks (fills the batteries)** too
+(see Base actions below).
 The flag's id is the id of its marker; it is stable over restarts of the server. A flag that the game has not
 written to its storage yet has no persistent id. Its id is then its class and its place, ``f`` and the class of
 the flag, ``@``, the x and the z coordinate (``fTerritoryFlag@7320,7412``). dzo moves the records of that flag to
@@ -435,6 +437,38 @@ the persistent id once the game has one. This needs dzo-admin 0.9.0; an older mo
 Both layers are visible to the roles ``operator`` and ``admin`` only, since they show where the
 bases are. They appear in ``/map/markers`` and ``/layers`` of the API for those roles, and carry
 the remaining time as ``ttl`` (seconds). This needs dzo-admin 0.4.0; an older mod shows no flags.
+
+Base actions
+~~~~~~~~~~~~
+
+``dzo-admin`` 0.10.0 adds actions on a flag and on what stands around it. The mod announces them with the hello
+feature ``base_actions``. The charge and the destroy work with and without Expansion; the member edits need
+Expansion, because a vanilla flag has no members.
+
+Every flag marker carries the radius of those actions in the prop ``radius``, in metres: the ``TerritorySize`` of
+its Expansion territory, or, for a flag without one, ``REFRESHER_RADIUS``, the radius the game itself uses for a
+flag (60 m). A flag whose base is being destroyed carries the prop ``destroying`` with the number of objects the
+job still has to delete. The flag of an Expansion territory also carries ``territory_id`` and one prop ``member``
+per member, ``<BI GUID> <rank> <name>``, with the rank ``2`` (owner), ``1`` (moderator) or ``0`` (member). dzo
+shows them in the panel of the base (see :doc:`web`).
+
+* ``flag_charge`` fills the battery of every vanilla ``DigitalCodeLock`` inside the radius: the ``BatteryD`` slot
+  of a lock that lies there, or of a lock attached to what stands there (a fence part, a gate, the door of a map
+  building). It answers ``charged 3 batteries; 1 codelocks without battery``. An Expansion code lock has no
+  battery and is not touched. Permission ``flag.raise``; the same as *Charge codelocks* in the map menu.
+* ``territory_member_add`` adds a player to the territory as a plain member (``c.guid`` is the BI GUID, ``c.text``
+  the name), ``territory_member_remove`` removes one. The owner (rank ``2``) cannot be removed: a territory
+  without an owner is not a state the game can handle. Both refuse a flag without a territory with ``flag has no
+  territory``. Permission ``territory.edit`` (operator and admin).
+* ``base_destroy`` deletes everything inside the radius in batches of 20 objects every second, the flag last: base
+  parts, containers, tents, loose items, dead bodies of characters without an identity, codelocks on the doors of
+  map buildings, and vehicles without crew. Nothing alive is deleted, a vehicle with crew stays (DayZ 1.30
+  crashes the server after the deletion of a vehicle a player sits in, DZG-3111), and map buildings stay.
+  ``c.text`` has to be the name of the territory, or the id of the flag for a flag without a territory; a
+  mismatch is refused with ``confirmation does not match``. Deleting the flag of an Expansion territory deletes
+  that territory too. The command answers ``destroying N objects`` at once, and the end arrives in the feed as
+  ``base_destroyed``. A restart of the game server in the middle stops the job; the flag still stands then, so
+  the destroy can be run again. Permission ``base.destroy`` (admin only).
 
 Rebuilt houses and wells
 ------------------------

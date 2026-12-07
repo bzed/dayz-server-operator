@@ -28,9 +28,11 @@ const (
 	FeedStashBuried = "stash_buried"
 	FeedStashDugUp  = "stash_dug_up"
 	FeedDropped     = "dropped"
-	FeedChat        = "chat"
-	FeedKick        = "kick"
-	FeedAdmin       = "admin"
+	// FeedBaseDestroyed is the end of a base destroy that dzo started: the objects are gone, the flag too.
+	FeedBaseDestroyed = "base_destroyed"
+	FeedChat          = "chat"
+	FeedKick          = "kick"
+	FeedAdmin         = "admin"
 )
 
 // FeedEvent is one thing that happened in the game. The mod sends the fields up to Text; dzo sets ID and
@@ -96,7 +98,7 @@ var modFeedKinds = map[string]bool{
 	FeedKill: true, FeedDeath: true, FeedConnect: true, FeedDisconnect: true,
 	FeedBuild: true, FeedDismantle: true, FeedRepair: true, FeedDestroy: true, FeedLockCut: true,
 	FeedFlagRaised: true, FeedFlagLowered: true, FeedStashBuried: true, FeedStashDugUp: true,
-	FeedDropped: true,
+	FeedBaseDestroyed: true, FeedDropped: true,
 }
 
 // Rune limits of the text fields of an event from the mod.
@@ -209,7 +211,7 @@ var FeedGroups = []FeedGroup{
 	{"players", "Players", []string{FeedConnect, FeedDisconnect, FeedKick}},
 	{"building", "Base building", []string{FeedBuild, FeedDismantle, FeedRepair}},
 	{"raids", "Raids", []string{FeedDestroy, FeedLockCut}},
-	{"flags", "Flags", []string{FeedFlagRaised, FeedFlagLowered}},
+	{"flags", "Flags", []string{FeedFlagRaised, FeedFlagLowered, FeedBaseDestroyed}},
 	{"stashes", "Stashes", []string{FeedStashBuried, FeedStashDugUp}},
 	{"admin", "Admin", []string{FeedAdmin, FeedDropped}},
 }
@@ -309,6 +311,13 @@ func (e FeedEvent) Summary() string {
 		return actor + " raised " + text
 	case FeedFlagLowered:
 		return actor + " lowered " + text
+	case FeedBaseDestroyed:
+		// The count is a string on the wire (the field is the object of most kinds); without one the event
+		// still says which base went.
+		if object != "" {
+			return "destroyed base " + text + " (" + object + " objects)"
+		}
+		return "destroyed base " + text
 	case FeedStashBuried, FeedStashDugUp:
 		s := actor + " buried a stash"
 		if e.Kind == FeedStashDugUp {

@@ -422,6 +422,94 @@ s=0
 out=$("$work/dzo" flag raise t1 f0.0.0.0 --config "$work/config.yaml" --token-file "$work/api.token" 2>&1) && s=1
 echo "$out" | grep -qi 'flag not found' || { s=1; echo "$out" >&2; }
 verdict "flag: raise of an unknown flag is refused" $s
+# The base actions of a flag (dzo-admin 0.10.0, the hello feature base_actions): charge the codelocks inside
+# its radius, and destroy everything inside it. Both work on every flag: the radius is the size of an
+# Expansion territory when the flag holds one, else the refresher radius the game itself uses, 60 m. The
+# probe puts a codelock (its battery at a fifth) 6 m from the flag above, and it puts a plain flag at 7650
+# 7650 with a crate 2 m and a car without crew 20 m away.
+s=0
+touch "$tree/profiles/dzo_probe/codelock"
+waitfor 60 "grep -q 'DZO-PROBE codelock: lock .* battery .* energy 20%' '$script'" || s=1
+[ "$s" = 0 ] || grep 'DZO-PROBE codelock' "$script" >&2
+verdict "charge: the probe put a codelock with a battery (a fifth) next to the flag" $s
+s=0
+fl | grep -q '"k":"radius","v":"60"' || s=1
+verdict "charge: a flag without a territory has the refresher radius (60 m)" $s
+s=0
+out=$(dzo flag charge t1 "$fid" 2>&1) || s=1
+grep -q 'ok: charged 1 batteries; 0 codelocks without battery' <<<"$out" || { s=1; echo "$out" >&2; }
+verdict "charge: the codelock of the flag is filled and counted" $s
+
+# Destroy: the confirmation is the territory name, or the id of a flag without a territory. A wrong one
+# destroys nothing; the right one answers with the number of objects and deletes them in batches, the flag
+# last. A car without crew inside the radius goes (the probe's), a car with crew stays (checked below, with a
+# client); the feed reports the end of it.
+s=0
+touch "$tree/profiles/dzo_probe/destroyflag"
+waitfor 60 "curl -s -H 'Authorization: Bearer $(cat "$work/api.token")' http://127.0.0.1:$api/api/v1/instances/t1/map/markers | grep -q '\"x\":765'" || s=1
+dfid=$(fl | jq -r 'select((.x - 7650 | fabs) < 5) | .id' | head -1)
+dcar=
+for _ in $(seq 20); do
+	dcar=$(vl | awk '$4 > 7640 && $4 < 7660 && $5 > 7660 && $5 < 7680 {print $1}' | head -1)
+	[ -n "$dcar" ] && break
+	sleep 3
+done
+[ -n "$dfid" ] && [ -n "$dcar" ] || s=1
+[ "$s" = 0 ] || echo "destroyflag: flag '$dfid' car '$dcar'" >&2
+verdict "destroy: the probe's plain flag ($dfid) has a car without crew ($dcar) in its radius" $s
+s=0
+out=$(dzo flag destroy t1 "$dfid" --confirm "not the id" 2>&1) && s=1
+grep -q 'confirm does not match the flag id' <<<"$out" || { s=1; echo "$out" >&2; }
+verdict "destroy: a wrong confirmation is refused by the API" $s
+s=0
+fl | grep -q '"id":"'"$dfid"'"' || s=1
+verdict "destroy: a refused confirmation leaves the flag alone" $s
+# With a client, a car with crew and the player inside the radius: the destroy leaves both. A delete of a car
+# with crew crashes the 1.30 server (DZG-3111), and a player who is connected keeps their body.
+crewcar=
+if [ "$noclient" = 0 ]; then
+	before=$(probe | sed -n 's/.*items=\([0-9]*\).*/\1/p')
+	touch "$tree/profiles/dzo_probe/boardat"
+	s=0
+	waitfor 60 "grep -q 'DZO-PROBE boardat: ' '$script'" || s=1
+	sleep 5
+	crewcar=$(vl | awk '$4 > 7640 && $4 < 7660 && $5 > 7655 && $5 < 7670 {print $1}' | head -1)
+	[ -n "$crewcar" ] || s=1
+	verdict "destroy: the player sits in a car inside the radius ($crewcar)" $s
+fi
+s=0
+out=$(dzo flag destroy t1 "$dfid" --confirm "$dfid" 2>&1) || s=1
+dn=$(grep -o 'destroying [0-9]* objects' <<<"$out" | grep -o '[0-9]*' || true)
+[ "${dn:-0}" -ge 3 ] || { s=1; echo "$out" >&2; }
+verdict "destroy: confirmed by the flag's id, the answer counts the objects ($dn)" $s
+s=0
+waitfor 120 "! curl -s -H 'Authorization: Bearer $(cat "$work/api.token")' http://127.0.0.1:$api/api/v1/instances/t1/map/markers | grep -q '\"x\":765'" || s=1
+verdict "destroy: the flag is gone" $s
+s=0
+[ -z "$(vl | awk -v id="$dcar" '$1 == id')" ] || s=1
+verdict "destroy: the car without crew inside the radius is gone" $s
+s=0
+waitfor 60 "grep -q '\"kind\":\"base_destroyed\"' '$work/events.jsonl'" || s=1
+verdict "destroy: the event feed reports the destroyed base" $s
+# The car with crew was taken on as a target and skipped when its turn came, so the feed counts one object
+# less than the command answered with.
+want=$dn
+[ -z "$crewcar" ] || want=$((dn - 1))
+s=0
+grep -o '"kind":"base_destroyed"[^}]*' "$work/events.jsonl" | grep -q "\"object\":\"$want\"" || s=1
+verdict "destroy: the feed counts the objects it deleted ($want of $dn)" $s
+if [ "$noclient" = 0 ]; then
+	s=0
+	[ -n "$(vl | awk -v id="$crewcar" '$1 == id')" ] || s=1
+	verdict "destroy: the car with crew inside the radius is kept" $s
+	s=0
+	after=$(probe | sed -n 's/.*items=\([0-9]*\).*/\1/p')
+	[ "$before" = "$after" ] || s=1
+	verdict "destroy: the connected player keeps their items ($before -> $after)" $s
+	s=0
+	probe | grep -q 'alive=1' || s=1
+	verdict "destroy: the connected player is alive after the destroy" $s
+fi
 # The experimental build does not always have the rebuilding of 1.30 yet (no rebuildable types, the tunnel is a plain house): then
 # these checks are skipped, and dzo-admin must only stay quiet (the script log check above).
 touch "$tree/profiles/dzo_probe/rebuild"
@@ -542,6 +630,50 @@ if [ "$expansion" = 1 ]; then
 	s=0
 	mk | grep -q '"k":"territory","v":"Probe Camp"' || s=1
 	verdict "territory: its flag names the territory" $s
+	# The members of the territory: the owner the probe made, a player dzo adds by Steam ID (dzo derives the BI
+	# GUID Expansion keys a member by), and the removal of both. A territory has no members without Expansion,
+	# so this is Expansion only.
+	tid=$(fl | jq -r 'select([.props[]? | select(.k == "territory" and .v == "Probe Camp")] | length > 0) | .id' | head -1)
+	s=0
+	[ -n "$tid" ] || s=1
+	fl | jq -r --arg id "$tid" 'select(.id == $id) | .props[] | select(.k == "member") | .v' | grep -q ' 2 probe$' || s=1
+	verdict "members: the marker names the owner of the territory ($tid, probe, rank 2)" $s
+	s=0
+	dzo flag members t1 "$tid" | grep -q '^owner *probe' || s=1
+	verdict "members: dzo lists the owner" $s
+	s=0
+	dzo flag member-add t1 "$tid" 76561198000000042 | grep -q ok || s=1
+	verdict "members: a player is added by Steam ID" $s
+	s=0
+	waitfor 40 "curl -s -H 'Authorization: Bearer $(cat "$work/api.token")' http://127.0.0.1:$api/api/v1/instances/t1/map/markers | grep -q '76561198000000042'" || s=1
+	verdict "members: the marker carries the new member, named by dzo" $s
+	mguid=$(dzo flag members t1 "$tid" | awk '$1 == "member" {print $NF}' | head -1)
+	s=0
+	[ -n "${mguid:-}" ] || s=1
+	verdict "members: the new member is listed with the BI GUID dzo derived ($mguid)" $s
+	s=0
+	out=$(dzo flag member-remove t1 "$tid" eefYhIqC5ndgKAdRbn734m97dKO9vzwH9fjYnqr5DXU= 2>&1) && s=1
+	grep -q 'the owner cannot be removed' <<<"$out" || { s=1; echo "$out" >&2; }
+	verdict "members: the owner cannot be removed" $s
+	s=0
+	dzo flag member-remove t1 "$tid" "$mguid" | grep -q ok || s=1
+	waitfor 40 "! curl -s -H 'Authorization: Bearer $(cat "$work/api.token")' http://127.0.0.1:$api/api/v1/instances/t1/map/markers | grep -q '76561198000000042'" || s=1
+	verdict "members: a member is removed" $s
+	# The destroy of a territory is confirmed with its name, exactly; the flag and its territory are gone after.
+	s=0
+	out=$(dzo flag destroy t1 "$tid" --confirm "probe camp" 2>&1) && s=1
+	grep -q 'confirm does not match the territory name' <<<"$out" || { s=1; echo "$out" >&2; }
+	verdict "territory destroy: the name has to match exactly" $s
+	s=0
+	out=$(dzo flag destroy t1 "$tid" --confirm "Probe Camp" 2>&1) || s=1
+	grep -q 'destroying [0-9]* objects' <<<"$out" || { s=1; echo "$out" >&2; }
+	verdict "territory destroy: the name of the territory starts it" $s
+	s=0
+	waitfor 120 "! curl -s -H 'Authorization: Bearer $(cat "$work/api.token")' http://127.0.0.1:$api/api/v1/instances/t1/map/markers | grep -q '\"id\":\"$tid\"'" || s=1
+	verdict "territory destroy: the flag is gone" $s
+	s=0
+	waitfor 60 "! curl -s -H 'Authorization: Bearer $(cat "$work/api.token")' http://127.0.0.1:$api/api/v1/instances/t1/map/markers | grep -q '\"source\":\"territory\"'" || s=1
+	verdict "territory destroy: the territory is gone" $s
 fi
 # The game events of the event feed, made by the probe without a player (characters without an identity).
 touch "$tree/profiles/dzo_probe/feed"

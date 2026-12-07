@@ -392,6 +392,18 @@ Acting
    * - ``POST /instances/<i>/flags/<id>/raise``
      - ``operator``
      - raise a territory flag to the top of its pole and fill its timer (the 40 days a freshly raised flag has); ``<id>`` is the id of its marker on the ``Flags`` layer
+   * - ``POST /instances/<i>/flags/<id>/charge``
+     - ``operator``
+     - fill the battery of every vanilla codelock inside the radius of a flag: the ``Battery9V`` in its battery slot is set to full and its energy manager is switched on again. The radius is the size of the flag's Expansion territory, else the 60 metres the game itself uses for a flag. A codelock without a battery stays without one. The result message is ``charged N batteries; M codelocks without battery``. Answers ``409`` when the mod's hello lacks the ``base_actions`` feature, ``503`` when it is not connected
+   * - ``POST /instances/<i>/flags/<id>/members`` ``{"steam_id"}``
+     - ``operator`` (``territory.edit``)
+     - add a player to the Expansion territory of a flag as a plain member. dzo derives the BI GUID Expansion keys a member by from the Steam ID and names the member with the name the player database knows, or with the Steam ID when it knows none. A Steam ID that is not one answers ``400``; a player who already is a member, and a flag without a territory, answer ``422`` with the mod's message (``already a member``, ``flag has no territory``). Same ``409`` and ``503`` as ``charge``. Needs dzo-admin 0.10.0
+   * - ``DELETE /instances/<i>/flags/<id>/members/<guid>``
+     - ``operator`` (``territory.edit``)
+     - remove a member of the territory by their BI GUID (44 characters of URL-safe base64). The owner (rank ``admin``) cannot be removed: the mod answers ``422`` ``the owner cannot be removed``, and ``not a member`` for a GUID that is none. Same ``409`` and ``503`` as ``charge``
+   * - ``POST /instances/<i>/flags/<id>/destroy`` ``{"confirm"}``
+     - ``admin`` (``base.destroy``)
+     - delete everything in scope inside the radius of the flag (as for ``charge``) and the flag last: loose items and containers, dead bodies, vehicles without crew and the parts of the base. ``confirm`` has to be the name of the territory, or the id of the flag when it has no territory, with surrounding spaces ignored: anything else answers ``400`` ``confirm does not match the territory name`` or ``confirm does not match the flag id``, and an unknown flag ``404``. The call answers at once with ``destroying N objects``; the mod then deletes 20 objects a second and reports the end as a ``base_destroyed`` event (see :ref:`event-feed`). A flag that is already being destroyed answers ``422`` ``already being destroyed``. Same ``409`` and ``503`` as ``charge``
    * - ``GET /instances/<i>/vehicles/unused?days=<n>&owner=<o>``
      - ``operator`` (``vehicle.delete``)
      - the preview of a cleanup: the vehicles nobody has driven for more than ``days`` days, oldest first, as ``{"days", "owner", "tracked_since", "vehicles"}``. ``days`` is a whole number from 1 to 3650; anything else answers ``400`` ``days must be a whole number from 1 to 3650``. ``owner`` selects by ownership: ``all`` (the default, also for an empty value) takes every vehicle, ``owned`` only a vehicle that has an owner, ``unowned`` only a vehicle without one. A vehicle is owned when its ``owner`` field is not empty, which is the name on the Expansion key chain, so the filter needs the Expansion mod. Any other value answers ``400`` ``owner must be all, owned or unowned``. The answer echoes the filter it applied as ``owner``. A vehicle counts as unused from its ``last_driven`` time, or from ``first_seen`` when it was never seen driven (so a new vehicle is not offered before ``days`` days after dzo first saw it). Vehicles with someone inside, covered or garage-stored Expansion vehicles and vehicles without any recorded time are never listed. ``tracked_since`` is the oldest ``first_seen`` among all vehicles on the map, not only the matching ones: dzo cannot know about drives before it. Answers ``409`` ``the dzo-admin mod of this instance does not report drivers; update it to 0.8.0`` when the mod's hello lacks the ``driver`` feature, because every vehicle would look never driven; ``503`` when the mod is not connected; ``500`` when the records cannot be read. The list is not capped by the API (the web preview shows the 500 longest unused, as a cleanup takes at most 500 ids). Needs dzo-admin 0.8.0
@@ -482,6 +494,10 @@ The kinds:
    * - ``build``, ``repair``, ``dismantle``, ``destroy``, ``lock_cut``
      - base building and raiding: a part built or repaired, a part taken apart or destroyed, a combination lock
        cut. A ``repair`` needs dzo-admin 0.9.0
+   * - ``base_destroyed``
+     - a base destroy that dzo started came to its end: ``text`` is the confirmation (the name of the territory,
+       or the id of the flag), ``object`` the number of objects the mod deleted, and the position the place of
+       the flag. A flag that is gone without such an event was deleted by hand, or a server restart stopped the job
    * - ``flag_raised``, ``flag_lowered``
      - a territory flag moved
    * - ``stash_buried``, ``stash_dug_up``
@@ -534,6 +550,17 @@ house. The route needs ``view``. dzo-admin marks a base for operators only, so a
        the game reports), and ``steam_id`` and ``name`` of that player when the player database knows the
        GUID. dzo leaves ``steam_id`` out for an owner who never connected to these servers, and then takes
        the name the mod reports
+   * - ``members``
+     - the members of the flag's Expansion territory: ``guid`` (the BI GUID), ``rank`` (``owner``, ``moderator``
+       or ``member``) and ``name``, plus ``steam_id`` when the player database knows the GUID. Left out for a
+       flag without a territory
+   * - ``territory_id``
+     - the Expansion territory of the flag, left out when it has none
+   * - ``destroying``
+     - how many objects a running base destroy still has to delete, left out when none runs
+   * - ``radius``
+     - the radius of the flag's base actions in metres: the size of its territory, else the 60 metres the game
+       itself uses for a flag
    * - ``built_by``, ``built_at``
      - the player who built the object and the time of that build (RFC 3339), from the structure records
    * - ``worked_by``, ``worked_at``, ``work_kind``

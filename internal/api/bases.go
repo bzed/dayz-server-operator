@@ -11,6 +11,7 @@ import (
 	"math"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -44,6 +45,16 @@ type BasePlayer struct {
 	Name    string `json:"name,omitempty"`
 }
 
+// BaseMember is one member of an Expansion territory. GUID is the BI GUID (the hashed Steam ID the game
+// reports), which is how Expansion keys a member; SteamID and Name are filled in when dzo knows the player
+// behind that GUID, else the name the mod reports stays.
+type BaseMember struct {
+	GUID    string `json:"guid"`
+	SteamID string `json:"steam_id,omitempty"`
+	Name    string `json:"name"`
+	Rank    string `json:"rank"` // owner | moderator | member (ranks 2, 1, 0)
+}
+
 // Base is one base of an instance: a territory flag or a rebuilt house.
 type Base struct {
 	ID        string  `json:"id"`
@@ -55,11 +66,22 @@ type Base struct {
 	Z         float64 `json:"z"`
 	// TTL is the time left in seconds: the refresher time of a flag, the time until decay wears the first
 	// part of a house down.
-	TTL      int         `json:"ttl,omitempty"`
-	Expired  bool        `json:"expired,omitempty"` // flag: the refresher expired
-	Parts    string      `json:"parts,omitempty"`   // house: "built/total"
-	Decay    string      `json:"decay,omitempty"`   // house: "off" or "worn down"
-	Owner    *BasePlayer `json:"owner,omitempty"`   // territory owner
+	TTL     int    `json:"ttl,omitempty"`
+	Expired bool   `json:"expired,omitempty"` // flag: the refresher expired
+	Parts   string `json:"parts,omitempty"`   // house: "built/total"
+	Decay   string `json:"decay,omitempty"`   // house: "off" or "worn down"
+	// Members are the members of the flag's Expansion territory, the owner first as the mod reports them. A
+	// flag without a territory has none.
+	Members []BaseMember `json:"members,omitempty"`
+	// TerritoryID is the Expansion territory of the flag, 0 when it has none.
+	TerritoryID int `json:"territory_id,omitempty"`
+	// Destroying is how many objects a running base destroy still has to delete, 0 when none runs.
+	Destroying int `json:"destroying,omitempty"`
+	// Radius is the radius of the flag's base actions in metres: the size of its territory, else the vanilla
+	// refresher radius.
+	Radius float64 `json:"radius,omitempty"`
+
+	Owner    *BasePlayer `json:"owner,omitempty"` // territory owner
 	BuiltBy  *BasePlayer `json:"built_by,omitempty"`
 	BuiltAt  *time.Time  `json:"built_at,omitempty"`
 	WorkedBy *BasePlayer `json:"worked_by,omitempty"`
@@ -112,6 +134,9 @@ func (s *Server) basesOf(ctx context.Context, c *call) ([]Base, error) {
 		if b.Owner != nil {
 			owners = append(owners, b.Owner.GUID)
 		}
+		for _, mem := range b.Members {
+			owners = append(owners, mem.GUID)
+		}
 	}
 	if err := s.resolveOwnerNames(ctx, out, owners); err != nil {
 		return nil, err
@@ -130,7 +155,15 @@ func (s *Server) basesOf(ctx context.Context, c *call) ([]Base, error) {
 // flagBase is the base of a flag marker: its name is the name of its Expansion territory, else "Flag".
 func flagBase(m admin.Marker, ts map[string]territory) Base {
 	b := Base{ID: m.ID, Kind: "flag", Type: cmp.Or(prop(m, "type"), baseFlagClass), X: m.X, Z: m.Z, TTL: m.TTL,
-		Expired: prop(m, "refresher") == "expired"}
+		Expired: prop(m, "refresher") == "expired", Members: baseMembers(m), Destroying: propInt(m, "destroying")}
+	b.TerritoryID = propInt(m, "territory_id")
+	b.Radius = baseRadius
+	if t, ok := ts[m.ID]; ok && t.radius > 0 {
+		b.Radius = t.radius
+	}
+	if r := propInt(m, "radius"); r > 0 {
+		b.Radius = float64(r)
+	}
 	if t, ok := ts[m.ID]; ok {
 		b.Territory = t.name
 	}
@@ -142,6 +175,51 @@ func flagBase(m admin.Marker, ts map[string]territory) Base {
 		b.Owner = &BasePlayer{GUID: id, Name: name}
 	}
 	return b
+}
+
+// baseRadius is the radius of the base actions of a flag whose marker does not say: the refresher radius the
+// game itself uses for a flag (GameConstants.REFRESHER_RADIUS in dzo-admin).
+const baseRadius = 60
+
+// baseMemberRanks maps the rank number dzo-admin reports to its name.
+var baseMemberRanks = map[int]string{0: "member", 1: "moderator", 2: "owner"}
+
+// baseMembers reads the `member` props of a flag marker: "<BI GUID> <rank int> <name>". The name is the rest,
+// so it may hold spaces; a prop that is not of that shape names no member and is skipped.
+func baseMembers(m admin.Marker) []BaseMember {
+	out := []BaseMember{}
+	for _, kv := range m.Props {
+		if kv.K != "member" {
+			continue
+		}
+		guid, after, ok := strings.Cut(kv.V, " ")
+		if !ok || guid == "" {
+			continue
+		}
+		rankText, name, ok := strings.Cut(after, " ")
+		if !ok || name == "" {
+			continue
+		}
+		rank, err := strconv.Atoi(rankText)
+		if err != nil {
+			continue
+		}
+		rankName, ok := baseMemberRanks[rank]
+		if !ok {
+			continue
+		}
+		out = append(out, BaseMember{GUID: guid, Name: name, Rank: rankName})
+	}
+	return out
+}
+
+// propInt is an integer prop of a marker, 0 when it has none or is no number.
+func propInt(m admin.Marker, key string) int {
+	n, err := strconv.Atoi(strings.TrimSpace(prop(m, key)))
+	if err != nil {
+		return 0
+	}
+	return n
 }
 
 // houseBase is the base of a rebuilt house: its name is the class of the building, or the territory it lies
@@ -182,9 +260,9 @@ func territoryOf(ts map[string]territory, x, z float64) (string, bool) {
 	return name, found
 }
 
-// resolveOwnerNames looks the BI GUIDs of the territory owners up in the player database, so the interfaces
-// can show the names and link to the player pages. Without the database, or for a player who never connected
-// to these servers, the GUID stays the only known part of the owner, with the name the mod reported.
+// resolveOwnerNames looks the BI GUIDs of the territory owners and members up in the player database, so the
+// interfaces can show the names and link to the player pages. Without the database, or for a player who never
+// connected to these servers, the GUID stays the only known part of them, with the name the mod reported.
 func (s *Server) resolveOwnerNames(ctx context.Context, list []Base, guids []string) error {
 	if s.Moderation == nil || len(guids) == 0 {
 		return nil
@@ -194,11 +272,15 @@ func (s *Server) resolveOwnerNames(ctx context.Context, list []Base, guids []str
 		return fmt.Errorf("territory owners: %w", err)
 	}
 	for i := range list {
-		if list[i].Owner == nil {
-			continue
+		if list[i].Owner != nil {
+			if p, ok := known[list[i].Owner.GUID]; ok {
+				list[i].Owner.SteamID, list[i].Owner.Name = p.SteamID, p.Name
+			}
 		}
-		if p, ok := known[list[i].Owner.GUID]; ok {
-			list[i].Owner.SteamID, list[i].Owner.Name = p.SteamID, p.Name
+		for j := range list[i].Members {
+			if p, ok := known[list[i].Members[j].GUID]; ok {
+				list[i].Members[j].SteamID, list[i].Members[j].Name = p.SteamID, p.Name
+			}
 		}
 	}
 	return nil

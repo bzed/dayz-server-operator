@@ -81,12 +81,12 @@
 {{end}}
 {{end}}
 
-{{/* The bases of an instance: its territory flags and its rebuilt houses, with the player who built each and the one who last worked on it. */}}
+{{/* The bases of an instance: its territory flags and its rebuilt houses, with the player who built each and the one who last worked on it. A flag has an action panel, a house does not. */}}
 {{define "bases"}}
 {{if .Err}}<p class="flash err">{{.Err}}</p>
 {{else if not .Items}}<p>No bases reported.</p>
 {{else}}<div class="scroll"><table data-sort-default="0">
-  <thead><tr><th data-sort="text">Name</th><th data-sort="text">Player</th><th data-sort="num">When</th><th data-sort="text">Kind</th><th>Position</th><th data-sort="text">State</th></tr></thead>
+  <thead><tr><th data-sort="text">Name</th><th data-sort="text">Player</th><th data-sort="num">When</th><th data-sort="text">Kind</th><th>Position</th><th data-sort="text">State</th><th></th></tr></thead>
   <tbody>
   {{range .Items}}
     <tr>
@@ -96,11 +96,65 @@
       <td>{{if eq .Kind "flag"}}<i class="fa fa-flag" aria-hidden="true"></i>{{else}}<i class="fa fa-home" aria-hidden="true"></i>{{end}}{{.Kind}}</td>
       <td><a href="{{basemap $.Backend $.Instance .}}">{{printf "%.0f / %.0f" .X .Z}}</a></td>
       <td>{{basestate .}}</td>
+      <td>{{if eq .Kind "flag"}}<button hx-get="/b/{{$.Backend}}/i/{{$.Instance}}/bases/{{.ID}}/panel" hx-target="closest tr" hx-swap="afterend" data-rowpanel><i class="fa fa-cog" aria-hidden="true"></i>Actions</button>{{end}}</td>
     </tr>
   {{end}}
   </tbody>
 </table></div>
 {{end}}
+{{end}}
+
+{{/* The action panel of one territory flag: its members, the member form, Raise, Charge and Destroy. A flag
+     without an Expansion territory has no members (vanilla has none), but every action works. */}}
+{{define "bpanel"}}
+<tr class="rowpanel"><td colspan="7">
+{{if .Err}}<p class="flash err">{{.Err}}</p><button class="quiet" data-close><i class="fa fa-times" aria-hidden="true"></i>Close</button>{{else}}
+{{$flags := printf "/b/%s/i/%s/flags/%s" .Backend .Instance .Base.ID}}
+<div class="panel basepanel">
+  <h3><i class="fa fa-flag" aria-hidden="true"></i>{{.Base.Name}} <small>{{.Base.Type}} {{.Base.ID}}</small> <button class="quiet" data-close><i class="fa fa-times" aria-hidden="true"></i>Close</button></h3>
+  <div id="panel-flash"></div>
+  {{if not .Can.Any}}<p class="mute">Your role has no actions on this instance.</p>{{end}}
+  {{if .Base.Territory}}
+  <h4>Members of {{.Base.Territory}}</h4>
+  {{if .Base.Members}}<table class="members">
+    <thead><tr><th>Member</th><th>Rank</th><th></th></tr></thead>
+    <tbody>
+    {{range .Base.Members}}
+      <tr>
+        <td>{{if .SteamID}}<a href="/b/{{$.Backend}}/players/{{.SteamID}}" title="{{.GUID}}">{{.Name}}</a>{{else}}<span title="{{.GUID}}">{{.Name}}</span>{{end}}</td>
+        <td>{{.Rank}}</td>
+        <td>{{if and $.Can.TerritoryEdit (ne .Rank "owner")}}<form hx-post="{{$flags}}/members/{{.GUID | path}}/remove" hx-target="#panel-flash" hx-confirm="Remove {{.Name}} from the territory? The base stays."><button title="Remove this member of the territory"><i class="fa fa-user-times" aria-hidden="true"></i>Remove</button></form>{{end}}</td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>{{else}}<p class="mute">The territory has no member yet.</p>{{end}}
+  {{if .Can.TerritoryEdit}}<form hx-post="{{$flags}}/members" hx-target="#panel-flash" data-reset>
+    <input name="steam_id" placeholder="Steam ID" pattern="[0-9]{17}" required size="20" autocomplete="off" title="The Steam ID of the player to add as a member">
+    <span class="presets">{{range .Online}}<button type="button" class="quiet" data-set="{{.SteamID}}" data-for="steam_id" title="{{.SteamID}}">{{.Name}}</button>{{end}}</span>
+    <button title="Add the player to the territory as a plain member"><i class="fa fa-user-plus" aria-hidden="true"></i>Add member</button>
+  </form>{{end}}
+  {{else}}<p class="mute">The flag has no Expansion territory, so it has no members. Vanilla knows no memberships; raising, charging and destroying work all the same.</p>{{end}}
+  <div class="grp"><span class="gname">Flag</span>
+    <span>
+      {{if .Can.Raise}}<button hx-post="{{$flags}}/raise" hx-target="#panel-flash" title="Fill the refresher timer of the flag"><i class="fa fa-flag" aria-hidden="true"></i>Raise flag</button>
+      <button hx-post="{{$flags}}/charge" hx-target="#panel-flash" title="Set the battery of every vanilla codelock within {{printf "%.0f" .Base.Radius}} m of the flag to full"><i class="fa fa-battery-full" aria-hidden="true"></i>Charge codelocks</button>
+      <small class="mute">within {{printf "%.0f" .Base.Radius}} m</small>{{end}}
+    </span>
+  </div>
+  {{if .Can.BaseDestroy}}<div class="grp"><span class="gname">Destroy</span>
+    <span><button class="danger" type="button" data-dialog="destroy-{{.Base.ID}}"><i class="fa fa-bomb" aria-hidden="true"></i>Destroy…</button></span>
+    <dialog id="destroy-{{.Base.ID}}" aria-labelledby="destroy-title-{{.Base.ID}}">
+      <form hx-post="{{$flags}}/destroy" hx-target="#panel-flash" data-close-dialog>
+        <h3 id="destroy-title-{{.Base.ID}}">Destroy {{.Base.Name}}</h3>
+        <p>This deletes everything within {{printf "%.0f" .Base.Radius}} m of the flag and then the flag itself: base parts, containers, tents, loose items, dead bodies, codelocks on the doors of map buildings and vehicles without crew. It cannot be undone; the storage backup of the game is the only undo. Anything alive, a vehicle with crew, a connected player's body and the map itself stay.</p>
+        <label>Type <strong>{{baseconfirm .Base}}</strong> to confirm <input name="confirm" required autocomplete="off" size="30" data-confirm-name="{{baseconfirm .Base}}"></label>
+        <div class="btns"><button type="button" class="quiet" data-dialog-close>Cancel</button><button class="danger" data-confirm-submit disabled><i class="fa fa-bomb" aria-hidden="true"></i>Destroy</button></div>
+      </form>
+    </dialog>
+  </div>{{end}}
+</div>
+{{end}}
+</td></tr>
 {{end}}
 
 {{/* The ownership choice of the cleanup: only Expansion gives a vehicle an owner, so it is offered only then. */}}

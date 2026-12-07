@@ -912,7 +912,10 @@
       } else {
         shape = L.circleMarker(ll(m), { radius: 5, color: color, fillOpacity: 0.9 });
       }
-      var lines = (m.props || []).filter(function (kv) { return kv.k !== 'refresher' && kv.k !== 'band' && !(kv.k === 'moving' && m.source === 'sandstorm') && !(kv.k === 'territory' && m.source === 'flags'); }).map(function (kv) { return kv.k + ': ' + kv.v; });
+      // The members of a territory, its Expansion id and the radius of its base actions are not one-line
+      // properties: the members are in the base panel of the instance page, the radius is in its title.
+      var hidden = ['refresher', 'band', 'member', 'territory_id', 'radius'];
+      var lines = (m.props || []).filter(function (kv) { return hidden.indexOf(kv.k) < 0 && !(kv.k === 'moving' && m.source === 'sandstorm') && !(kv.k === 'territory' && m.source === 'flags'); }).map(function (kv) { return kv.k + ': ' + kv.v; });
       var left = ttlText(m);
       if (left) { lines.unshift(left); }
       var title = m.label || m.id;
@@ -924,6 +927,7 @@
         onMenu(shape, function () {
           var spec = plainSpec(tname || title, (tname ? [title] : []).concat(lines, posText(m)), m, m.shape === 'circle' ? m.radius : 0);
           if (m.source === 'flags') {
+            spec.items.unshift({ label: 'Charge codelocks (fills the batteries)', min: 'operator', run: function () { act('/flags/' + encodeURIComponent(m.id) + '/charge', {}); } });
             spec.items.unshift({ label: 'Raise flag (fills the timer)', min: 'operator', run: function () { act('/flags/' + encodeURIComponent(m.id) + '/raise', {}); } }, '-');
           }
           return spec;

@@ -259,3 +259,17 @@ func TestSyncFeedClipsFields(t *testing.T) {
 	require.Equal(t, "short", clip("short", 10))
 	require.Equal(t, "ab", clip("ab", 2))
 }
+
+// A destroyed base reads like a raid, but with what went and how much of it. The name is the confirmation
+// (the territory name, or the flag id), the count is the number of objects the mod deleted.
+func TestFeedBaseDestroyedText(t *testing.T) {
+	e := FeedEvent{Kind: FeedBaseDestroyed, Text: "Bob's Keep", Object: "42"}
+	require.Equal(t, "destroyed base Bob's Keep (42 objects)", e.Summary())
+	require.Equal(t, "flags", FeedGroupOf(FeedBaseDestroyed))
+	h, _ := testHub()
+	h.Sync(SyncRequest{Proto: 1, Hello: true, Feed: []FeedEvent{{Seq: 1, Kind: FeedBaseDestroyed, Text: "Bob's Keep", Object: "42",
+		HasPos: true, X: 7500, Z: 7600}}})
+	got := h.Feed(0, 0)
+	require.Len(t, got, 1, "a base_destroyed event from the mod is kept")
+	require.Equal(t, FeedBaseDestroyed, got[0].Kind)
+}

@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -28,6 +29,9 @@ type env struct {
 	ts    *httptest.Server
 	hubs  *admin.Registry
 	alpha *admin.Hub
+	// mu guards cmds, the commands the playing mod got (modAnswers appends them from its goroutine).
+	mu   sync.Mutex
+	cmds []admin.Command
 }
 
 func newEnv(t testing.TB) *env {
@@ -66,6 +70,29 @@ func (e *env) do(method, path, token, body string, hdr ...string) (int, []byte) 
 	return resp.StatusCode, buf.Bytes()
 }
 
+// helloFeatures sends a hello that announces the given features, so that the routes of a feature are open.
+func (e *env) helloFeatures(features ...string) {
+	e.alpha.Sync(admin.SyncRequest{Proto: 1, Hello: true, ModVersion: "0.10.0", World: "chernarusplus", Features: features})
+}
+
+// lastCommand is the newest command of a kind the playing mod got, and fails the test when there is none.
+func (e *env) lastCommand(t *testing.T, kind string) admin.Command {
+	t.Helper()
+	var found admin.Command
+	have := false
+	require.Eventually(t, func() bool {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		for _, c := range e.cmds {
+			if c.Kind == kind {
+				found, have = c, true
+			}
+		}
+		return have
+	}, 2*time.Second, 5*time.Millisecond, "no %s command reached the mod", kind)
+	return found
+}
+
 // modAnswers plays the mod: connects, then answers every command with ok.
 func (e *env) modAnswers(failWith string) (stop func()) {
 	e.alpha.Sync(admin.SyncRequest{Proto: 1, Hello: true, ModVersion: "0.1.0", World: "chernarusplus",
@@ -86,6 +113,9 @@ func (e *env) modAnswers(failWith string) (stop func()) {
 			rep := e.alpha.Sync(admin.SyncRequest{Proto: 1})
 			var res []admin.Result
 			for _, c := range rep.Commands {
+				e.mu.Lock()
+				e.cmds = append(e.cmds, c)
+				e.mu.Unlock()
 				res = append(res, admin.Result{ID: c.ID, OK: failWith == "", Message: failWith})
 			}
 			if len(res) > 0 {

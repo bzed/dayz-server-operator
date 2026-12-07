@@ -148,3 +148,18 @@ func TestStreamOnlyPassed(t *testing.T) {
 	code, _, _ := e.get("/b/main/i/alpha/stream?only=players")
 	require.Equal(t, 400, code)
 }
+
+// A destroyed base says which base went and how much of it; the name comes from the territory and is escaped
+// like everything a player or the mod sends.
+func TestEventsBaseDestroyed(t *testing.T) {
+	e := newEnv(t, api.RoleViewer)
+	e.hub.AddFeed(admin.FeedEvent{Kind: admin.FeedBaseDestroyed, Text: "Bob's Keep", Object: "42", HasPos: true, X: 7700, Z: 7700})
+	e.hub.AddFeed(admin.FeedEvent{Kind: admin.FeedBaseDestroyed, Text: "<b>x</b>", Object: "3"})
+	code, body, _ := e.get("/b/main/i/alpha/events")
+	require.Equal(t, 200, code, body)
+	require.Contains(t, body, "destroyed base Bob&#39;s Keep (42 objects)")
+	require.Contains(t, body, "destroyed base &lt;b&gt;x&lt;/b&gt; (3 objects)")
+	require.Contains(t, body, `data-kind="base_destroyed"`)
+	require.Contains(t, body, `data-group="flags"`)
+	require.Contains(t, body, `class="fa fa-bomb"`)
+}

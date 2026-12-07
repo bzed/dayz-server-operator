@@ -6,8 +6,11 @@
 //   DZO-PROBE player <name> items=<count> chemlight=<count> hands=<type> kit=<Type:Part+Part; of the items that carry attachments> transport=<0|1> crew=<vehicle>/<seat0>
 // followed by hp=<health> blood=<blood> gear=<health of the worst item in percent> alive=<0|1>, a file
 // $profile:dzo_probe/hurt injures the first player (health, blood, every item they carry), a file $profile:dzo_probe/board puts the first player into the driver seat of a new Offroad_02,
-// so dzo-admin's vehicle crew can be checked, and a file $profile:dzo_probe/base builds a flag kit with the
+// so dzo-admin's vehicle crew can be checked, a file $profile:dzo_probe/boardat does the same in the radius of
+// the base the "destroyflag" trigger makes, and a file $profile:dzo_probe/base builds a flag kit with the
 // first player as its builder, so the bases list names them. The player is the only thing the probe touches.
+// Without a player, a codelock with a battery ("codelock", for the charge of a flag) and a plain flag with a
+// crate and an uncrewed car inside its radius ("destroyflag", for the destroy) go up.
 modded class MissionServer
 {
 	// How many component indices of an object the part lookup below reads. A component index is not
@@ -55,6 +58,16 @@ modded class MissionServer
 			if (flag)
 				flag.SetRefreshTimer01(0.5);
 			Print("DZO-PROBE flag: " + flag);
+		}
+		if (FileExist("$profile:dzo_probe/codelock"))
+		{
+			DeleteFile("$profile:dzo_probe/codelock");
+			DZOProbeCodelock();
+		}
+		if (FileExist("$profile:dzo_probe/destroyflag"))
+		{
+			DeleteFile("$profile:dzo_probe/destroyflag");
+			DZOProbeDestroyBase();
 		}
 #ifdef EXPANSIONMODBASEBUILDING
 		if (FileExist("$profile:dzo_probe/territory"))
@@ -148,6 +161,11 @@ modded class MissionServer
 			{
 				DeleteFile("$profile:dzo_probe/board");
 				DZOProbeBoard(p);
+			}
+			if (FileExist("$profile:dzo_probe/boardat"))
+			{
+				DeleteFile("$profile:dzo_probe/boardat");
+				DZOProbeBoardAt(p);
 			}
 			if (FileExist("$profile:dzo_probe/base"))
 			{
@@ -527,6 +545,67 @@ modded class MissionServer
 		}
 		p.StartCommand_Vehicle(car, 0, 0);
 		Print("DZO-PROBE board: " + p.GetIdentity().GetName() + " into " + car.GetType());
+	}
+
+	// boardat puts the player into the driver seat of a new car inside the radius of the destroy flag (see
+	// DZOProbeDestroyBase): a base destroy has to leave that car (a delete of a car with crew crashes the 1.30
+	// server, DZG-3111) and the player alone.
+	void DZOProbeBoardAt(PlayerBase p)
+	{
+		vector at = Vector(7650, GetGame().SurfaceY(7650, 7662), 7662);
+		Transport car = Transport.Cast(GetGame().CreateObjectEx("Offroad_02", at, ECE_PLACE_ON_SURFACE | ECE_CREATEPHYSICS));
+		if (!car)
+		{
+			Print("DZO-PROBE boardat FAIL: could not create the car");
+			return;
+		}
+		p.StartCommand_Vehicle(car, 0, 0);
+		Print("DZO-PROBE boardat: " + p.GetIdentity().GetName() + " into " + car.GetType());
+	}
+
+	// A codelock with a battery in it, for dzo-admin's charge: the lock lies on the ground, so it is an object
+	// of its own, and the battery is its attachment. It lies 6 m from the plain flag at 7600 7600 (the "flag"
+	// trigger), with its battery at a fifth.
+	void DZOProbeCodelock()
+	{
+		vector at = Vector(7600, GetGame().SurfaceY(7600, 7606), 7606);
+		DigitalCodeLock lock = DigitalCodeLock.Cast(GetGame().CreateObjectEx("DigitalCodeLock", at, ECE_PLACE_ON_SURFACE));
+		if (!lock)
+		{
+			Print("DZO-PROBE codelock: no lock");
+			return;
+		}
+		Battery9V battery = Battery9V.Cast(lock.GetInventory().CreateAttachment("Battery9V"));
+		if (battery)
+			battery.GetCompEM().SetEnergy0To1(0.2);
+		Print("DZO-PROBE codelock: lock " + lock + " battery " + battery + " energy " + Math.Round(lock.GetBatteryEnergy()) + "%");
+	}
+
+	// A plain territory flag with what a base holds inside its radius (a crate 2 m away, a car without crew
+	// 20 m), for dzo-admin's destroy. It stands at 7650 7650, 70 m from the other probe objects; their types.xml
+	// lifetimes are raised, so that the economy does not take them before the destroy does.
+	void DZOProbeDestroyBase()
+	{
+		vector at = Vector(7650, GetGame().SurfaceY(7650, 7650), 7650);
+		TerritoryFlag flag = TerritoryFlag.Cast(GetGame().CreateObjectEx("TerritoryFlag", at, ECE_PLACE_ON_SURFACE));
+		if (!flag)
+		{
+			Print("DZO-PROBE destroyflag: no flag");
+			return;
+		}
+		EntityAI crate = EntityAI.Cast(GetGame().CreateObjectEx("WoodenCrate", at + "2 0 0", ECE_PLACE_ON_SURFACE));
+		if (crate)
+		{
+			crate.SetLifetimeMax(3600);
+			crate.SetLifetime(3600);
+		}
+		EntityAI car = EntityAI.Cast(GetGame().CreateObjectEx("OffroadHatchback", at + "0 0 20", ECE_PLACE_ON_SURFACE | ECE_CREATEPHYSICS));
+		if (car)
+		{
+			car.SetLifetimeMax(3600);
+			car.SetLifetime(3600);
+		}
+		Print("DZO-PROBE destroyflag: " + flag + " crate " + crate + " car " + car);
 	}
 
 	// A base with a builder: dzo records who built a flag part only for a valid Steam ID

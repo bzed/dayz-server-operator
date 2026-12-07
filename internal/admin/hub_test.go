@@ -635,3 +635,38 @@ func TestHubSyncKeepsAtMostMaxSyncPlayers(t *testing.T) {
 	h.Sync(SyncRequest{Proto: 1, Players: make([]Player, 3*maxSyncPlayers)})
 	require.Len(t, h.Players(), maxSyncPlayers)
 }
+
+// The base actions: charge and destroy need the flag and, for the destroy, the confirmation text; the member
+// kinds need a BI GUID (the hashed Steam ID Expansion keys a member by) and, for an add, the name.
+func TestValidateBaseActions(t *testing.T) {
+	h, _ := testHub()
+	hello(h)
+	guid := "mF_Wg3Kb36jaNjTWf9B_iQQzAsqyHEXsppQOVEXBBWE="
+	for _, tc := range []struct {
+		name string
+		cmd  Command
+		want string
+	}{
+		{"charge no flag", Command{Kind: KindFlagCharge}, "flag"},
+		{"member add no flag", Command{Kind: KindTerritoryMemberAdd, GUID: guid, Text: "Bob"}, "flag"},
+		{"member add no guid", Command{Kind: KindTerritoryMemberAdd, Flag: "f1", Text: "Bob"}, "guid"},
+		{"member add bad guid", Command{Kind: KindTerritoryMemberAdd, Flag: "f1", GUID: "x", Text: "Bob"}, "guid"},
+		{"member add no name", Command{Kind: KindTerritoryMemberAdd, Flag: "f1", GUID: guid}, "name"},
+		{"member remove no flag", Command{Kind: KindTerritoryMemberRemove, GUID: guid}, "flag"},
+		{"member remove bad guid", Command{Kind: KindTerritoryMemberRemove, Flag: "f1", GUID: "x"}, "guid"},
+		{"destroy no flag", Command{Kind: KindBaseDestroy, Text: "Bob's Keep"}, "flag"},
+		{"destroy no text", Command{Kind: KindBaseDestroy, Flag: "f1"}, "text"},
+	} {
+		_, err := h.Enqueue(tc.cmd)
+		require.ErrorContains(t, err, tc.want, tc.name)
+	}
+	for _, ok := range []Command{
+		{Kind: KindFlagCharge, Flag: "f1"},
+		{Kind: KindTerritoryMemberAdd, Flag: "f1", GUID: guid, Text: "Bob"},
+		{Kind: KindTerritoryMemberRemove, Flag: "f1", GUID: guid},
+		{Kind: KindBaseDestroy, Flag: "f1", Text: "Bob's Keep"},
+	} {
+		_, err := h.Enqueue(ok)
+		assert.NoError(t, err, "%+v", ok)
+	}
+}
