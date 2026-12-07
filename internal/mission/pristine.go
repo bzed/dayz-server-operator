@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,6 +27,7 @@ type Update struct {
 	First     bool // the compare dir did not exist
 	Changes   []FileChange
 	Unchanged int
+	Warnings  []string // problems that did not stop the update
 }
 
 var shortCommit = regexp.MustCompile(`^[0-9a-f]{7,39}$`)
@@ -81,16 +83,22 @@ func UpdatePristine(ctx context.Context, src site.MissionSource, installDir, bui
 	}
 
 	up := &Update{New: id}
-	if _, err := os.Stat(compare); os.IsNotExist(err) {
+	if _, err := os.Stat(compare); errors.Is(err, fs.ErrNotExist) {
 		up.First = true
 	}
 	if up.Old, err = ReadIdentity(compare); err != nil {
-		return nil, err
+		// A damaged identity file must not block an update.
+		up.Old = nil
+		up.Warnings = append(up.Warnings, fmt.Sprintf("ignoring unreadable source identity %s: %v", IdentityPath(compare), err))
 	}
 	if up.Changes, up.Unchanged, err = DiffTrees(compare, staged); err != nil {
 		return nil, err
 	}
 
+	// Drop the old identity first: if writing the new one fails, no file may describe the old commit.
+	if err := os.Remove(IdentityPath(dest)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("mission: remove old source identity: %w", err)
+	}
 	if err := os.RemoveAll(dest); err != nil {
 		return nil, fmt.Errorf("mission: replace pristine: %w", err)
 	}
@@ -112,8 +120,8 @@ func fetchGit(ctx context.Context, src site.MissionSource, work string) (string,
 		return "", Identity{}, err
 	}
 	if err := runGit(ctx, "-C", repo, "fetch", "-q", "--depth", "1", "--", src.Git, src.Ref); err != nil {
-		if strings.Contains(err.Error(), "couldn't find remote ref") && shortCommit.MatchString(src.Ref) {
-			return "", Identity{}, fmt.Errorf("mission: mission_source.ref %q looks like a short commit ID; give the full 40-character commit ID: %w", src.Ref, err)
+		if shortCommit.MatchString(src.Ref) {
+			return "", Identity{}, fmt.Errorf("mission: if %q is a commit ID, give the full 40-character commit ID: %w", src.Ref, err)
 		}
 		return "", Identity{}, err
 	}
@@ -132,13 +140,22 @@ func fetchGit(ctx context.Context, src site.MissionSource, work string) (string,
 	if len(matches) != 1 {
 		return "", Identity{}, fmt.Errorf("mission: mission_source.path %q matches %d entries in %s@%s, want exactly 1", src.Path, len(matches), src.Git, src.Ref)
 	}
-	if rel, err := filepath.Rel(repo, matches[0]); err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
+	// Resolve symlinks: a committed link in the middle of the path must not lead out of the checkout.
+	realRepo, err := filepath.EvalSymlinks(repo)
+	if err != nil {
+		return "", Identity{}, fmt.Errorf("mission: %w", err)
+	}
+	realMatch, err := filepath.EvalSymlinks(matches[0])
+	if err != nil {
+		return "", Identity{}, fmt.Errorf("mission: mission_source.path %q: %w", src.Path, err)
+	}
+	if rel, err := filepath.Rel(realRepo, realMatch); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", Identity{}, fmt.Errorf("mission: mission_source.path %q must stay inside the repository", src.Path)
 	}
-	if fi, err := os.Stat(matches[0]); err != nil || !fi.IsDir() {
+	if fi, err := os.Stat(realMatch); err != nil || !fi.IsDir() {
 		return "", Identity{}, fmt.Errorf("mission: mission_source.path %q is not a directory", src.Path)
 	}
-	return matches[0], Identity{Git: src.Git, Ref: src.Ref, Commit: commit, Path: src.Path}, nil
+	return realMatch, Identity{Git: src.Git, Ref: src.Ref, Commit: commit, Path: src.Path}, nil
 }
 
 func runGit(ctx context.Context, args ...string) error {

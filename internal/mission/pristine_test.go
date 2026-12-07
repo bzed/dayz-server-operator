@@ -196,3 +196,34 @@ func TestUpdatePristineDryRunCompare(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, string(before), string(after))
 }
+
+func TestUpdatePristineRefusesSymlinkedParent(t *testing.T) {
+	outside := t.TempDir()
+	writeTree(t, outside, map[string]string{"m/secret": "s3cret"})
+	repo := gitRepo(t, map[string]string{"a": "b"})
+	require.NoError(t, os.Symlink(outside, filepath.Join(repo, "link")))
+	gitCmd(t, repo, "add", "-A")
+	gitCmd(t, repo, "commit", "-q", "-m", "link")
+	dest := newDest(t)
+	writeTree(t, dest, map[string]string{"keep": "me"})
+	_, err := UpdatePristine(t.Context(), gitSrc(repo, "main", "link/m"), "", "", dest, dest)
+	require.ErrorContains(t, err, "inside")
+	assert.Equal(t, "me", readString(t, filepath.Join(dest, "keep")))
+	assert.NoFileExists(t, filepath.Join(dest, "secret"))
+}
+
+func TestUpdatePristineIgnoresBadIdentity(t *testing.T) {
+	repo := gitRepo(t, map[string]string{"m/init.c": "a"})
+	dest := newDest(t)
+	writeTree(t, dest, map[string]string{"stale": "x"})
+	require.NoError(t, os.WriteFile(IdentityPath(dest), []byte("{garbage"), 0o600))
+	up, err := UpdatePristine(t.Context(), gitSrc(repo, "main", "m"), "", "", dest, dest)
+	require.NoError(t, err)
+	assert.Nil(t, up.Old)
+	require.Len(t, up.Warnings, 1)
+	assert.Contains(t, up.Warnings[0], IdentityPath(dest))
+	got, err := ReadIdentity(dest)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, up.New.Commit, got.Commit)
+}

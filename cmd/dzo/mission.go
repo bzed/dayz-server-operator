@@ -133,6 +133,9 @@ func mib(n int64) string { return fmt.Sprintf("%.1f MiB", float64(n)/(1<<20)) }
 // printUpdate prints what a fetch of the pristine mission changed.
 func printUpdate(cmd *cobra.Command, u *mission.Update) {
 	out := cmd.OutOrStdout()
+	for _, w := range u.Warnings {
+		_, _ = fmt.Fprintf(out, "  warning: %s\n", w)
+	}
 	newLabel := idLabel(u.New)
 	if !u.First && u.Old != nil && len(u.Changes) == 0 && idLabel(*u.Old) == newLabel {
 		_, _ = fmt.Fprintf(out, "mission source: unchanged (%s)\n", newLabel)

@@ -99,7 +99,7 @@ func newInstanceRenderCmd() *cobra.Command {
 	}
 	configFlag(cmd, &configPath)
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "print the apply plan and write nothing to the live mission")
-	cmd.Flags().BoolVar(&updatePristine, "update-pristine", false, "fetch the pristine mission again from git before rendering")
+	cmd.Flags().BoolVar(&updatePristine, "update-pristine", false, "fetch the pristine mission again from git or the installed build before rendering, and print the change report")
 	return cmd
 }
 

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -141,9 +142,12 @@ func DiffTrees(oldDir, newDir string) (changes []FileChange, unchanged int, err 
 }
 
 // listFiles maps the slash-separated relative path of every regular file below
-// dir to its full path. A missing dir yields an empty map.
+// dir to its full path. A missing root dir yields an empty map.
 func listFiles(dir string) (map[string]string, error) {
 	files := map[string]string{}
+	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
+		return files, nil
+	}
 	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -158,11 +162,8 @@ func listFiles(dir string) (map[string]string, error) {
 		files[filepath.ToSlash(rel)] = p
 		return nil
 	})
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("mission: walk %s: %w", dir, err)
-	}
 	if err != nil {
-		return map[string]string{}, nil
+		return nil, fmt.Errorf("mission: walk %s: %w", dir, err)
 	}
 	return files, nil
 }

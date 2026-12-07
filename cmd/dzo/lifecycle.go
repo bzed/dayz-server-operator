@@ -374,8 +374,9 @@ func newMissionUpdateCmd() *cobra.Command {
 	var dry bool
 	c := &cobra.Command{
 		Use:   "update <name>",
-		Short: "Fetch a new pristine mission from its git source and show what the next render would change",
-		Long: "Only servermpmissions/ changes: the live mission follows on the next render. With --dry-run the pristine mission " +
+		Short: "Fetch a new pristine mission from its git or install source and show what changed",
+		Long: "The source is a git repository or the installed server build (mission_source.install). The command prints a change report: " +
+			"the old and new version and the files that differ. Only servermpmissions/ changes: the live mission follows on the next render. With --dry-run the pristine mission " +
 			"of the instance is left alone and the plan is computed against the freshly fetched one.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {

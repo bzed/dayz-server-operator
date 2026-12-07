@@ -107,7 +107,7 @@ func ValidMissionPath(p string) error {
 	return nil
 }
 
-// validGitURL refuses an empty URL and one that git would read as an option.
+// validGitURL refuses a URL that git would read as an option.
 func validGitURL(u string) error {
 	if strings.HasPrefix(u, "-") {
 		return fmt.Errorf("mission_source: git %q must not start with '-'", u)

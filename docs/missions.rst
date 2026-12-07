@@ -228,8 +228,10 @@ of the instance's ``mission_source`` replace them:
 .. code-block:: yaml
 
    git: https://<git host>/<owner>/DeerIsle-mission.git   # the repository
-   ref: main                                              # a branch, tag or commit
+   ref: main                                              # a branch, tag or full commit ID
    path: empty.deerisle                                   # the mission folder in the repository
+
+The ``path`` must stay inside the repository.
 
 Each file type has a fixed merge strategy:
 

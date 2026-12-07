@@ -524,7 +524,7 @@ replaces the site's (see :ref:`site-yaml` for the rules). The notes below say
    mission_source:                 # default: the Central Economy repository, see below
      git: https://<git host>/<owner>/DeerIsle-mission.git   # or: preset: <name>, not both
      preset: null
-     install: false                 # default; true: copy the mission from the installed server build
+     install: false                # default; true: copy the mission from the installed server build
      ref: main                     # a branch, tag or full commit ID; updated only with: dzo mission update
      path: "empty.deerisle"
    fallback_mission: dayzOffline.chernarusplus   # default: none
@@ -674,7 +674,8 @@ Keys:
    takes ``<installed build>/mpmissions/<path>``. ``path`` defaults to ``map``. ``install``
    excludes ``git``, ``preset`` and ``ref``. It needs an installed server build. Without
    one, the render fails and points at ``dzo instance upgrade``. dzo copies the mission on
-   the first render and on ``dzo mission update`` only. A build upgrade alone does not
+   the first render, on ``dzo mission update`` and on
+   ``dzo instance render --update-pristine`` only. A build upgrade alone does not
    change it. ``fallback_mission`` names the
    ``dayzOffline.<map>`` folder of the installed server build from which dzo takes a base
    file the map lacks. ``mission.unmanaged`` lists glob patterns of files dzo never manages,
