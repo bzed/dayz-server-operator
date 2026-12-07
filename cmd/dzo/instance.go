@@ -133,7 +133,7 @@ func renderInstance(cmd *cobra.Command, cfg *config.Config, inst *resolve.Instan
 			defer os.RemoveAll(scratch) //nolint:errcheck // scratch dir
 			pristine = filepath.Join(scratch, "pristine")
 		}
-		if err := mission.FetchPristine(cmd.Context(), src.Git, src.Ref, src.Path, pristine); err != nil {
+		if _, err := mission.UpdatePristine(cmd.Context(), src, inst.Product.Dir, inst.Product.Build, pristine, inst.Paths.Pristine); err != nil {
 			return err
 		}
 	}
