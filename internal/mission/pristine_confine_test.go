@@ -12,6 +12,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
+
+	"github.com/bzed/dayz-server-operator/internal/site"
 )
 
 func TestCopyPristineRejectsLinksAndSpecialFiles(t *testing.T) {
@@ -48,7 +50,7 @@ func TestFetchPristineRejectsCommittedSymlink(t *testing.T) {
 	parent := filepath.Join(t.TempDir(), "servermpmissions")
 	require.NoError(t, os.MkdirAll(parent, 0o750))
 	dst := filepath.Join(parent, "m")
-	err := FetchPristine(t.Context(), "file://"+repo, "main", "m", dst)
+	_, err := UpdatePristine(t.Context(), site.MissionSource{Git: "file://" + repo, Ref: "main", Path: "m"}, "", "", dst, dst)
 	require.ErrorContains(t, err, "not a regular file")
 	assert.NoDirExists(t, dst)
 }

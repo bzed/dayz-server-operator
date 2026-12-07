@@ -116,3 +116,54 @@ func newMissionApplyCmd() *cobra.Command {
 	_ = cmd.MarkFlagRequired("filehistory")
 	return cmd
 }
+
+// idLabel is the short name of a source version: eight characters of a commit, or the build.
+func idLabel(i mission.Identity) string {
+	if i.Install {
+		return i.Build
+	}
+	if len(i.Commit) > 8 {
+		return i.Commit[:8]
+	}
+	return i.Commit
+}
+
+func mib(n int64) string { return fmt.Sprintf("%.1f MiB", float64(n)/(1<<20)) }
+
+// printUpdate prints what a fetch of the pristine mission changed.
+func printUpdate(cmd *cobra.Command, u *mission.Update) {
+	out := cmd.OutOrStdout()
+	for _, w := range u.Warnings {
+		_, _ = fmt.Fprintf(out, "  warning: %s\n", w)
+	}
+	newLabel := idLabel(u.New)
+	if !u.First && u.Old != nil && len(u.Changes) == 0 && idLabel(*u.Old) == newLabel {
+		_, _ = fmt.Fprintf(out, "mission source: unchanged (%s)\n", newLabel)
+		return
+	}
+	if u.New.Install {
+		_, _ = fmt.Fprintf(out, "mission source: install %s %s\n", u.New.Build, u.New.Path)
+	} else {
+		_, _ = fmt.Fprintf(out, "mission source: %s %s\n", u.New.Git, u.New.Ref)
+	}
+	if u.First {
+		_, _ = fmt.Fprintf(out, "  first fetch, %d file(s)\n", len(u.Changes)+u.Unchanged)
+		return
+	}
+	old := "unknown"
+	if u.Old != nil {
+		old = idLabel(*u.Old)
+	}
+	_, _ = fmt.Fprintf(out, "  %s \u2192 %s\n", old, newLabel)
+	for _, c := range u.Changes {
+		detail := ""
+		switch {
+		case c.Kind == "changed" && c.Binary:
+			detail = mib(c.OldSize) + " \u2192 " + mib(c.NewSize)
+		case c.Kind == "changed":
+			detail = fmt.Sprintf("+%d \u2212%d", c.Added, c.Removed)
+		}
+		_, _ = fmt.Fprintf(out, "  %-8s %-40s %s\n", c.Kind, c.Path, detail)
+	}
+	_, _ = fmt.Fprintf(out, "  %d file(s) unchanged\n", u.Unchanged)
+}

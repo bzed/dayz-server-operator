@@ -166,7 +166,7 @@ func runBoot(cmd *cobra.Command, name string, f bootFlags) error {
 func prepareBoot(cmd *cobra.Command, bc *boottest.Config, cfg *config.Config, inst *resolve.Instance, serverDir string, libs []string, run, modsFrom string) error {
 	src := inst.Mission.Source
 	pristine := filepath.Join(run, "pristine")
-	if err := mission.FetchPristine(cmd.Context(), src.Git, src.Ref, src.Path, pristine); err != nil {
+	if _, err := mission.UpdatePristine(cmd.Context(), src, serverDir, "", pristine, pristine); err != nil {
 		return err
 	}
 	in := mission.RenderInput{PristineDir: pristine}

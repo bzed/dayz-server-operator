@@ -524,7 +524,8 @@ replaces the site's (see :ref:`site-yaml` for the rules). The notes below say
    mission_source:                 # default: the Central Economy repository, see below
      git: https://<git host>/<owner>/DeerIsle-mission.git   # or: preset: <name>, not both
      preset: null
-     ref: main                     # updated only with: dzo mission update
+     install: false                # default; true: copy the mission from the installed server build
+     ref: main                     # a branch, tag or full commit ID; updated only with: dzo mission update
      path: "empty.deerisle"
    fallback_mission: dayzOffline.chernarusplus   # default: none
    mission:
@@ -664,9 +665,18 @@ Keys:
    The mission folder name and where its pristine copy comes from. Without a
    ``mission_source``, dzo takes a ``dayzOffline.<map>`` folder from Bohemia's Central
    Economy repository at ``master``. See :doc:`missions`. ``mission_source`` has either
-   ``git`` (a repository URL, which needs ``ref`` and ``path``) or ``preset`` (the name of an
-   ``integrations/maps/<name>.yaml`` of the site repository), never both. ``ref`` and ``path``
-   override those of a preset and of the default. ``fallback_mission`` names the
+   ``git`` (a repository URL, which needs ``ref`` and ``path``), ``preset`` (the name of an
+   ``integrations/maps/<name>.yaml`` of the site repository) or ``install: true``, never
+   two of them. ``ref`` and ``path`` override those of a preset and of the default. ``ref``
+   is a branch, a tag or a full 40-character commit ID, not a short one. ``path`` must stay
+   inside the repository: an absolute path, or one that climbs out with ``..``, is a
+   validation error. A ``git`` URL must not start with ``-``. With ``install: true``, dzo
+   takes ``<installed build>/mpmissions/<path>``. ``path`` defaults to ``map``. ``install``
+   excludes ``git``, ``preset`` and ``ref``. It needs an installed server build. Without
+   one, the render fails and points at ``dzo instance upgrade``. dzo copies the mission on
+   the first render, on ``dzo mission update`` and on
+   ``dzo instance render --update-pristine`` only. A build upgrade alone does not
+   change it. ``fallback_mission`` names the
    ``dayzOffline.<map>`` folder of the installed server build from which dzo takes a base
    file the map lacks. ``mission.unmanaged`` lists glob patterns of files dzo never manages,
    even when the mission repository ships them. ``mission.drift`` says what happens to a

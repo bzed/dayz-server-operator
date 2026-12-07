@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -183,9 +184,41 @@ func TestDeployKeySetsGitSSHCommand(t *testing.T) {
 	env := r.env()
 	found := false
 	for _, e := range env {
-		if e == "GIT_SSH_COMMAND=ssh -i /tmp/does-not-need-to-exist -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" {
+		if e == "GIT_SSH_COMMAND=ssh -i '/tmp/does-not-need-to-exist' -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" {
 			found = true
 		}
 	}
 	assert.True(t, found, "env() = %v, missing GIT_SSH_COMMAND", env)
+}
+
+func TestDeployKeyQuotesPath(t *testing.T) {
+	r := &Repo{DeployKeyPath: "/tmp/a b;'c"}
+	var got string
+	for _, e := range r.env() {
+		if v, ok := strings.CutPrefix(e, "GIT_SSH_COMMAND="); ok {
+			got = v
+		}
+	}
+	assert.Contains(t, got, `-i '/tmp/a b;'\''c'`)
+}
+
+func TestDeployKeyDropsInheritedSSH(t *testing.T) {
+	t.Setenv("GIT_SSH_COMMAND", "evil")
+	t.Setenv("GIT_SSH", "evil")
+	r := &Repo{DeployKeyPath: "/tmp/k"}
+	count := 0
+	for _, e := range r.env() {
+		assert.False(t, strings.HasPrefix(e, "GIT_SSH="), "inherited GIT_SSH kept: %s", e)
+		if strings.HasPrefix(e, "GIT_SSH_COMMAND=") {
+			count++
+			assert.NotContains(t, e, "evil")
+		}
+	}
+	assert.Equal(t, 1, count)
+}
+
+func TestNoDeployKeyKeepsEnv(t *testing.T) {
+	t.Setenv("GIT_SSH_COMMAND", "mine")
+	r := &Repo{}
+	assert.Contains(t, r.env(), "GIT_SSH_COMMAND=mine")
 }

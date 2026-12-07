@@ -16,6 +16,7 @@ import (
 	"github.com/bzed/dayz-server-operator/internal/config"
 	"github.com/bzed/dayz-server-operator/internal/instance"
 	"github.com/bzed/dayz-server-operator/internal/mission"
+	"github.com/bzed/dayz-server-operator/internal/site"
 )
 
 // instanceUnitFiles are the generated unit files of one instance.
@@ -223,7 +224,11 @@ func newMissionStatusCmd() *cobra.Command {
 			}
 			out := cmd.OutOrStdout()
 			src := inst.Mission.Source
-			_, _ = fmt.Fprintf(out, "source: %s@%s %s\n", src.Git, src.Ref, src.Path)
+			if id, err := mission.ReadIdentity(inst.Paths.Pristine); err == nil && id != nil {
+				_, _ = fmt.Fprintf(out, "source: %s (fetched %s)\n", id, id.Fetched.Local().Format("2006-01-02 15:04"))
+			} else {
+				_, _ = fmt.Fprintln(out, configuredSource(src))
+			}
 			if fi, err := os.Stat(inst.Paths.Pristine); err == nil {
 				_, _ = fmt.Fprintf(out, "pristine: %s (fetched %s)\n", inst.Paths.Pristine, fi.ModTime().Format("2006-01-02 15:04"))
 			} else {
@@ -242,4 +247,13 @@ func newMissionStatusCmd() *cobra.Command {
 	}
 	configFlag(c, &configPath)
 	return c
+}
+
+// configuredSource describes the configured mission source for a pristine
+// mission that has no recorded identity.
+func configuredSource(src site.MissionSource) string {
+	if src.Install {
+		return "source: install " + src.Path
+	}
+	return fmt.Sprintf("source: %s@%s %s", src.Git, src.Ref, src.Path)
 }

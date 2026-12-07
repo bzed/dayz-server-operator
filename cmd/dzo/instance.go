@@ -99,7 +99,7 @@ func newInstanceRenderCmd() *cobra.Command {
 	}
 	configFlag(cmd, &configPath)
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "print the apply plan and write nothing to the live mission")
-	cmd.Flags().BoolVar(&updatePristine, "update-pristine", false, "fetch the pristine mission again from git before rendering")
+	cmd.Flags().BoolVar(&updatePristine, "update-pristine", false, "fetch the pristine mission again from git or the installed build before rendering, and print the change report")
 	return cmd
 }
 
@@ -133,9 +133,11 @@ func renderInstance(cmd *cobra.Command, cfg *config.Config, inst *resolve.Instan
 			defer os.RemoveAll(scratch) //nolint:errcheck // scratch dir
 			pristine = filepath.Join(scratch, "pristine")
 		}
-		if err := mission.FetchPristine(cmd.Context(), src.Git, src.Ref, src.Path, pristine); err != nil {
+		up, err := mission.UpdatePristine(cmd.Context(), src, inst.Product.Dir, inst.Product.Build, pristine, inst.Paths.Pristine)
+		if err != nil {
 			return err
 		}
+		printUpdate(cmd, up)
 	}
 	tree, err := site.LoadTree(cfg.Paths.Site)
 	if err != nil {

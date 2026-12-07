@@ -4,12 +4,17 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/bzed/dayz-server-operator/internal/mission"
+	"github.com/bzed/dayz-server-operator/internal/site"
 )
 
 func TestMissionDiffAndApply(t *testing.T) {
@@ -61,4 +66,47 @@ func TestMissionDiffWithUnmanagedGlobs(t *testing.T) {
 	out, err := runCmd(t, "mission", "diff", staging, live, "--manifest", manifest, "--unmanaged", "expansion/**")
 	require.NoError(t, err, "mission diff")
 	assert.NotContains(t, out, "expansion", "expansion/* should be excluded via --unmanaged")
+}
+
+func TestPrintUpdate(t *testing.T) {
+	render := func(u *mission.Update) string {
+		var buf bytes.Buffer
+		c := &cobra.Command{}
+		c.SetOut(&buf)
+		printUpdate(c, u)
+		return buf.String()
+	}
+	commit := "0123456789abcdef0123456789abcdef01234567"
+	t.Run("first install", func(t *testing.T) {
+		out := render(&mission.Update{
+			New:   mission.Identity{Install: true, Build: "123", Path: "dayzOffline.chernarusplus"},
+			First: true, Changes: []mission.FileChange{{Path: "a", Kind: "added"}}, Unchanged: 2,
+		})
+		assert.Contains(t, out, "mission source: install 123 dayzOffline.chernarusplus")
+		assert.Contains(t, out, "first fetch, 3 file(s)")
+	})
+	t.Run("changes", func(t *testing.T) {
+		out := render(&mission.Update{
+			New: mission.Identity{Git: "g", Ref: "main", Commit: commit},
+			Changes: []mission.FileChange{
+				{Path: "bin.dat", Kind: "changed", Binary: true, OldSize: 1 << 20, NewSize: 3 << 19},
+				{Path: "new.xml", Kind: "added"},
+				{Path: "old.xml", Kind: "removed"},
+			},
+			Unchanged: 4,
+			Warnings:  []string{"ignoring unreadable source identity /x.source.json: bad"},
+		})
+		assert.Contains(t, out, "mission source: g main")
+		assert.Contains(t, out, "unknown → 01234567")
+		assert.Contains(t, out, "1.0 MiB → 1.5 MiB")
+		assert.Regexp(t, `added\s+new\.xml`, out)
+		assert.Regexp(t, `removed\s+old\.xml`, out)
+		assert.Contains(t, out, "  warning: ignoring unreadable source identity /x.source.json: bad")
+		assert.Contains(t, out, "4 file(s) unchanged")
+	})
+}
+
+func TestConfiguredSource(t *testing.T) {
+	assert.Equal(t, "source: install m", configuredSource(site.MissionSource{Install: true, Path: "m"}))
+	assert.Equal(t, "source: g@main m", configuredSource(site.MissionSource{Git: "g", Ref: "main", Path: "m"}))
 }

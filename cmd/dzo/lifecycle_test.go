@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -339,6 +340,8 @@ func TestMissionStatusAndSiteStatusCommit(t *testing.T) {
 	require.NoError(t, err, "status: %s", out)
 	require.Contains(t, out, "managed file(s)", "status")
 	require.Contains(t, out, "next render:", "status")
+	require.Contains(t, out, "pristine:", "status")
+	require.Regexp(t, `source: .* main [0-9a-f]{8} \(fetched `, out, "status shows the recorded source")
 
 	_, err = runCmd(t, "site", "status", "--config", cfg)
 	require.Error(t, err, "without a checkout, site status must say so")
@@ -394,4 +397,58 @@ func TestBackupPruneSkipsInstancesThatCannotBeBackedUp(t *testing.T) {
 	require.Contains(t, out, "skipping x", "prune of all instances must skip x")
 	_, err = runCmd(t, "backup", "prune", "x", "--config", cfg)
 	assert.Error(t, err, "prune of x by name must say why it cannot")
+}
+
+func gitCommitFile(t testing.TB, repo, rel, content string) {
+	t.Helper()
+	writeFile(t, filepath.Join(repo, rel), content)
+	c := exec.Command("git", "add", "-A")
+	c.Dir = repo
+	out, err := c.CombinedOutput()
+	require.NoError(t, err, "git add: %s", out)
+	commitAll2(t, repo)
+}
+
+func TestMissionUpdatePrintsChanges(t *testing.T) {
+	isolatedHome(t)
+	cfg, _, repo := renderSetupIn(t, t.TempDir())
+	_, err := runCmd(t, "instance", "create", "x", "--config", cfg)
+	require.NoError(t, err)
+	gitCommitFile(t, repo, "empty.m/db/types.xml", "types\nmore\n")
+	out, err := runCmd(t, "mission", "update", "x", "--config", cfg)
+	require.NoError(t, err, "update: %s", out)
+	assert.Contains(t, out, "mission source: ", "header")
+	assert.Contains(t, out, " \u2192 ", "old and new commit")
+	assert.Regexp(t, `changed\s+db/types\.xml\s+\+2 \x{2212}1`, out, "changed row")
+	assert.Contains(t, out, "1 file(s) unchanged", "unchanged count")
+}
+
+func TestMissionUpdateUnchanged(t *testing.T) {
+	isolatedHome(t)
+	cfg, _, _ := renderSetupIn(t, t.TempDir())
+	_, err := runCmd(t, "instance", "create", "x", "--config", cfg)
+	require.NoError(t, err)
+	out, err := runCmd(t, "mission", "update", "x", "--config", cfg)
+	require.NoError(t, err, "update: %s", out)
+	assert.Contains(t, out, "mission source: unchanged (", "unchanged")
+}
+
+func TestMissionUpdateDryRunLeavesPristine(t *testing.T) {
+	isolatedHome(t)
+	data := t.TempDir()
+	cfg, root, repo := renderSetupIn(t, data)
+	_, err := runCmd(t, "instance", "create", "x", "--config", cfg)
+	require.NoError(t, err)
+	pristine := filepath.Join(root, "servermpmissions", "empty.m")
+	idBefore, err := os.ReadFile(pristine + ".source.json")
+	require.NoError(t, err)
+	gitCommitFile(t, repo, "empty.m/db/types.xml", "new types\n")
+	out, err := runCmd(t, "mission", "update", "x", "--dry-run", "--config", cfg)
+	require.NoError(t, err, "dry-run: %s", out)
+	assert.Contains(t, out, "db/types.xml", "the change is listed")
+	idAfter, err := os.ReadFile(pristine + ".source.json")
+	require.NoError(t, err)
+	assert.Equal(t, string(idBefore), string(idAfter), "identity changed")
+	b, _ := os.ReadFile(filepath.Join(pristine, "db", "types.xml"))
+	assert.Equal(t, "types", string(b), "pristine changed")
 }
