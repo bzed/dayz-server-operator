@@ -464,6 +464,11 @@ shows them in the panel of the base (see :doc:`web`).
   parts, containers, tents, loose items, dead bodies of characters without an identity, codelocks on the doors of
   map buildings, and vehicles without crew. Nothing alive is deleted, a vehicle with crew stays (DayZ 1.30
   crashes the server after the deletion of a vehicle a player sits in, DZG-3111), and map buildings stay.
+  From dzo-admin 0.10.1, a rebuildable house of DayZ 1.30 whose centre is inside the radius loses what players
+  left on it: first its attachments (codelocks, combination locks, building materials; a codelock that leaves
+  unlocks its door), then every part they built (doors, barricades, walls, windows), torn down as the game
+  destroys a part. The house itself stays, and cleared rubble does not come back. The lock of a bunker of the map
+  (``DigitalCodeLock_Bunker``) is part of the map: the destroy and the charge leave it alone.
   ``c.text`` has to be the name of the territory, or the id of the flag for a flag without a territory; a
   mismatch is refused with ``confirmation does not match``. Deleting the flag of an Expansion territory deletes
   that territory too. The command answers ``destroying N objects`` at once, and the end arrives in the feed as

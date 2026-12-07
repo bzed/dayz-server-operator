@@ -146,7 +146,7 @@
     <dialog id="destroy-{{.Base.ID}}" aria-labelledby="destroy-title-{{.Base.ID}}">
       <form hx-post="{{$flags}}/destroy" hx-target="#panel-flash" data-close-dialog>
         <h3 id="destroy-title-{{.Base.ID}}">Destroy {{.Base.Name}}</h3>
-        <p>This deletes everything within {{printf "%.0f" .Base.Radius}} m of the flag and then the flag itself: base parts, containers, tents, loose items, dead bodies, codelocks on the doors of map buildings and vehicles without crew. It cannot be undone; the storage backup of the game is the only undo. Anything alive, a vehicle with crew, a connected player's body and the map itself stay.</p>
+        <p>This deletes everything within {{printf "%.0f" .Base.Radius}} m of the flag and then the flag itself: base parts, containers, tents, loose items, dead bodies, codelocks on the doors of map buildings, the parts players built on houses and vehicles without crew. It cannot be undone; the storage backup of the game is the only undo. Anything alive, a vehicle with crew, a connected player's body and the map itself stay.</p>
         <label>Type <strong>{{baseconfirm .Base}}</strong> to confirm <input name="confirm" required autocomplete="off" size="30" data-confirm-name="{{baseconfirm .Base}}"></label>
         <div class="btns"><button type="button" class="quiet" data-dialog-close>Cancel</button><button class="danger" data-confirm-submit disabled><i class="fa fa-bomb" aria-hidden="true"></i>Destroy</button></div>
       </form>
