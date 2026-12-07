@@ -123,6 +123,10 @@ func LoadTree(dir string) (*Tree, error) {
 			errs = append(errs, err)
 			continue
 		}
+		if err := m.Validate(); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", path, err))
+			continue
+		}
 		t.Maps[strings.TrimSuffix(filepath.Base(path), ".yaml")] = m
 	}
 

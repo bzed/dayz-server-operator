@@ -353,6 +353,13 @@ func fillZero(dst, src reflect.Value) {
 
 func missionSource(t *site.Tree, raw site.Instance) (site.MissionSource, error) {
 	src := raw.MissionSource
+	if src.Install {
+		out := site.MissionSource{Install: true, Path: raw.Map}
+		if src.Path != "" {
+			out.Path = src.Path
+		}
+		return out, nil
+	}
 	if src.Git == "" && src.Preset == "" {
 		// The default: Bohemia's Central Economy repository, the folder named like the map.
 		out := site.MissionSource{Git: site.CentralEconomyRepo, Ref: site.CentralEconomyRef, Path: raw.Map}

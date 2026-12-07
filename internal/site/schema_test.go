@@ -443,3 +443,61 @@ func TestKillfeedYAML(t *testing.T) {
 	require.True(t, i.Killfeed.Deaths)
 	require.False(t, i.Killfeed.AIVictims)
 }
+
+func TestMissionSourceValidateInstall(t *testing.T) {
+	cases := []struct {
+		src     MissionSource
+		wantErr string
+	}{
+		{MissionSource{Install: true}, ""},
+		{MissionSource{Install: true, Path: "dayzOffline.enoch"}, ""},
+		{MissionSource{Install: true, Git: "x", Ref: "r", Path: "p"}, "install"},
+		{MissionSource{Install: true, Preset: "p"}, "install"},
+		{MissionSource{Install: true, Ref: "main"}, "ref"},
+	}
+	for _, c := range cases {
+		err := c.src.Validate()
+		if c.wantErr == "" {
+			require.NoError(t, err, "%+v", c.src)
+			continue
+		}
+		require.ErrorContains(t, err, c.wantErr, "%+v", c.src)
+	}
+}
+
+func TestMissionSourceValidatePathConfined(t *testing.T) {
+	bad := []string{"../x", "a/../../x", "/abs", ".."}
+	good := []string{"a/../b", "dayzOffline.*"}
+	for _, p := range bad {
+		require.ErrorContains(t, (MissionSource{Git: "g", Ref: "main", Path: p}).Validate(), "path", p)
+		require.ErrorContains(t, (MissionSource{Install: true, Path: p}).Validate(), "path", p)
+	}
+	for _, p := range good {
+		require.NoError(t, (MissionSource{Git: "g", Ref: "main", Path: p}).Validate(), p)
+		require.NoError(t, (MissionSource{Install: true, Path: p}).Validate(), p)
+	}
+}
+
+func TestMissionSourceValidateRejectsOptionURL(t *testing.T) {
+	err := (MissionSource{Git: "--upload-pack=x", Ref: "main", Path: "p"}).Validate()
+	require.ErrorContains(t, err, "git")
+}
+
+func TestInstanceValidateInstallAnyMap(t *testing.T) {
+	i := validInstance()
+	i.Map = "empty.deerisle"
+	i.MissionSource = MissionSource{Install: true}
+	require.NoError(t, i.Validate())
+}
+
+func TestInstanceValidateDefaultPathConfined(t *testing.T) {
+	i := validInstance()
+	i.MissionSource = MissionSource{Path: "../x"}
+	require.ErrorContains(t, i.Validate(), "path")
+}
+
+func TestMapPresetValidate(t *testing.T) {
+	require.NoError(t, (MapPreset{Git: "g", Ref: "r", Path: "p"}).Validate())
+	require.Error(t, (MapPreset{Git: "-x", Ref: "r", Path: "p"}).Validate())
+	require.Error(t, (MapPreset{Git: "g", Ref: "r", Path: "../p"}).Validate())
+}

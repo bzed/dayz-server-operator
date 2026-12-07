@@ -11,6 +11,7 @@ package site
 import (
 	"fmt"
 	"net"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -85,25 +86,65 @@ const (
 // or (neither set) the Central Economy repository, see CentralEconomyRepo.
 // ref and path override the preset's or the default's.
 type MissionSource struct {
-	Git    string `yaml:"git,omitempty"`
-	Preset string `yaml:"preset,omitempty"`
-	Ref    string `yaml:"ref,omitempty"`
-	Path   string `yaml:"path,omitempty"`
+	Git     string `yaml:"git,omitempty"`
+	Preset  string `yaml:"preset,omitempty"`
+	Install bool   `yaml:"install,omitempty"`
+	Ref     string `yaml:"ref,omitempty"`
+	Path    string `yaml:"path,omitempty"`
 }
 
-// Validate checks that exactly one of Git/Preset is set, and that a direct
-// git source has a ref and path.
-func (m MissionSource) Validate() error {
-	if (m.Git == "") == (m.Preset == "") {
-		return fmt.Errorf("mission_source: exactly one of git or preset must be set")
+// ValidMissionPath checks that a mission path stays inside its repository (or
+// the installed build's mpmissions folder): it is relative and has no ".."
+// that climbs out.
+func ValidMissionPath(p string) error {
+	if filepath.IsAbs(p) {
+		return fmt.Errorf("mission_source: path %q must stay inside the repository", p)
 	}
-	if m.Git != "" {
+	c := filepath.Clean(p)
+	if c == ".." || strings.HasPrefix(c, "../") {
+		return fmt.Errorf("mission_source: path %q must stay inside the repository", p)
+	}
+	return nil
+}
+
+// validGitURL refuses an empty URL and one that git would read as an option.
+func validGitURL(u string) error {
+	if strings.HasPrefix(u, "-") {
+		return fmt.Errorf("mission_source: git %q must not start with '-'", u)
+	}
+	return nil
+}
+
+// Validate checks that exactly one of Git/Preset/Install is set, that a
+// direct git source has a ref and path, and that path and git are safe.
+func (m MissionSource) Validate() error {
+	n := 0
+	for _, set := range []bool{m.Git != "", m.Preset != "", m.Install} {
+		if set {
+			n++
+		}
+	}
+	if n != 1 {
+		return fmt.Errorf("mission_source: exactly one of git, preset or install must be set")
+	}
+	switch {
+	case m.Git != "":
+		if err := validGitURL(m.Git); err != nil {
+			return err
+		}
 		if m.Ref == "" {
 			return fmt.Errorf("mission_source: ref is required with git")
 		}
 		if m.Path == "" {
 			return fmt.Errorf("mission_source: path is required with git")
 		}
+	case m.Install:
+		if m.Ref != "" {
+			return fmt.Errorf("mission_source: ref cannot be set with install")
+		}
+	}
+	if m.Path != "" {
+		return ValidMissionPath(m.Path)
 	}
 	return nil
 }
@@ -567,10 +608,15 @@ func (i Instance) Validate() error {
 	if i.Map == "" {
 		errs = append(errs, "map is required")
 	}
-	if i.MissionSource.Git == "" && i.MissionSource.Preset == "" {
+	if i.MissionSource.Git == "" && i.MissionSource.Preset == "" && !i.MissionSource.Install {
 		// The default source: Bohemia's repository has no folder for a map it does not ship.
 		if i.MissionSource.Path == "" && i.Map != "" && !strings.HasPrefix(i.Map, CentralEconomyPrefix) {
 			errs = append(errs, fmt.Sprintf("mission_source is required for map %q: only %s<map> folders of %s are the default", i.Map, CentralEconomyPrefix, CentralEconomyRepo))
+		}
+		if i.MissionSource.Path != "" {
+			if err := ValidMissionPath(i.MissionSource.Path); err != nil {
+				errs = append(errs, err.Error())
+			}
 		}
 	} else if err := i.MissionSource.Validate(); err != nil {
 		errs = append(errs, err.Error())
@@ -747,4 +793,12 @@ type MapPreset struct {
 	Git  string `yaml:"git"`
 	Ref  string `yaml:"ref"`
 	Path string `yaml:"path"`
+}
+
+// Validate checks the preset's git URL and path.
+func (p MapPreset) Validate() error {
+	if err := validGitURL(p.Git); err != nil {
+		return err
+	}
+	return ValidMissionPath(p.Path)
 }

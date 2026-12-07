@@ -433,3 +433,19 @@ func TestKillfeedUnknownWebhook(t *testing.T) {
 	require.Contains(t, err.Error(), `"nowhere"`)
 	require.Contains(t, err.Error(), "killfeed.discord")
 }
+
+func TestMissionSourceInstall(t *testing.T) {
+	cfg, tree, _ := fixture(t, false)
+	raw := tree.Instances["alpha"]
+	raw.Map = "dayzOffline.enoch"
+	raw.MissionSource = site.MissionSource{Install: true}
+	tree.Instances["alpha"] = raw
+	inst, err := Resolve(cfg, tree, "alpha")
+	require.NoError(t, err)
+	assert.Equal(t, site.MissionSource{Install: true, Path: "dayzOffline.enoch"}, inst.Mission.Source)
+	raw.MissionSource = site.MissionSource{Install: true, Path: "other"}
+	tree.Instances["alpha"] = raw
+	inst, err = Resolve(cfg, tree, "alpha")
+	require.NoError(t, err)
+	assert.Equal(t, site.MissionSource{Install: true, Path: "other"}, inst.Mission.Source)
+}
