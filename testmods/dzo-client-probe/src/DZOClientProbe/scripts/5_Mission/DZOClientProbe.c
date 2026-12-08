@@ -22,6 +22,9 @@ modded class MissionServer
 	// The rebuilt house of the last "rebuild" trigger: the repair trigger repairs one of its parts. A map
 	// building does not move, and only a house carries the id dzo-admin's "Rebuilt houses" marker has.
 	protected EntityAI m_Rebuilt;
+	// The house and the bunker of the "destroyhouse" trigger, for the check after the destroy.
+	protected EntityAI m_DestroyHouse;
+	protected EntityAI m_DestroyBunker;
 
 	override void OnInit()
 	{
@@ -68,6 +71,16 @@ modded class MissionServer
 		{
 			DeleteFile("$profile:dzo_probe/destroyflag");
 			DZOProbeDestroyBase();
+		}
+		if (FileExist("$profile:dzo_probe/destroyhouse"))
+		{
+			DeleteFile("$profile:dzo_probe/destroyhouse");
+			DZOProbeDestroyHouse();
+		}
+		if (FileExist("$profile:dzo_probe/destroyhousecheck"))
+		{
+			DeleteFile("$profile:dzo_probe/destroyhousecheck");
+			DZOProbeDestroyHouseCheck();
 		}
 #ifdef EXPANSIONMODBASEBUILDING
 		if (FileExist("$profile:dzo_probe/territory"))
@@ -606,6 +619,73 @@ modded class MissionServer
 			car.SetLifetime(3600);
 		}
 		Print("DZO-PROBE destroyflag: " + flag + " crate " + crate + " car " + car);
+	}
+
+	// A rebuildable house with two parts built, a bunker (it makes its own DigitalCodeLock_Bunker) and a plain
+	// flag between them near 7300 7300, for dzo-admin's destroy of a house: the parts go, the house and the
+	// bunker's lock stay.
+	void DZOProbeDestroyHouse()
+	{
+		vector at = Vector(7300, GetGame().SurfaceY(7300, 7300), 7300);
+		string type = DZOProbeRebuildableType(false);
+		m_DestroyHouse = EntityAI.Cast(GetGame().CreateObjectEx(type, at, ECE_PLACE_ON_SURFACE));
+		ConstructionBase con;
+		int built = 0;
+		if (m_DestroyHouse && Class.CastTo(con, m_DestroyHouse.GetConstructionBasic()))
+		{
+			map<string, ref ConstructionPart> parts = con.GetConstructionParts();
+			foreach (string name, ConstructionPart part : parts)
+			{
+				if (part.IsUtilityPart() || con.HasConflictPart(name))
+					continue;
+				if (ConstructionPartRebuildRubble.Cast(part) || ConstructionPartRebuildInverted.Cast(part))
+					continue;
+				con.BuildPartServerEx(null, name, -1);
+				built++;
+				if (built >= 2)
+					break;
+			}
+		}
+		vector bat = Vector(7325, GetGame().SurfaceY(7325, 7300), 7300);
+		m_DestroyBunker = EntityAI.Cast(GetGame().CreateObjectEx("Land_Bunker_Shelter_Office", bat, ECE_PLACE_ON_SURFACE));
+		vector fat = Vector(7310, GetGame().SurfaceY(7310, 7310), 7310);
+		TerritoryFlag flag = TerritoryFlag.Cast(GetGame().CreateObjectEx("TerritoryFlag", fat, ECE_PLACE_ON_SURFACE));
+		Print("DZO-PROBE destroyhouse: flag " + flag + " house " + type + " built " + built + " bunker " + m_DestroyBunker + " lock " + DZOProbeBunkerLock());
+	}
+
+	// DZOProbeBunkerLock is 1 while the probe's bunker still has its lock, else 0.
+	int DZOProbeBunkerLock()
+	{
+		if (!m_DestroyBunker || !m_DestroyBunker.GetInventory())
+			return 0;
+		for (int i = 0; i < m_DestroyBunker.GetInventory().AttachmentCount(); i++)
+		{
+			if (DigitalCodeLock_Bunker.Cast(m_DestroyBunker.GetInventory().GetAttachmentFromIndex(i)))
+				return 1;
+		}
+		return 0;
+	}
+
+	void DZOProbeDestroyHouseCheck()
+	{
+		int built = 0;
+		ConstructionBase con;
+		if (m_DestroyHouse && Class.CastTo(con, m_DestroyHouse.GetConstructionBasic()))
+		{
+			map<string, ref ConstructionPart> parts = con.GetConstructionParts();
+			foreach (string name, ConstructionPart part : parts)
+			{
+				if (part.IsBuilt())
+					built++;
+			}
+		}
+		int house = 0;
+		if (m_DestroyHouse)
+			house = 1;
+		int bunker = 0;
+		if (m_DestroyBunker)
+			bunker = 1;
+		Print("DZO-PROBE destroyhouse after: house " + house + " built " + built + " bunker " + bunker + " lock " + DZOProbeBunkerLock());
 	}
 
 	// A base with a builder: dzo records who built a flag part only for a valid Steam ID

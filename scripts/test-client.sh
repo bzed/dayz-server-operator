@@ -510,6 +510,35 @@ if [ "$noclient" = 0 ]; then
 	probe | grep -q 'alive=1' || s=1
 	verdict "destroy: the connected player is alive after the destroy" $s
 fi
+# Destroy and houses (dzo-admin 0.10.1): a rebuildable house inside the radius loses the parts players built
+# on it and stays, and the lock of a bunker (DigitalCodeLock_Bunker, part of the map) stays too. The probe
+# puts a house with two parts built, a bunker and a plain flag at 7300 7300.
+s=0
+touch "$tree/profiles/dzo_probe/destroyhouse"
+waitfor 60 "grep -q 'DZO-PROBE destroyhouse: ' '$script'" || s=1
+# The bunker makes its lock in its DeferredInit, after the probe's first line: the check line counts it.
+touch "$tree/profiles/dzo_probe/destroyhousecheck"
+waitfor 30 "grep -q 'DZO-PROBE destroyhouse after: ' '$script'" || s=1
+line=$(grep 'DZO-PROBE destroyhouse after: ' "$script" | tail -1 || true)
+grep -q 'house 1 built 2 bunker 1 lock 1$' <<<"$line" || { s=1; echo "$line" >&2; }
+verdict "destroy house: the probe built two parts on a house next to a bunker with its lock" $s
+s=0
+hfid=
+waitfor 60 "curl -s -H 'Authorization: Bearer $(cat "$work/api.token")' http://127.0.0.1:$api/api/v1/instances/t1/map/markers | grep -q '\"x\":731'" || s=1
+hfid=$(fl | jq -r 'select((.x - 7310 | fabs) < 5 and (.z - 7310 | fabs) < 5) | .id' | head -1)
+[ -n "$hfid" ] || s=1
+out=$(dzo flag destroy t1 "$hfid" --confirm "$hfid" 2>&1) || { s=1; echo "$out" >&2; }
+waitfor 120 "! curl -s -H 'Authorization: Bearer $(cat "$work/api.token")' http://127.0.0.1:$api/api/v1/instances/t1/map/markers | grep -q '\"id\":\"$hfid\"'" || s=1
+verdict "destroy house: the destroy of the flag ($hfid) ran to its end" $s
+touch "$tree/profiles/dzo_probe/destroyhousecheck"
+s=0
+waitfor 30 "[ \$(grep -c 'DZO-PROBE destroyhouse after: ' '$script') -ge 2 ]" || s=1
+line=$(grep 'DZO-PROBE destroyhouse after: ' "$script" | tail -1 || true)
+grep -q 'house 1 built 0 ' <<<"$line" || { s=1; echo "$line" >&2; }
+verdict "destroy house: the built parts are gone and the house stays" $s
+s=0
+grep -q 'bunker 1 lock 1$' <<<"$line" || { s=1; echo "$line" >&2; }
+verdict "destroy house: the bunker and its lock stay" $s
 # The experimental build does not always have the rebuilding of 1.30 yet (no rebuildable types, the tunnel is a plain house): then
 # these checks are skipped, and dzo-admin must only stay quiet (the script log check above).
 touch "$tree/profiles/dzo_probe/rebuild"

@@ -494,12 +494,17 @@ The panel of a base
    * base parts: fences, watchtowers, walls and floors of Expansion, and the flag,
    * containers, tents, stashes and the loose items of the base,
    * dead bodies that belong to nobody who is connected,
-   * vehicles without crew that are in the world (a vehicle Expansion keeps in its garage is not).
+   * vehicles without crew that are in the world (a vehicle Expansion keeps in its garage is not),
+   * on a rebuildable house whose centre is inside the radius: the locks and the building materials
+     attached to it, and the doors, barricades, walls and windows players built on it (needs dzo-admin
+     0.10.1).
 
    Nothing alive is deleted. A vehicle with crew stays, because the DayZ 1.30 server crashes after the
    deletion of a vehicle a player sits in (DayZ issue DZG-3111). A player who is connected keeps their
    body until they respawn. Map buildings and the map itself stay, so a rebuilt house loses its built
-   parts but not the house. Deleting the flag of a territory deletes the Expansion territory too.
+   parts but not the house, and rubble that players cleared does not come back. The lock of a bunker
+   is part of the map and stays. Deleting the flag of a territory deletes the Expansion territory
+   too.
 
    The dialog closes, and the row of the flag counts the objects down in its State column
    (``destroying, 24 left``). The end of the destroy arrives in the Events page as ``destroyed base Bob's
