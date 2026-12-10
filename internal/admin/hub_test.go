@@ -670,3 +670,84 @@ func TestValidateBaseActions(t *testing.T) {
 		assert.NoError(t, err, "%+v", ok)
 	}
 }
+
+const (
+	affGUIDA = "mF_Wg3Kb36jaNjTWf9B_iQQzAsqyHEXsppQOVEXBBWE="
+	affGUIDB = "qWDiHjnYzWfi1wUMWwyBKc9vdHIvDWMGR2rSDXdhYkE="
+)
+
+func TestSyncKeepsPartiesOnlyWhenListed(t *testing.T) {
+	h := NewHub("t1")
+	h.Sync(SyncRequest{Hello: true, Features: []string{FeatureGroups}, Parties: []Party{{ID: 1, Name: "A"}}})
+	_, ok := h.Parties()
+	assert.False(t, ok) // not in has
+	h.Sync(SyncRequest{Has: []string{"parties"}, Parties: []Party{{ID: 1, Name: "A", Owner: affGUIDA, Members: []PartyMember{{GUID: affGUIDA, Name: "Ann"}}}}})
+	ps, ok := h.Parties()
+	require.True(t, ok)
+	require.Len(t, ps, 1)
+	assert.Equal(t, "A", ps[0].Name)
+	// The result is a copy.
+	ps[0].Name = "changed"
+	ps[0].Members[0].Name = "changed"
+	again, _ := h.Parties()
+	assert.Equal(t, "A", again[0].Name)
+	assert.Equal(t, "Ann", again[0].Members[0].Name)
+}
+
+func TestHelloKeepsFactions(t *testing.T) {
+	h := NewHub("t1")
+	h.Sync(SyncRequest{Hello: true, Features: []string{FeatureFactions}, Factions: []string{"East", "West"}})
+	require.NotNil(t, h.Status().Hello)
+	assert.Equal(t, []string{"East", "West"}, h.Status().Hello.Factions)
+}
+
+func TestValidateAffiliationCommands(t *testing.T) {
+	steam := "76561198000000001"
+	for _, tc := range []struct {
+		name     string
+		features []string
+		cmd      Command
+		want     string // an error text, or "" for no error
+	}{
+		{"group bad steam id", []string{FeatureGroups}, Command{Kind: KindPlayerGroupSet, SteamID: "x", GroupID: 3, Expect: "-1"}, "steam_id"},
+		{"group id below -1", []string{FeatureGroups}, Command{Kind: KindPlayerGroupSet, SteamID: steam, GroupID: -2, Expect: "-1"}, "group_id"},
+		{"group no expect", []string{FeatureGroups}, Command{Kind: KindPlayerGroupSet, SteamID: steam, GroupID: 3}, "expect"},
+		{"group bad expect", []string{FeatureGroups}, Command{Kind: KindPlayerGroupSet, SteamID: steam, GroupID: 3, Expect: "x"}, "expect"},
+		{"group no change", []string{FeatureGroups}, Command{Kind: KindPlayerGroupSet, SteamID: steam, GroupID: 3, Expect: "3"}, "no change"},
+		{"group none ok", []string{FeatureGroups}, Command{Kind: KindPlayerGroupSet, SteamID: steam, GroupID: -1, Expect: "3"}, ""},
+		{"group without feature", nil, Command{Kind: KindPlayerGroupSet, SteamID: steam, GroupID: -1, Expect: "3"}, "does not report"},
+
+		{"faction unknown", []string{FeatureFactions}, Command{Kind: KindPlayerFactionSet, SteamID: steam, Faction: "North", Expect: ""}, "unknown faction"},
+		{"faction unknown expect", []string{FeatureFactions}, Command{Kind: KindPlayerFactionSet, SteamID: steam, Faction: "East", Expect: "North"}, "unknown faction"},
+		{"faction none ok", []string{FeatureFactions}, Command{Kind: KindPlayerFactionSet, SteamID: steam, Faction: "", Expect: "East"}, ""},
+		{"faction no change", []string{FeatureFactions}, Command{Kind: KindPlayerFactionSet, SteamID: steam, Faction: "East", Expect: "East"}, "no change"},
+		{"faction bad steam id", []string{FeatureFactions}, Command{Kind: KindPlayerFactionSet, SteamID: "x", Faction: "East"}, "steam_id"},
+		{"faction without feature", nil, Command{Kind: KindPlayerFactionSet, SteamID: steam, Faction: "East"}, "does not report"},
+
+		{"owner no flag", []string{FeatureTerritoryOwner}, Command{Kind: KindTerritoryOwnerSet, GUID: affGUIDA, Expect: affGUIDB}, "flag"},
+		{"owner bad guid", []string{FeatureTerritoryOwner}, Command{Kind: KindTerritoryOwnerSet, Flag: "f1", GUID: "x", Expect: affGUIDB}, "guid"},
+		{"owner bad expect", []string{FeatureTerritoryOwner}, Command{Kind: KindTerritoryOwnerSet, Flag: "f1", GUID: affGUIDA, Expect: "x"}, "expect"},
+		{"owner same", []string{FeatureTerritoryOwner}, Command{Kind: KindTerritoryOwnerSet, Flag: "f1", GUID: affGUIDA, Expect: affGUIDA}, "no change"},
+		{"owner ok", []string{FeatureTerritoryOwner}, Command{Kind: KindTerritoryOwnerSet, Flag: "f1", GUID: affGUIDA, Expect: affGUIDB}, ""},
+		{"owner without feature", nil, Command{Kind: KindTerritoryOwnerSet, Flag: "f1", GUID: affGUIDA, Expect: affGUIDB}, "does not report"},
+	} {
+		h, _ := testHub()
+		h.Sync(SyncRequest{Proto: 1, Hello: true, ModVersion: "0.11.0", World: "chernarusplus", Players: []Player{}, Features: tc.features, Factions: []string{"East", "West"}})
+		_, err := h.Enqueue(tc.cmd)
+		if tc.want == "" {
+			require.NoError(t, err, tc.name)
+			continue
+		}
+		require.ErrorContains(t, err, tc.want, tc.name)
+	}
+}
+
+func TestCheckCountsParties(t *testing.T) {
+	err := (&SyncRequest{Parties: make([]Party, 1025)}).CheckCounts()
+	require.ErrorContains(t, err, "parties")
+	err = (&SyncRequest{Parties: []Party{{Members: make([]PartyMember, 257)}}}).CheckCounts()
+	require.ErrorContains(t, err, "members")
+	err = (&SyncRequest{Factions: make([]string, 257)}).CheckCounts()
+	require.ErrorContains(t, err, "factions")
+	require.NoError(t, (&SyncRequest{Parties: []Party{{Members: make([]PartyMember, 256)}}}).CheckCounts())
+}

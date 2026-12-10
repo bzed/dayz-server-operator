@@ -63,6 +63,43 @@ type Player struct {
 	// Country is the ISO country code of the address the player connected from, for the flag. The API
 	// fills it in (internal/geoip); the mod does not send it.
 	Country string `json:"country,omitempty"`
+	// Faction is the Expansion AI faction of the player ("" for none). FactionSet tells that the mod
+	// reported it (an older mod, or one without Expansion AI, sends neither).
+	Faction    string `json:"faction"`
+	FactionSet Flag   `json:"faction_set"`
+	// Group and Territories are filled by the API (from the hub's parties and the base data); the mod
+	// does not send them.
+	Group       *PlayerGroup      `json:"group,omitempty"`
+	Territories []PlayerTerritory `json:"territories,omitempty"`
+}
+
+// PlayerGroup is the Expansion party a player belongs to, as the API shows it.
+type PlayerGroup struct {
+	ID    int    `json:"id"`
+	Name  string `json:"name"`
+	Owner bool   `json:"owner"`
+}
+
+// PlayerTerritory is a territory a player belongs to, as the API shows it. Rank is owner, moderator or
+// member (as in api.BaseMember).
+type PlayerTerritory struct {
+	Flag string `json:"flag"`
+	Name string `json:"name"`
+	Rank string `json:"rank"`
+}
+
+// Party is one Expansion party (group). Owner is the BI GUID of its owner.
+type Party struct {
+	ID      int           `json:"id"`
+	Name    string        `json:"name"`
+	Owner   string        `json:"owner"`
+	Members []PartyMember `json:"members"`
+}
+
+// PartyMember is one member of a Party: the BI GUID and the name the party stores.
+type PartyMember struct {
+	GUID string `json:"guid"`
+	Name string `json:"name"`
 }
 
 // Vehicle is one persistent vehicle.
@@ -124,6 +161,16 @@ const FeatureBuilders = "builders"
 // Expansion territory members and the batched base destroy. Charge and destroy work on every flag; the member
 // kinds need an Expansion territory.
 const FeatureBaseActions = "base_actions"
+
+// FeatureGroups is the hello feature of a mod that reports the Expansion parties and sets a player's group.
+const FeatureGroups = "expansion_groups"
+
+// FeatureFactions is the hello feature of a mod that reports the Expansion AI factions and sets a
+// player's faction.
+const FeatureFactions = "expansion_factions"
+
+// FeatureTerritoryOwner is the hello feature of a mod that changes the owner of an Expansion territory.
+const FeatureTerritoryOwner = "territory_owner"
 
 // GarageOwner is one owner of a garage-stored vehicle: the BI GUID the mod reports and, when a player
 // with that GUID is known, their Steam ID and name. An owner who never connected to these servers has
@@ -242,6 +289,9 @@ const (
 	KindTerritoryMemberAdd    = "territory_member_add"
 	KindTerritoryMemberRemove = "territory_member_remove"
 	KindBaseDestroy           = "base_destroy"
+	KindPlayerGroupSet        = "player_group_set"
+	KindPlayerFactionSet      = "player_faction_set"
+	KindTerritoryOwnerSet     = "territory_owner_set"
 )
 
 // Command is one action for the mod. All fields are always serialised (the
@@ -276,6 +326,12 @@ type Command struct {
 	// Steam ID PlayerIdentity.GetId() reports, which is what Expansion keys a territory member by.
 	GUID  string `json:"guid,omitempty"`
 	Scope string `json:"scope"`
+	// GroupID is the party a player_group_set moves the player to (-1 for none). Faction is the faction a
+	// player_faction_set sets ("" for none). Expect is what the operator saw before the change (the group id
+	// as text, the faction, or the BI GUID of the territory owner): the mod refuses when it differs.
+	GroupID int    `json:"group_id"`
+	Faction string `json:"faction,omitempty"`
+	Expect  string `json:"expect,omitempty"`
 	// Force stays in the protocol for the dzo-admin mod, which keeps the field for older dzo versions.
 	// Nothing sets it: a vehicle with crew inside is never deleted, because the DayZ 1.30 server crashes
 	// after the deletion of a vehicle a player sits in
@@ -301,6 +357,8 @@ type SyncRequest struct {
 	Hello      Flag   `json:"hello"`
 	// Features lists what the mod can do beyond the basics; "expansion" when Expansion is loaded.
 	Features []string `json:"features"`
+	// Factions lists the Expansion AI faction names (a hello part, with expansion_factions).
+	Factions []string `json:"factions"`
 	// Clock is the in-game time of day in minutes since midnight; it counts when Has lists "clock".
 	Clock int `json:"clock"`
 	// Has names the parts the mod included. Its JSON writer turns a missing
@@ -317,6 +375,9 @@ type SyncRequest struct {
 	Results      []Result    `json:"results"`
 	// Feed holds the game events since the last sync, numbered by Seq.
 	Feed []FeedEvent `json:"feed"`
+	// Parties are the Expansion parties; they count only when Has lists "parties" (the mod's JSON writer
+	// sends [] for a missing array).
+	Parties []Party `json:"parties"`
 }
 
 // SyncReply is the answer to a sync: the commands waiting for the mod.
@@ -363,6 +424,9 @@ func (r *SyncRequest) Normalise() {
 	if !has["feed"] {
 		r.Feed = nil
 	}
+	if !has["parties"] {
+		r.Parties = nil
+	}
 	if r.Types != nil && r.Types.Total == 0 {
 		r.Types = nil
 	}
@@ -385,6 +449,9 @@ const (
 	maxSyncNames    = 2048
 	maxSyncFeatures = 64
 	maxSyncHas      = 64
+	maxSyncParties  = 1024
+	maxPartyMembers = 256
+	maxSyncFactions = 256
 )
 
 // CheckCounts refuses a request that has more elements in one list than a mod ever sends.
@@ -402,9 +469,16 @@ func (r *SyncRequest) CheckCounts() error {
 		{"feed", len(r.Feed), maxSyncFeed},
 		{"features", len(r.Features), maxSyncFeatures},
 		{"has", len(r.Has), maxSyncHas},
+		{"parties", len(r.Parties), maxSyncParties},
+		{"factions", len(r.Factions), maxSyncFactions},
 	} {
 		if c.n > c.limit {
 			return fmt.Errorf("sync has %d %s, the limit is %d", c.n, c.name, c.limit)
+		}
+	}
+	for _, party := range r.Parties {
+		if len(party.Members) > maxPartyMembers {
+			return fmt.Errorf("sync has a party with %d members, the limit is %d", len(party.Members), maxPartyMembers)
 		}
 	}
 	for name, t := range map[string]*TypesChunk{"types": r.Types, "vehicle_types": r.VehicleTypes} {
