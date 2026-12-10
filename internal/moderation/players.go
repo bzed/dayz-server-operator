@@ -281,6 +281,7 @@ func (s *Store) PurgeOrphanPlayers(ctx context.Context, cutoff time.Time) (int64
 			`DELETE FROM steam_info WHERE steam_id IN (` + orphanPlayer + `)`,
 			`DELETE FROM steam_friends WHERE steam_id IN (` + orphanPlayer + `)`,
 			`DELETE FROM player_names WHERE steam_id IN (` + orphanPlayer + `)`,
+			`DELETE FROM player_factions WHERE steam_id IN (` + orphanPlayer + `)`,
 		} {
 			if _, err := tx.ExecContext(ctx, q, c); err != nil {
 				return err
