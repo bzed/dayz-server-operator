@@ -27,11 +27,12 @@ type affilFeatures struct {
 	Factions                               []string
 }
 
-func affilOf(st admin.Status) affilFeatures {
+// affilOf reads the features of the status. The territories count only for a role that sees the flags.
+func affilOf(st admin.Status, c can) affilFeatures {
 	f := affilFeatures{
 		HasGroups:      st.Hello.Has(admin.FeatureGroups),
 		HasFactions:    st.Hello.Has(admin.FeatureFactions),
-		HasTerritories: st.Hello.Has(admin.FeatureTerritoryOwner),
+		HasTerritories: st.Hello.Has(admin.FeatureTerritoryOwner) && c.SeeTerritories,
 	}
 	if f.HasFactions && st.Hello != nil {
 		f.Factions = slices.Sorted(slices.Values(st.Hello.Factions))

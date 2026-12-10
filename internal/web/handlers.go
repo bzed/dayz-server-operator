@@ -106,7 +106,7 @@ func (s *Server) playersFragment(w http.ResponseWriter, r *http.Request) {
 	}
 	v := playersView{listView: listView[admin.Player]{Backend: b.Name, Instance: inst}}
 	if st, err := c.Status(r.Context(), inst); err == nil {
-		v.affilFeatures = affilOf(st)
+		v.affilFeatures = affilOf(st, canOn(r, inst))
 	}
 	v.Cols = v.affilFeatures.Cols()
 	var err error
@@ -222,7 +222,7 @@ func (s *Server) playerPanel(w http.ResponseWriter, r *http.Request) {
 	v := panelView{Backend: b.Name, Instance: inst, Can: canOn(r, inst)}
 	if st, err := c.Status(r.Context(), inst); err == nil {
 		v.Expansion = st.Hello.Has("expansion")
-		v.affilFeatures = affilOf(st)
+		v.affilFeatures = affilOf(st, v.Can)
 	}
 	v.Cols = v.affilFeatures.Cols()
 	players, err := c.Players(r.Context(), inst)

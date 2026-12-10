@@ -17,6 +17,9 @@ type can struct {
 	TerritoryEdit, BaseDestroy bool
 	// GroupEdit moves a player into or out of an Expansion group; FactionEdit sets the AI faction of a player.
 	GroupEdit, FactionEdit bool
+	// SeeTerritories is true for the roles that see the territory flags (the operator markers): without them the
+	// territories of a player are unknown, so the pages show none.
+	SeeTerritories bool
 }
 
 // Any reports whether the person may do anything on the instance.
@@ -35,7 +38,7 @@ func canOf(role api.Role) can {
 		Teleport: role.Can(api.PermTeleport), Spawn: role.Can(api.PermSpawn), Repair: role.Can(api.PermRepair),
 		Delete: role.Can(api.PermDelete), Raise: role.Can(api.PermRaise), BanInstance: role.Can(api.PermBanInstance),
 		EvidenceAdd: role.Can(api.PermEvidenceAdd), TerritoryEdit: role.Can(api.PermTerritoryEdit),
-		BaseDestroy: role.Can(api.PermBaseDestroy), GroupEdit: role.Can(api.PermGroupEdit), FactionEdit: role.Can(api.PermFactionEdit),
+		BaseDestroy: role.Can(api.PermBaseDestroy), SeeTerritories: role.Rank() >= api.RoleOperator.Rank(), GroupEdit: role.Can(api.PermGroupEdit), FactionEdit: role.Can(api.PermFactionEdit),
 	}
 }
 

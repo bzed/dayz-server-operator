@@ -82,7 +82,7 @@ func (s *Server) basePanel(w http.ResponseWriter, r *http.Request) {
 			v.Err = err.Error()
 		}
 		v.Online = out
-		if st, err := c.Status(r.Context(), inst); err == nil && affilOf(st).HasTerritories && v.Can.TerritoryEdit &&
+		if st, err := c.Status(r.Context(), inst); err == nil && affilOf(st, v.Can).HasTerritories && v.Can.TerritoryEdit &&
 			v.Base.Territory != "" && v.Base.Owner != nil && v.Base.Owner.GUID != "" {
 			v.OwnerForm, v.OwnerGUID, v.OwnerName = true, v.Base.Owner.GUID, v.Base.Owner.Name
 			if v.OwnerName == "" {

@@ -293,3 +293,19 @@ func TestAffiliationEscapesNames(t *testing.T) {
 	_, body, _ = e.get("/b/main/i/alpha/players")
 	require.NotRegexp(t, `<b>Wolves</b>|<i>East</i>`, body)
 }
+
+func TestPlayersTableTerritoriesNeedAFlagRole(t *testing.T) {
+	e := newEnv(t, api.RoleViewer)
+	affSync(t, e, allAffFeatures)
+	_, body, _ := e.get("/b/main/i/alpha/players")
+	require.Contains(t, body, "<th>Group</th>")
+	require.Contains(t, body, "<th>Faction</th>")
+	require.NotContains(t, body, "<th>Territories</th>", "a viewer does not see the flags")
+	_, body, _ = e.get("/b/main/i/alpha/players/" + affAlice + "/panel")
+	require.Contains(t, body, `<td colspan="7">`, "the panel spans the columns that show")
+
+	e = newEnv(t, api.RoleOperator)
+	affSync(t, e, allAffFeatures)
+	_, body, _ = e.get("/b/main/i/alpha/players")
+	require.Contains(t, body, "<th>Territories</th>")
+}

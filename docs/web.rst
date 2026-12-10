@@ -463,7 +463,7 @@ Groups, factions and territories of a player
    The player table gets up to three columns. **Group** shows the name of the Expansion group of the
    player, with ``(owner)`` for its owner, and ``-`` for a player in no group (module Groups).
    **Faction** shows the Expansion AI faction (module AI), and ``-`` for none. **Territories** lists
-   the territories the player belongs to (module Base Building). A name opens the panel of its flag
+   the territories the player belongs to (module Base Building). This column needs a role that sees the territory flags (operator or admin); a viewer sees no Territories column and no territory section, because the flags are hidden from that role. A name opens the panel of its flag
    under the row, as the Actions button of the Bases list does; the tooltip shows the rank.
 
    The panel of a player has one section for each module, for a person who may edit:
@@ -481,7 +481,7 @@ Groups, factions and territories of a player
 
    Nothing changes by accident. The button of a select stays disabled until the selection differs from
    the value the panel showed. The confirmation names both values, for example ``Move Alice from Wolves
-   to No group?``. The form also sends the value the panel showed, as a hidden ``expect`` field. The API
+   to No group?``. The form also sends the value the panel showed, as a hidden ``expect`` field. For a faction, ``expect`` may be empty, because an empty value there means "no faction"; every other field must be present and not empty. The API
    and the mod compare it with the live value before they write anything. When the group or faction
    changed in the game since the panel opened, the mod refuses with ``group changed meanwhile`` or
    ``faction changed meanwhile`` and changes nothing. A form that arrives without a field, or with an
