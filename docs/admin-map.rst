@@ -475,6 +475,92 @@ shows them in the panel of the base (see :doc:`web`).
   ``base_destroyed``. A restart of the game server in the middle stops the job; the flag still stands then, so
   the destroy can be run again. Permission ``base.destroy`` (admin only).
 
+Groups, factions and territory owners
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``dzo-admin`` 0.11.0 reports the Expansion groups and AI factions, and it changes them. The protocol version
+stays 1, because every change is additive. The mod announces each part with a hello feature, and it sets the
+feature only when the module is loaded:
+
+* ``expansion_groups`` needs Expansion Groups (``EXPANSIONMODGROUPS``). It means the sync part ``parties`` and
+  the command ``player_group_set``.
+* ``expansion_factions`` needs Expansion AI (``EXPANSIONMODAI``). It means ``faction`` and ``faction_set`` on
+  every player, ``factions`` in the hello, and the command ``player_faction_set``.
+* ``territory_owner`` needs Expansion Base Building (``EXPANSIONMODBASEBUILDING``). It means the command
+  ``territory_owner_set``.
+
+dzo checks the feature before it queues a command. A mod without the feature gets no command, and the API
+answers ``409``.
+
+The sync carries these fields:
+
+* ``factions`` is in the hello only. It lists the names of the registered AI factions, sorted, without the
+  ``eAIFaction`` prefix (``Raiders``, ``West``). dzo refuses a faction name that is not in this list, before it
+  queues the command.
+* Each player has ``faction``, the faction name, and ``faction_set``. ``faction`` is an empty string for a player
+  without a faction. ``faction_set`` is ``true`` when the mod reports a faction. dzo does not read ``faction``
+  without the feature ``expansion_factions``.
+* ``parties`` is a sync part. It is in ``has`` and the mod sends it in full with every sync. Each party has
+  ``id``, ``name``, ``owner`` (the BI GUID of the owner) and ``members`` (``guid`` and ``name``). The GUIDs are
+  the ones Expansion stores, the same ones that the territory members use. dzo limits a sync to 1024 parties,
+  256 members for each party and 256 factions, and it refuses a larger sync (``CheckCounts``).
+
+Three commands change the affiliations. Each command checks ``expect`` against the current value first. When the
+value is different, the command refuses with a message and writes nothing. dzo sends ``expect`` as the value the
+operator saw. Each command runs all its checks before its first write. A refusal never leaves a change half done.
+
+* ``player_group_set`` moves a player to a group. The fields are ``steam_id``, ``group_id`` (the target group,
+  ``-1`` for no group) and ``expect`` (the current group id as text, ``-1`` for no group). The player must be
+  online. The checks run in this order, and the first one that fails gives the message:
+
+  #. ``player not online``.
+  #. ``group changed meanwhile``: ``expect`` is not the current group id.
+  #. ``no change``: the target is the current group.
+  #. ``group not found``: Expansion Groups is not available, or the target group does not exist.
+  #. ``the player owns their group``: a group owner cannot leave. The owner has to hand the group over in
+     game first.
+  #. ``group is full``: the target has as many members as ``MaxMembersInParty``. A value below 1 means no limit.
+
+  The mod then removes the player from the old group, adds the player to the new group as a plain member, saves
+  both groups, and tells the clients of both groups and the player. A group is saved at once, so a crash of the
+  server does not lose the change.
+
+* ``player_faction_set`` sets the AI faction of a player. The fields are ``steam_id``, ``faction`` (a name from
+  ``factions``, or an empty string for none) and ``expect`` (the current faction name, or an empty string). The
+  player must be online. The checks run in this order:
+
+  #. ``player not online``.
+  #. ``faction changed meanwhile``: ``expect`` is not the current faction.
+  #. ``no change``.
+  #. ``unknown faction``: the name is not a registered faction.
+  #. ``the player leads other group members``: the target is none, and the AI group of the player has other
+     members. Removing the faction would take the player out of that group.
+
+  A new faction goes to the AI group of the player. A player without an AI group gets a new one with the
+  faction. The faction none removes the player from the AI group. Expansion saves the faction with the
+  character, so a crash of the server before the next save of the character loses the change. With Hardline
+  faction persistence, Expansion swaps the reputation of the player to the one of the new faction. This is
+  a side effect of the game. dzo does not prevent it.
+
+* ``territory_owner_set`` makes a player the owner of the territory of a flag. The fields are ``flag`` (the id
+  of the flag), ``guid`` (the BI GUID of the new owner) and ``expect`` (the BI GUID of the current owner). Only
+  the new owner must be online. The checks run in this order:
+
+  #. ``flag not found``.
+  #. ``flag has no territory``.
+  #. ``owner changed meanwhile``: ``expect`` is not the current owner.
+  #. ``no change``: the new owner is the current owner.
+  #. ``new owner not online``.
+
+  The mod adds the new owner as a member when the player is not one yet, and gives the player the rank ``2``
+  (owner). The old owner stays in the territory with the rank ``0`` (member). The mod then sets the owner of the
+  territory and of the flag, and sends the new member list to the clients. The change reaches the storage of the
+  territory with the next save of the world. A crash of the server before that save loses the change.
+
+The API and the web interface use the permissions ``group.edit`` and ``faction.edit`` for the first two commands,
+and ``territory.edit`` for the owner change. Operators and admins have all three. Every API body field is
+required: a request without ``expect`` answers ``400``, never "none". See :doc:`api` and :doc:`web`.
+
 Rebuilt houses and wells
 ------------------------
 
