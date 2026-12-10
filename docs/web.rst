@@ -513,7 +513,7 @@ The panel of a base
    standing and the base half gone; run **Destroy…** again then.
 
    The buttons follow the role: an operator raises, charges and edits members
-   (``territory.edit``), and only an admin destroys a base (``base.destroy``). The API checks every
+   and the owner (``territory.edit``), and only an admin destroys a base (``base.destroy``). The API checks every
    action again, so a forged request gets its 403.
 
 Events

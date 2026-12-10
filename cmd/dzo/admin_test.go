@@ -574,3 +574,88 @@ func TestFlagBaseActions(t *testing.T) {
 	require.NoError(t, err, "destroy of a plain flag: %s", out)
 	require.Equal(t, "f9", (<-sent).Text)
 }
+
+// `dzo player group` and `faction` take none as the explicit "nothing", need --expect, and `flag owner`
+// needs it too; nothing is sent without it.
+func TestPlayerAffiliationCommands(t *testing.T) {
+	dir := t.TempDir()
+	hubs := admin.NewRegistry(dir)
+	hub := hubs.Add(admin.NewHub("t1"))
+	srv := api.New("s", "v", hubs, api.NewTokenStore(filepath.Join(dir, "t.json")), admin.NewAudit(filepath.Join(dir, "a.jsonl")))
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	secret, _, _ := srv.Tokens.Create("cli", api.RoleOperator, nil, true, false, time.Hour)
+	tokenFile := filepath.Join(dir, "token")
+	writeFile(t, tokenFile, secret+"\n")
+	const s1, s2 = "76561198000000001", "76561198000000002"
+	g1, err := moderation.DeriveBIGUID(s1)
+	require.NoError(t, err)
+	hub.Sync(admin.SyncRequest{Proto: 1, Hello: true, Features: []string{admin.FeatureGroups, admin.FeatureFactions, admin.FeatureTerritoryOwner},
+		Factions: []string{"East", "West"}, Has: []string{"parties"},
+		Players: []admin.Player{{SteamID: s1, Name: "a"}, {SteamID: s2, Name: "b"}},
+		Parties: []admin.Party{{ID: 7, Name: "Wolves", Owner: g1, Members: []admin.PartyMember{{GUID: g1, Name: "a"}}}}})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	stopped := make(chan struct{})
+	defer func() {
+		cancel()
+		<-stopped
+	}()
+	sent := make(chan admin.Command, 32)
+	go func() {
+		defer close(stopped)
+		tick := time.NewTicker(time.Millisecond)
+		defer tick.Stop()
+		for ctx.Err() == nil {
+			var res []admin.Result
+			for _, c := range hub.Sync(admin.SyncRequest{Proto: 1}).Commands {
+				sent <- c
+				res = append(res, admin.Result{ID: c.ID, OK: true})
+			}
+			if len(res) > 0 {
+				hub.Sync(admin.SyncRequest{Proto: 1, Results: res})
+			}
+			select {
+			case <-ctx.Done():
+			case <-tick.C:
+			}
+		}
+	}()
+	common := []string{"--api", ts.URL, "--token-file", tokenFile}
+	run := func(args ...string) (string, error) { return runCmd(t, append(args, common...)...) }
+
+	out, err := run("player", "group", "t1", s1, "none", "--expect", "7")
+	require.NoError(t, err, out)
+	cmd := <-sent
+	require.Equal(t, admin.KindPlayerGroupSet, cmd.Kind)
+	require.Equal(t, -1, cmd.GroupID)
+	require.Equal(t, "7", cmd.Expect)
+
+	_, err = run("player", "group", "t1", s1, "none")
+	require.ErrorContains(t, err, `required flag(s) "expect" not set`)
+	_, err = run("player", "group", "t1", s1, "x", "--expect", "7")
+	require.ErrorContains(t, err, "group id")
+
+	out, err = run("player", "faction", "t1", s1, "none", "--expect", "East")
+	require.NoError(t, err, out)
+	cmd = <-sent
+	require.Equal(t, admin.KindPlayerFactionSet, cmd.Kind)
+	require.Empty(t, cmd.Faction)
+	require.Equal(t, "East", cmd.Expect)
+	_, err = run("player", "faction", "t1", s1, "West")
+	require.ErrorContains(t, err, `required flag(s) "expect" not set`)
+
+	out, err = run("player", "groups", "t1")
+	require.NoError(t, err, out)
+	require.Contains(t, out, "Wolves")
+	require.Contains(t, out, g1)
+
+	_, err = run("flag", "owner", "t1", "f1", s2)
+	require.ErrorContains(t, err, `required flag(s) "expect" not set`)
+	out, err = run("flag", "owner", "t1", "f1", s2, "--expect", g1)
+	require.NoError(t, err, out)
+	cmd = <-sent
+	require.Equal(t, admin.KindTerritoryOwnerSet, cmd.Kind)
+	require.Equal(t, g1, cmd.Expect)
+	require.Empty(t, sent, "a refused command sent nothing")
+}

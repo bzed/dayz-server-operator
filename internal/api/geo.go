@@ -25,7 +25,7 @@ func (s *Server) connectionIP(ctx context.Context, instance, steamID string) str
 
 // players answers the player list, each with the country of the address they connected from.
 func (s *Server) players(w http.ResponseWriter, r *http.Request, c *call) {
-	ps := c.hub.Players()
+	ps := affiliated(c, c.hub.Players())
 	if s.GeoIP.Available() {
 		inst := r.PathValue("instance")
 		for i := range ps {

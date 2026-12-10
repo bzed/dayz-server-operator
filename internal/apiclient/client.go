@@ -314,6 +314,32 @@ func (c *Client) AddTerritoryMember(ctx context.Context, name, flag, steamID str
 		map[string]string{"steam_id": steamID})
 }
 
+// SetPlayerGroup moves an online player into the Expansion group groupID, or out of every group with -1.
+// expect is the group the caller saw ("-1" for none): the mod refuses when the player is elsewhere by now.
+func (c *Client) SetPlayerGroup(ctx context.Context, name, steamID string, groupID int, expect string) (api.ActionResult, error) {
+	return c.action(ctx, http.MethodPost, inst(name)+"/players/"+url.PathEscape(steamID)+"/group",
+		map[string]any{"group_id": groupID, "expect": expect})
+}
+
+// SetPlayerFaction sets the Expansion AI faction of an online player; "" removes it. expect is the faction
+// the caller saw ("" for none).
+func (c *Client) SetPlayerFaction(ctx context.Context, name, steamID, faction, expect string) (api.ActionResult, error) {
+	return c.action(ctx, http.MethodPost, inst(name)+"/players/"+url.PathEscape(steamID)+"/faction",
+		map[string]string{"faction": faction, "expect": expect})
+}
+
+// SetTerritoryOwner makes an online player the owner of a territory by Steam ID. expectGUID is the BI GUID
+// of the owner the caller saw.
+func (c *Client) SetTerritoryOwner(ctx context.Context, name, flag, steamID, expectGUID string) (api.ActionResult, error) {
+	return c.action(ctx, http.MethodPost, inst(name)+"/flags/"+url.PathEscape(flag)+"/owner",
+		map[string]string{"steam_id": steamID, "expect": expectGUID})
+}
+
+// Groups lists the Expansion groups of an instance.
+func (c *Client) Groups(ctx context.Context, name string) (out []api.Group, err error) {
+	return out, c.get(ctx, inst(name)+"/groups", &out)
+}
+
 // RemoveTerritoryMember removes a member of a territory by their BI GUID.
 func (c *Client) RemoveTerritoryMember(ctx context.Context, name, flag, guid string) (api.ActionResult, error) {
 	return c.action(ctx, http.MethodDelete, inst(name)+"/flags/"+url.PathEscape(flag)+"/members/"+url.PathEscape(guid), nil)
