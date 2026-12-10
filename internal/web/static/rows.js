@@ -116,6 +116,49 @@
     if (el.hasAttribute && el.hasAttribute('data-confirm-name')) confirmMatch(el);
   });
 
+  // Affiliation forms (data-affil) change a group, a faction or a territory owner. Nothing may change by
+  // accident: the submit (data-affil-submit) stays disabled until the select (data-affil-select) differs from
+  // the option the page rendered (the one marked selected), and the confirm of the form says "from X to Y"
+  // with the label of that option and of the chosen one. The hidden expect field keeps the value of the
+  // render, which the server and the game check again.
+  function affilState(form) {
+    var sel = form.querySelector('[data-affil-select]');
+    var submit = form.querySelector('[data-affil-submit]');
+    if (!sel || !submit) { return; }
+    var orig = null;
+    for (var i = 0; i < sel.options.length; i++) { if (sel.options[i].defaultSelected) { orig = sel.options[i]; } }
+    var now = sel.options[sel.selectedIndex];
+    var changed = !!now && !!orig && now.value !== orig.value && now.value !== '';
+    submit.disabled = !changed;
+    if (changed) {
+      form.setAttribute('hx-confirm', form.getAttribute('data-affil-what') + ' from ' + orig.textContent + ' to ' + now.textContent + '?');
+    }
+  }
+  document.addEventListener('change', function (e) {
+    var form = e.target.closest && e.target.closest('form[data-affil]');
+    if (form && e.target.hasAttribute('data-affil-select')) { affilState(form); }
+  });
+  // The Add select of the territories of a player: each option names the member endpoint of its territory,
+  // which the request takes as its path. With no territory chosen the request does not go out.
+  document.addEventListener('htmx:configRequest', function (e) {
+    var form = e.detail.elt;
+    if (!form.matches || !form.matches('form[data-flagpick]')) { return; }
+    var sel = form.querySelector('[data-flagpick-select]');
+    var opt = sel && sel.options[sel.selectedIndex];
+    if (!opt || !opt.getAttribute('data-action')) { e.preventDefault(); return; }
+    e.detail.path = opt.getAttribute('data-action');
+  });
+  document.addEventListener('change', function (e) {
+    var form = e.target.closest && e.target.closest('form[data-flagpick]');
+    if (!form || !e.target.hasAttribute('data-flagpick-select')) { return; }
+    var opt = e.target.options[e.target.selectedIndex];
+    var submit = form.querySelector('[data-flagpick-submit]');
+    if (submit) { submit.disabled = !opt || !opt.getAttribute('data-action'); }
+    if (opt && opt.getAttribute('data-action')) {
+      form.setAttribute('hx-confirm', form.getAttribute('data-flagpick-what') + ' ' + opt.textContent + '?');
+    }
+  });
+
   // A preset button (data-set="max" data-for="quantity") fills the form field of that name.
   document.addEventListener('click', function (e) {
     var b = e.target.closest('[data-set]');

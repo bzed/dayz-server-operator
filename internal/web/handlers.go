@@ -92,12 +92,23 @@ type listView[T any] struct {
 	Now               time.Time         // for "3 d ago"
 }
 
+// playersView is the player table: the list and the Expansion columns the mod of the instance reports.
+type playersView struct {
+	listView[admin.Player]
+	affilFeatures
+	Cols int // the columns of the table, for the colspan of a panel under a row
+}
+
 func (s *Server) playersFragment(w http.ResponseWriter, r *http.Request) {
 	b, c, inst, ok := s.target(w, r)
 	if !ok {
 		return
 	}
-	v := listView[admin.Player]{Backend: b.Name, Instance: inst}
+	v := playersView{listView: listView[admin.Player]{Backend: b.Name, Instance: inst}}
+	if st, err := c.Status(r.Context(), inst); err == nil {
+		v.affilFeatures = affilOf(st)
+	}
+	v.Cols = v.affilFeatures.Cols()
 	var err error
 	if v.Items, err = c.Players(r.Context(), inst); err != nil {
 		v.Err = err.Error()
@@ -189,6 +200,16 @@ type panelView struct {
 	Expansion         bool          // the mod reports Expansion
 	Rcon              bool          // always false: RCon says to everyone only
 	Cells             []verdictCell // the verdicts of the player, for those who may read the player database
+	affilFeatures
+	Cols int // the columns of the player table, for the colspan of the panel
+
+	// The affiliation forms: each is set only when the person may edit and the mod reports the feature.
+	GroupForm, FactionForm bool
+	Groups                 []api.Group // the groups to move the player to
+	GroupExpect            string      // the group of the render: its id, -1 for none
+	FactionList            []string
+	GUID                   string     // the BI GUID of the player, the key of a territory member
+	Flags                  []api.Base // the territories the player could join
 }
 
 // playerPanel is the action form block for one player; it is loaded on
@@ -201,7 +222,9 @@ func (s *Server) playerPanel(w http.ResponseWriter, r *http.Request) {
 	v := panelView{Backend: b.Name, Instance: inst, Can: canOn(r, inst)}
 	if st, err := c.Status(r.Context(), inst); err == nil {
 		v.Expansion = st.Hello.Has("expansion")
+		v.affilFeatures = affilOf(st)
 	}
+	v.Cols = v.affilFeatures.Cols()
 	players, err := c.Players(r.Context(), inst)
 	if err != nil {
 		v.Err = err.Error()
@@ -220,6 +243,7 @@ func (s *Server) playerPanel(w http.ResponseWriter, r *http.Request) {
 		v.Err = "player is not online"
 	}
 	if v.Player.SteamID != "" {
+		s.affiliationForms(r, c, inst, &v)
 		if d, err := c.PlayerDetail(r.Context(), v.Player.SteamID); err == nil { // without player.history or a history there is nothing to show
 			v.Cells = verdicts(d, b.Name, time.Now())
 		}

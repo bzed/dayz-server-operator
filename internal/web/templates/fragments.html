@@ -3,7 +3,7 @@
 {{define "players"}}
 {{if .Err}}<p class="flash err">{{.Err}}</p>{{else if not .Items}}<p>Nobody online.</p>{{else}}
 <div class="scroll"><table class="players">
-  <thead><tr><th data-sort="text">Name</th><th>Position</th><th data-sort="num">Health</th><th data-sort="num">Ping</th><th></th></tr></thead>
+  <thead><tr><th data-sort="text">Name</th><th>Position</th><th data-sort="num">Health</th><th data-sort="num">Ping</th>{{if .HasGroups}}<th>Group</th>{{end}}{{if .HasFactions}}<th>Faction</th>{{end}}{{if .HasTerritories}}<th>Territories</th>{{end}}<th></th></tr></thead>
   <tbody>
   {{range .Items}}
     <tr id="player-{{.SteamID}}">
@@ -15,6 +15,9 @@
       <td>{{printf "%.0f / %.0f" .X .Z}}</td>
       <td>{{printf "%.0f" .Health}}</td>
       <td>{{.Ping}}</td>
+      {{if $.HasGroups}}<td>{{with .Group}}{{.Name}}{{if .Owner}} (owner){{end}}{{else}}-{{end}}</td>{{end}}
+      {{if $.HasFactions}}<td>{{if .FactionSet}}{{if .Faction}}{{.Faction}}{{else}}-{{end}}{{else}}-{{end}}</td>{{end}}
+      {{if $.HasTerritories}}<td>{{range $i, $t := .Territories}}{{if $i}}, {{end}}<a href="/b/{{$.Backend}}/i/{{$.Instance}}" hx-get="/b/{{$.Backend}}/i/{{$.Instance}}/bases/{{$t.Flag | path}}/panel?cols={{$.Cols}}" hx-target="closest tr" hx-swap="afterend" data-rowpanel title="{{$t.Rank}}">{{if $t.Name}}{{$t.Name}}{{else}}{{$t.Flag}}{{end}}</a>{{else}}-{{end}}</td>{{end}}
       <td><button hx-get="/b/{{$.Backend}}/i/{{$.Instance}}/players/{{.SteamID}}/panel" hx-target="closest tr" hx-swap="afterend" data-rowpanel><i class="fa fa-cog" aria-hidden="true"></i>Actions</button></td>
     </tr>
   {{end}}
@@ -107,7 +110,7 @@
 {{/* The action panel of one territory flag: its members, the member form, Raise, Charge and Destroy. A flag
      without an Expansion territory has no members (vanilla has none), but every action works. */}}
 {{define "bpanel"}}
-<tr class="rowpanel"><td colspan="7">
+<tr class="rowpanel"><td colspan="{{.Cols}}">
 {{if .Err}}<p class="flash err">{{.Err}}</p><button class="quiet" data-close><i class="fa fa-times" aria-hidden="true"></i>Close</button>{{else}}
 {{$flags := printf "/b/%s/i/%s/flags/%s" .Backend .Instance .Base.ID}}
 <div class="panel basepanel">
@@ -134,6 +137,14 @@
     <button title="Add the player to the territory as a plain member"><i class="fa fa-user-plus" aria-hidden="true"></i>Add member</button>
   </form>{{end}}
   {{else}}<p class="mute">The flag has no Expansion territory, so it has no members. Vanilla knows no memberships; raising, charging and destroying work all the same.</p>{{end}}
+  {{if .OwnerForm}}<div class="grp"><span class="gname">Owner</span>
+    <form hx-post="{{$flags}}/owner" hx-target="#panel-flash" data-affil data-affil-what="Change the owner of {{.Base.Territory}}">
+      <span>{{.OwnerName}}</span> becomes
+      <input type="hidden" name="expect" value="{{.OwnerGUID}}">
+      <select name="steam_id" data-affil-select><option value="" selected>{{.OwnerName}}</option>{{range .Candidates}}<option value="{{.SteamID}}">{{.Name}}</option>{{end}}</select>
+      <button data-affil-submit disabled title="The new owner has to be online. The old owner stays a member of the territory."><i class="fa fa-key" aria-hidden="true"></i>Change owner</button>
+    </form>
+  </div>{{end}}
   <div class="grp"><span class="gname">Flag</span>
     <span>
       {{if .Can.Raise}}<button hx-post="{{$flags}}/raise" hx-target="#panel-flash" title="Fill the refresher timer of the flag"><i class="fa fa-flag" aria-hidden="true"></i>Raise flag</button>
@@ -228,7 +239,7 @@
 {{end}}
 
 {{define "panel"}}
-<tr class="rowpanel"><td colspan="5">
+<tr class="rowpanel"><td colspan="{{.Cols}}">
 {{if .Err}}<p class="flash err">{{.Err}}</p><button class="quiet" data-close><i class="fa fa-times" aria-hidden="true"></i>Close</button>{{else}}
 {{$base := printf "/b/%s/i/%s/players/%s" .Backend .Instance .Player.SteamID}}
 <div class="panel playerpanel">
@@ -270,6 +281,33 @@
         <div class="btns"><button type="button" class="quiet" data-dialog-close>Cancel</button><button><i class="fa fa-sign-out" aria-hidden="true"></i>Kick</button></div>
       </form>
     </dialog>{{end}}
+  </div>{{end}}
+  {{if .GroupForm}}<div class="grp"><span class="gname">Group</span>
+    <form hx-post="{{$base}}/group" hx-target="#panel-flash" data-affil data-affil-what="Move {{.Player.Name}}">
+      <input type="hidden" name="expect" value="{{.GroupExpect}}">
+      <select name="group_id" data-affil-select>{{$cur := .GroupExpect}}{{range .Groups}}<option value="{{.ID}}"{{if eq (printf "%d" .ID) $cur}} selected{{end}}>{{.Name}}</option>{{end}}<option value="-1"{{if eq $cur "-1"}} selected{{end}}>No group</option></select>
+      <button data-affil-submit disabled title="Move the player to the chosen group. The group owner cannot be moved."><i class="fa fa-users" aria-hidden="true"></i>Move</button>
+    </form>
+  </div>{{end}}
+  {{if .FactionForm}}<div class="grp"><span class="gname">Faction</span>
+    <form hx-post="{{$base}}/faction" hx-target="#panel-flash" data-affil data-affil-what="Move {{.Player.Name}}">
+      <input type="hidden" name="expect" value="{{.Player.Faction}}">
+      <select name="faction" data-affil-select>{{$f := .Player.Faction}}{{range .FactionList}}<option value="{{.}}"{{if eq . $f}} selected{{end}}>{{.}}</option>{{end}}<option value="none"{{if eq $f ""}} selected{{end}}>No faction</option></select>
+      <button data-affil-submit disabled title="Set the AI faction of the player"><i class="fa fa-flag-o" aria-hidden="true"></i>Set</button>
+    </form>
+  </div>{{end}}
+  {{if and .HasTerritories .Player.Territories}}<div class="grp"><span class="gname">Territories</span>
+    <ul class="memberships">{{range .Player.Territories}}
+      <li>{{if .Name}}{{.Name}}{{else}}{{.Flag}}{{end}} ({{.Rank}}){{if and $.Can.TerritoryEdit (ne .Rank "owner") $.GUID}}
+        <form class="inline" hx-post="/b/{{$.Backend}}/i/{{$.Instance}}/flags/{{.Flag | path}}/members/{{$.GUID | path}}/remove" hx-target="#panel-flash" hx-confirm="Remove {{$.Player.Name}} from {{if .Name}}{{.Name}}{{else}}{{.Flag}}{{end}}? The base stays."><button title="Remove the player from this territory"><i class="fa fa-user-times" aria-hidden="true"></i>Remove</button></form>{{end}}</li>
+    {{end}}</ul>
+  </div>{{end}}
+  {{if and .HasTerritories .Can.TerritoryEdit .Flags}}<div class="grp"><span class="gname">Join</span>
+    <form hx-post="{{$base}}/territory" hx-target="#panel-flash" data-flagpick data-flagpick-what="Add {{.Player.Name}} as a member of">
+      <input type="hidden" name="steam_id" value="{{.Player.SteamID}}">
+      <select data-flagpick-select aria-label="Territory"><option value="" selected>-</option>{{range .Flags}}<option value="{{.ID}}" data-action="/b/{{$.Backend}}/i/{{$.Instance}}/flags/{{.ID | path}}/members">{{.Territory}}</option>{{end}}</select>
+      <button data-flagpick-submit disabled title="Add the player to the territory as a plain member"><i class="fa fa-user-plus" aria-hidden="true"></i>Add</button>
+    </form>
   </div>{{end}}
   {{if .Can.Spawn}}<details class="grp give"><summary><span class="gname">Give</span></summary>
     <form hx-post="{{$base}}/give" hx-target="#panel-flash">
