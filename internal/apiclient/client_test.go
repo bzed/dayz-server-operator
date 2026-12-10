@@ -187,7 +187,10 @@ func TestStream(t *testing.T) {
 
 func TestTileRejectsABadPathAndRelaysTheAnswer(t *testing.T) {
 	c, _, _ := setup(t)
-	_, err := c.Tile(t.Context(), "../x", "metadata.json")
+	bad, err := c.Tile(t.Context(), "../x", "metadata.json")
+	if bad != nil {
+		_ = bad.Body.Close()
+	}
 	require.Error(t, err, "a bad tile path must not be sent")
 	resp, err := c.Tile(t.Context(), "chernarusplus", "metadata.json")
 	require.NoError(t, err)
