@@ -283,7 +283,9 @@ func (s *Server) affiliations(r *http.Request, c *call, steamID string) ([]Affil
 		}
 		p = affiliateHub(hub, c.who.RoleOn(name), []admin.Player{p})[0]
 		a := Affiliation{Instance: name, Group: p.Group, Territories: p.Territories}
-		if live && bool(p.FactionSet) {
+		if !reports(hub, admin.FeatureFactions) {
+			// The mod reports no factions here: neither a live nor a stored one means anything.
+		} else if live && bool(p.FactionSet) {
 			f := p.Faction
 			a.Faction = &f
 		} else if i := slices.IndexFunc(seen, func(f moderation.FactionSeen) bool { return f.Instance == name }); i >= 0 {

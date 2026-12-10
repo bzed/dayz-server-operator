@@ -232,3 +232,19 @@ func TestPlayerDetailAffiliationsOffline(t *testing.T) {
 	require.NotNil(t, a.FactionSeen)
 	require.True(t, seen.Equal(*a.FactionSeen))
 }
+
+func TestPlayerDetailFactionNeedsFeature(t *testing.T) {
+	e, m, _ := playerEnv(t)
+	e.alpha.Sync(admin.SyncRequest{Proto: 1, Hello: true, ModVersion: "0.11.0", World: "chernarusplus",
+		Features: []string{admin.FeatureGroups}, Has: []string{"parties"},
+		Parties: []admin.Party{{ID: 7, Name: "Wolves", Owner: "x", Members: []admin.PartyMember{{GUID: affGUID(t, steamA), Name: "Alice"}}}}})
+	require.NoError(t, m.st.SeenFaction(t.Context(), "alpha", steamA, "West", time.Unix(1700000000, 0).UTC()))
+	c, b := e.do("GET", "/api/v1/players/"+steamA, e.token(RoleOperator, nil, false), "")
+	require.Equal(t, 200, c, "%s", b)
+	var d PlayerDetail
+	require.NoError(t, json.Unmarshal(b, &d))
+	require.Len(t, d.Affiliations, 1)
+	require.NotNil(t, d.Affiliations[0].Group)
+	require.Nil(t, d.Affiliations[0].Faction)
+	require.Nil(t, d.Affiliations[0].FactionSeen)
+}
