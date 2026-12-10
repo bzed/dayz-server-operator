@@ -23,7 +23,9 @@
 # from the Steam workshop) and checks the Expansion notification types of dzo-admin, with a screenshot of each in
 # $DZO_SHOTS_DIR (default: the work directory, kept); it stops after those checks (the player is still choosing a
 # spawn point). It also runs the Expansion virtual garage checks of server_tests (the probe testmods/dzo-garage-probe
-# makes the stored vehicles of a garage JSON this run writes into the mission storage).
+# makes the stored vehicles of a garage JSON this run writes into the mission storage). After the notification checks it
+# runs affiliation_tests: the Expansion groups, AI factions and territory owner of the client player (the probe makes
+# two groups and a territory), and last, with the client stopped, the check that dzo remembers the last faction.
 # --bike-view loads the probe testmods/dzo-client-view on the client and checks, through its DZO-VIEW lines in the
 # client's own script log, that a client sees a moved vehicle at the new place and on the ground: the server's
 # vehicle list only says where the server has it.
@@ -172,6 +174,120 @@ garage_tests() {
 		dzo vehicle delete t1 "$id" >/dev/null 2>&1 || true
 	done
 	unset -f vjson vat
+}
+
+# affiliation_tests: the Expansion groups, AI factions and territory owners of the players (needs --expansion and
+# the client player online; $id is their Steam ID). The probe makes two groups without an online owner
+# ("groups") and a territory owned by the probe's GUID ("territory"); dzo then moves the client player through
+# them. Not tested live: "none" for a player with AI followers (the probe has no follower, so the mod's refusal
+# "the player leads other group members" is not reached; the Go tests cover the API side).
+affiliation_tests() {
+	local s tok probeguid=eefYhIqC5ndgKAdRbn734m97dKO9vzwH9fjYnqr5DXU= wguid=WolvesOwnerWolvesOwnerWolvesOwnerWolvesOwne= out wolves bears tid i f0
+	tok=$(cat "$work/api.token")
+	aget() { curl -s -H "Authorization: Bearer $tok" "http://127.0.0.1:$api/api/v1/$1"; }
+	# pgroup: the id of the client player's group in the players answer, "none" without one.
+	pgroup() { aget instances/t1/players | jq -r --arg id "$id" '.[] | select(.steam_id == $id) | .group.id // "none"'; }
+	# pfaction: the faction of the client player in the players answer: the name, "" for none, "unset" when the mod does not report it.
+	pfaction() { aget instances/t1/players | jq -r --arg id "$id" '.[] | select(.steam_id == $id) | if .faction_set then .faction else "unset" end'; }
+	# waitis <function> <value>: waits (60 s) until the function prints the value.
+	waitis() { local i; for i in $(seq 20); do [ "$("$1")" = "$2" ] && return 0; sleep 3; done; return 1; }
+
+	s=1
+	waitfor 60 "curl -s -H 'Authorization: Bearer $tok' http://127.0.0.1:$api/api/v1/instances/t1/status | jq -e '.hello.features | index(\"expansion_groups\") != null and index(\"expansion_factions\") != null and index(\"territory_owner\") != null' >/dev/null" && s=0
+	verdict "groups: the hello reports expansion_groups, expansion_factions and territory_owner" $s
+
+	# The two groups of the probe, owned by fake BI GUIDs.
+	touch "$tree/profiles/dzo_probe/groups"
+	s=0
+	waitfor 60 "'$work/dzo' player groups t1 --config '$work/config.yaml' --token-file '$work/api.token' | grep -q 'Probe Bears'" || s=1
+	out=$(dzo player groups t1 2>&1) || s=1
+	grep -q 'Probe Wolves' <<<"$out" && grep -q 'Probe Bears' <<<"$out" && grep -q "$wguid" <<<"$out" || { s=1; echo "$out" >&2; }
+	verdict "groups: dzo lists the probe groups" $s
+	wolves=$(aget instances/t1/groups | jq -r '.[] | select(.name == "Probe Wolves") | .id' | head -1)
+	bears=$(aget instances/t1/groups | jq -r '.[] | select(.name == "Probe Bears") | .id' | head -1)
+
+	s=0
+	[ -n "$wolves" ] && [ -n "$bears" ] && [ "$(pgroup)" = none ] || s=1
+	out=$(dzo player group t1 "$id" "${wolves:-0}" --expect 999 2>&1) && s=1
+	grep -q 'group changed meanwhile' <<<"$out" || { s=1; echo "$out" >&2; }
+	sleep 4
+	[ "$(pgroup)" = none ] || s=1
+	verdict "group: a wrong --expect is refused and nothing changes" $s
+	s=0
+	dzo player group t1 "$id" "$wolves" --expect none | grep -q ok || s=1
+	waitis pgroup "$wolves" || s=1
+	verdict "group: the player joins Probe Wolves" $s
+	s=0
+	dzo player group t1 "$id" "$bears" --expect "$wolves" | grep -q ok || s=1
+	waitis pgroup "$bears" || s=1
+	verdict "group: the player moves to Probe Bears" $s
+	s=0
+	dzo player group t1 "$id" none --expect "$bears" | grep -q ok || s=1
+	waitis pgroup none || s=1
+	verdict "group: the player leaves (none)" $s
+
+	# Factions. The mod's refusal "the player leads other group members" (none for a player with AI followers)
+	# is not live-tested: the probe has no follower.
+	f0=$(pfaction)
+	s=0
+	[ "$f0" = "" ] || { s=1; echo "the client player starts with the faction '$f0', not none" >&2; }
+	out=$(dzo player faction t1 "$id" East --expect West 2>&1) && s=1
+	grep -q 'faction changed meanwhile' <<<"$out" || { s=1; echo "$out" >&2; }
+	verdict "faction: a wrong --expect is refused" $s
+	s=0
+	out=$(dzo player faction t1 "$id" NoSuchFaction --expect none 2>&1) && s=1
+	grep -q 'unknown faction' <<<"$out" || { s=1; echo "$out" >&2; }
+	[ "$(pfaction)" = "" ] || s=1
+	verdict "faction: an unknown faction is refused by dzo" $s
+	s=0
+	dzo player faction t1 "$id" East --expect none | grep -q ok || s=1
+	waitis pfaction East || s=1
+	dzo player faction t1 "$id" none --expect East | grep -q ok || s=1
+	waitis pfaction "" || s=1
+	verdict "faction: set East, then none; the players answer shows each" $s
+	# The last faction is East again: the check after the player has left (affiliation_leave_check) reads it.
+	s=0
+	dzo player faction t1 "$id" East --expect none | grep -q ok || s=1
+	waitis pfaction East || s=1
+	verdict "faction: East is set again for the last-faction check" $s
+
+	# Territory owner: the territory of the probe is owned by the probe's GUID; the client player takes it over.
+	touch "$tree/profiles/dzo_probe/territory"
+	s=0
+	for i in $(seq 20); do
+		tid=$(aget instances/t1/map/markers | jq -r '.[] | select(.layer == "Flags") | select([.props[]? | select(.k == "territory" and .v == "Probe Camp")] | length > 0) | .id' | head -1)
+		[ -n "$tid" ] && break
+		sleep 3
+	done
+	[ -n "$tid" ] || s=1
+	out=$(dzo flag owner t1 "${tid:-none}" "$id" --expect "$wguid" 2>&1) && s=1
+	grep -q 'owner changed meanwhile' <<<"$out" || { s=1; echo "$out" >&2; }
+	dzo flag members t1 "${tid:-none}" | grep -q '^owner *probe' || s=1
+	verdict "owner: a wrong --expect is refused" $s
+	s=0
+	out=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $tok" -H 'Content-Type: application/json' \
+		-d "{\"steam_id\":\"76561198000000042\",\"expect\":\"$probeguid\"}" "http://127.0.0.1:$api/api/v1/instances/t1/flags/${tid:-none}/owner")
+	[ "$out" = 409 ] || { s=1; echo "owner of an offline player: HTTP $out" >&2; }
+	dzo flag members t1 "${tid:-none}" | grep -q '^owner *probe' || s=1
+	verdict "owner: an offline new owner is refused by the API" $s
+	s=0
+	dzo flag owner t1 "$tid" "$id" --expect "$probeguid" | grep -q ok || s=1
+	waitfor 60 "'$work/dzo' flag members t1 '$tid' --config '$work/config.yaml' --token-file '$work/api.token' | grep -q '^owner *dzotester'" || s=1
+	dzo flag members t1 "$tid" | grep -q '^member *probe' || s=1
+	[ "$s" = 0 ] || dzo flag members t1 "$tid" >&2
+	verdict "owner: the client player becomes owner of Probe Camp; the old owner (probe) is a member" $s
+}
+
+# affiliation_leave_check: the last faction of the client player (East, set by affiliation_tests) is still there
+# after they left: dzo saved it when it saw it, and the player answer shows it with the time it was seen.
+affiliation_leave_check() {
+	local s=0 tok
+	tok=$(cat "$work/api.token")
+	sleep 12 # the faction recorder saves a faction the next time the players list comes in
+	"$dev/dayz-client-headless.sh" "${exp[@]}" stop "$work/client" >/dev/null 2>&1 || true
+	waitfor 90 "curl -s -H 'Authorization: Bearer $tok' http://127.0.0.1:$api/api/v1/players/$id | jq -e '.affiliations[]? | select(.instance == \"t1\" and .faction == \"East\" and .faction_seen != null)' >/dev/null" || s=1
+	[ "$s" = 0 ] || curl -s -H "Authorization: Bearer $tok" "http://127.0.0.1:$api/api/v1/players/$id" >&2
+	verdict "faction: dzo remembers the last faction after the player leaves" $s
 }
 
 # server_tests: needs the server, dzo serve and the probe, no client.
@@ -1079,6 +1195,9 @@ if [ "$expansion" = 1 ]; then
 	sleep 3
 	"$dev/dayz-client-headless.sh" "${exp[@]}" shot "$work/client" "$shots/07-notification.png" >/dev/null 2>&1 || true
 	verdict "message (notification with Expansion loaded)" $s
+	# The groups, factions and territory owner of the client player; the leave check stops the client, so it is last.
+	affiliation_tests
+	affiliation_leave_check
 	echo "screenshots in $shots"
 	[ -n "${DZO_SHOTS_DIR:-}" ] || keep=1
 	echo "== $pass passed, $fail failed (expansion stage)"
