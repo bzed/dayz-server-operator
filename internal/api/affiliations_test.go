@@ -201,6 +201,8 @@ func TestGroupsList(t *testing.T) {
 	e := newEnv(t)
 	affSync(t, e, allAffFeatures, true)
 	c, b := e.do("GET", affBase+"/groups", e.token(RoleViewer, nil, false), "")
+	require.Equal(t, 403, c, "%s", b)
+	c, b = e.do("GET", affBase+"/groups", e.token(RoleOperator, nil, false), "")
 	require.Equal(t, 200, c, "%s", b)
 	var got []Group
 	require.NoError(t, json.Unmarshal(b, &got))

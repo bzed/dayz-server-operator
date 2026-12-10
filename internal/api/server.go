@@ -313,7 +313,7 @@ func (s *Server) Handler() http.Handler {
 	route("GET "+base+"/instances/{instance}/players", PermView, true, s.players)
 	route("GET "+base+"/instances/{instance}/vehicles", PermView, true, s.vehicles)
 	route("GET "+base+"/instances/{instance}/bases", PermView, true, s.bases)
-	route("GET "+base+"/instances/{instance}/groups", PermView, true, s.groups)
+	route("GET "+base+"/instances/{instance}/groups", PermGroupEdit, true, s.groups)
 	route("GET "+base+"/instances/{instance}/events", PermView, true, func(w http.ResponseWriter, _ *http.Request, c *call) { writeJSON(w, 200, c.hub.Events()) })
 	route("GET "+base+"/instances/{instance}/layers", PermView, true, func(w http.ResponseWriter, _ *http.Request, c *call) {
 		writeJSON(w, 200, filterLayers(c.hub.Layers(), c.role()))

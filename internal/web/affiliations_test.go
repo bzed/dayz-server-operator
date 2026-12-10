@@ -273,11 +273,11 @@ func TestPlayerPageAffiliations(t *testing.T) {
 	require.Contains(t, body, "Camp (member)")
 	require.Contains(t, body, "East")
 
-	// Offline: the last faction dzo saw, with its date.
+	// Offline: the last faction dzo saw, with the date dzo first saw it.
 	require.NoError(t, st.SeenFaction(t.Context(), "alpha", affAlice, "West", time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)))
 	e.hub.Sync(admin.SyncRequest{Proto: 1, Players: []admin.Player{}})
 	_, body, _ = e.get("/b/main/players/" + affAlice)
-	require.Contains(t, body, "West, last seen 2026-12-01")
+	require.Contains(t, body, "West, since 2026-12-01")
 }
 
 func TestAffiliationEscapesNames(t *testing.T) {

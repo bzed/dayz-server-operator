@@ -24,8 +24,8 @@ type Group struct {
 }
 
 // Affiliation is what one instance knows about a player's Expansion group, territories and AI faction.
-// Faction is the live faction of an online player, else the last one dzo saw; FactionSeen is when dzo saw
-// that last faction and is empty for a live one.
+// Faction is the live faction of an online player, else the last one dzo saw; FactionSeen is when dzo first saw
+// the player with that faction and is empty for a live one.
 type Affiliation struct {
 	Instance    string                  `json:"instance"`
 	Group       *admin.PlayerGroup      `json:"group,omitempty"`

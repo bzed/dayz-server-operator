@@ -156,7 +156,7 @@ type affilRow struct {
 }
 
 // affilRows are the rows of the player page: the group, the territories and the faction per instance. An
-// offline player shows the last faction dzo saw and when.
+// offline player shows the last faction dzo saw and since when.
 func affilRows(as []api.Affiliation) []affilRow {
 	var out []affilRow
 	for _, a := range as {
@@ -184,7 +184,7 @@ func affilRows(as []api.Affiliation) []affilRow {
 				row.Faction = "no faction"
 			}
 			if a.FactionSeen != nil {
-				row.Faction += ", last seen " + a.FactionSeen.UTC().Format(time.DateOnly)
+				row.Faction += ", since " + a.FactionSeen.UTC().Format(time.DateOnly)
 			}
 		}
 		out = append(out, row)

@@ -295,7 +295,8 @@ All paths start with ``/api/v1``. Responses are JSON.
        the player belongs to; only for an operator, left out when empty)
    * - ``GET /instances/<i>/groups``
      - the Expansion groups (parties) of the instance, by id: ``id``, ``name``, ``owner`` (the BI GUID of the owner)
-       and ``members`` (``guid``, ``name``, ``rank`` ``owner`` or ``member``). Answers ``409`` when the mod's hello
+       and ``members`` (``guid``, ``name``, ``rank`` ``owner`` or ``member``). Needs the permission ``group.edit``
+       (operators and admins). Answers ``409`` when the mod's hello
        lacks the ``expansion_groups`` feature, ``503`` when it is not connected
    * - ``GET /instances/<i>/vehicles``
      - persistent vehicles: id, kind (``car``, ``motorbike``, ``boat``, ``bicycle`` or ``helicopter``), class, position, health, fuel, crew, and with DayZ Expansion ``owner`` and ``covered``. Four more fields come from dzo's own vehicle records in ``dzo.sqlite``, not from the mod's snapshot: ``last_driver`` (Steam ID) and ``last_driver_name`` of the last player to take the driver's seat, ``last_driven`` (RFC 3339 time of that drive) and ``first_seen`` (when dzo first saw the vehicle). The three driver fields are left out of a vehicle that was never seen driven (``first_seen`` then dates it), and all four are left out when dzo has no record yet or runs without the database. Passengers do not count as drivers. The list and the ``vehicles`` stream event also carry the mod's raw fields ``driver`` (Steam ID of the driver now or last seen), ``driver_name`` and ``driven_ago`` (seconds since that driver was in the seat, ``0`` while somebody is seated; left out when the mod does not report drivers); dzo turns them into the ``last_*`` fields above. The ``vehicles`` stream event does not carry the four fields from the database. A vehicle stored in the Expansion virtual garage (``stored``) reports the garage as the mod sees it: ``stored_by`` (the BI GUID of the player whose garage holds it), ``territory_id``, ``owners`` (BI GUIDs) and ``broken``; the BI GUID is the hashed Steam ID ``PlayerIdentity.GetId()`` reports, not a plain Steam ID. With the player database three more fields resolve those GUIDs to players: ``stored_by_steam_id`` and ``stored_by_name`` of the garage holder, and ``resolved_owners`` (``guid``, ``steam_id`` and ``name`` per owner, in the order of ``owners``); an owner who never connected to these servers has only the ``guid``, and all three are left out without the database. A failing database read answers 500
@@ -569,7 +570,8 @@ nothing and answers ``409`` to the edit calls.
      - the AI faction. For an online player it is the live one. For an offline player it is the last faction dzo saw
        on that instance. An empty string means no faction. Left out when dzo knows none
    * - ``faction_seen``
-     - when dzo saw that last faction (RFC 3339). Left out for a live faction
+     - when dzo first saw the player with this faction (RFC 3339). Only for an offline player; left out for a live
+       faction
 
 Every edit call needs the value the caller saw in ``expect``. The mod compares it with the live value before it
 writes. A page that is out of date gets a refusal, and nothing changes.

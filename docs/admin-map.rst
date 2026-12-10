@@ -537,7 +537,8 @@ operator saw. Each command runs all its checks before its first write. A refusal
      members. Removing the faction would take the player out of that group.
 
   A new faction goes to the AI group of the player. A player without an AI group gets a new one with the
-  faction. The faction none removes the player from the AI group. Expansion saves the faction with the
+  faction. When the player leads an AI group with followers, the faction of the whole group changes, as in
+  Expansion and COT. Only the faction none is refused in that case. The faction none removes the player from the AI group. Expansion saves the faction with the
   character, so a crash of the server before the next save of the character loses the change. With Hardline
   faction persistence, Expansion swaps the reputation of the player to the one of the new faction. This is
   a side effect of the game. dzo does not prevent it.

@@ -493,7 +493,8 @@ Groups, factions and territories of a player
    online``. The mod can also refuse with ``group not found``, ``group is full``, ``the player owns
    their group`` (the owner of a group cannot move to another group or out of it), ``unknown
    faction``, ``the player leads other group members`` (the choice **No faction** is refused for a
-   player whose AI group has other members) and ``no change``.
+   player whose AI group has other members) and ``no change``. Setting a faction on a player who leads an AI
+   group changes the faction of the whole group, as in Expansion and COT.
    The refusal shows as the text of the flash box of the panel. The panel shows the state of the render;
    open it again to see the new state.
 
@@ -654,7 +655,7 @@ Players
    factions or territories, an **Expansion** table lists, for each such instance, the group (``Wolves``,
    with ``(owner)`` for its owner), the territories (``Camp (member)``) and the faction. The faction of
    an online player is the live one. For an offline player the table shows the last faction dzo saw,
-   with the day: ``East, last seen 2026-12-01``. ``no faction`` means that the player had none. From the ban form's data it also shows
+   with the day dzo first saw the player with it: ``East, since 2026-12-01``. ``no faction`` means that the player had none. From the ban form's data it also shows
    where the player was seen (addresses only with ``ip.history``). **Ban…** opens the ban form with the
    player filled in. **Steam profile** opens
    the profile on steamcommunity.com in a new tab. On a phone the three cells stack in the same order. The Steam ID of a ban's
