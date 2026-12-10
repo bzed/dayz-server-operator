@@ -193,7 +193,7 @@ affiliation_tests() {
 	waitis() { local i; for i in $(seq 20); do [ "$("$1")" = "$2" ] && return 0; sleep 3; done; return 1; }
 
 	s=1
-	waitfor 60 "curl -s -H 'Authorization: Bearer $tok' http://127.0.0.1:$api/api/v1/instances/t1/status | jq -e '.hello.features | index(\"expansion_groups\") != null and index(\"expansion_factions\") != null and index(\"territory_owner\") != null' >/dev/null" && s=0
+	waitfor 60 "curl -s -H 'Authorization: Bearer $tok' http://127.0.0.1:$api/api/v1/instances/t1 | jq -e '.hello.features | index(\"expansion_groups\") != null and index(\"expansion_factions\") != null and index(\"territory_owner\") != null' >/dev/null" && s=0
 	verdict "groups: the hello reports expansion_groups, expansion_factions and territory_owner" $s
 
 	# The two groups of the probe, owned by fake BI GUIDs.
@@ -262,18 +262,18 @@ affiliation_tests() {
 	[ -n "$tid" ] || s=1
 	out=$(dzo flag owner t1 "${tid:-none}" "$id" --expect "$wguid" 2>&1) && s=1
 	grep -q 'owner changed meanwhile' <<<"$out" || { s=1; echo "$out" >&2; }
-	dzo flag members t1 "${tid:-none}" | grep -q '^owner *probe' || s=1
+	dzo flag members t1 "${tid:-none}" | grep '^owner *probe' >/dev/null || s=1
 	verdict "owner: a wrong --expect is refused" $s
 	s=0
 	out=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $tok" -H 'Content-Type: application/json' \
 		-d "{\"steam_id\":\"76561198000000042\",\"expect\":\"$probeguid\"}" "http://127.0.0.1:$api/api/v1/instances/t1/flags/${tid:-none}/owner")
 	[ "$out" = 409 ] || { s=1; echo "owner of an offline player: HTTP $out" >&2; }
-	dzo flag members t1 "${tid:-none}" | grep -q '^owner *probe' || s=1
+	dzo flag members t1 "${tid:-none}" | grep '^owner *probe' >/dev/null || s=1
 	verdict "owner: an offline new owner is refused by the API" $s
 	s=0
 	dzo flag owner t1 "$tid" "$id" --expect "$probeguid" | grep -q ok || s=1
-	waitfor 60 "'$work/dzo' flag members t1 '$tid' --config '$work/config.yaml' --token-file '$work/api.token' | grep -q '^owner *dzotester'" || s=1
-	dzo flag members t1 "$tid" | grep -q '^member *probe' || s=1
+	waitfor 60 "'$work/dzo' flag members t1 '$tid' --config '$work/config.yaml' --token-file '$work/api.token' | grep '^owner *dzotester' >/dev/null" || s=1
+	dzo flag members t1 "$tid" | grep '^member *probe' >/dev/null || s=1
 	[ "$s" = 0 ] || dzo flag members t1 "$tid" >&2
 	verdict "owner: the client player becomes owner of Probe Camp; the old owner (probe) is a member" $s
 }
