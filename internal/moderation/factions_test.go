@@ -25,6 +25,18 @@ func TestSeenFactionUpserts(t *testing.T) {
 	require.Equal(t, []FactionSeen{{Instance: "a", Faction: "", SeenAt: t2}}, got)
 }
 
+// TestSeenFactionKeepsTheDateOfAnUnchangedFaction: after a dzo restart the recorder writes every online
+// player again; the date stays when the faction did not change, so "since" keeps its meaning.
+func TestSeenFactionKeepsTheDateOfAnUnchangedFaction(t *testing.T) {
+	s, _ := newStore(t)
+	ctx := t.Context()
+	require.NoError(t, s.SeenFaction(ctx, "a", steamA, "East", t0))
+	require.NoError(t, s.SeenFaction(ctx, "a", steamA, "East", t0.Add(time.Hour)))
+	got, err := s.Factions(ctx, steamA)
+	require.NoError(t, err)
+	require.Equal(t, []FactionSeen{{Instance: "a", Faction: "East", SeenAt: t0}}, got)
+}
+
 func TestSeenFactionRefusesBadInput(t *testing.T) {
 	s, _ := newStore(t)
 	ctx := t.Context()

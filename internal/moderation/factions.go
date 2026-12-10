@@ -24,7 +24,8 @@ func (s *Store) SeenFaction(ctx context.Context, instance, steamID, faction stri
 		return nil
 	}
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO player_factions (instance, steam_id, faction, seen_at) VALUES (?, ?, ?, ?)
-		ON CONFLICT (instance, steam_id) DO UPDATE SET faction = excluded.faction, seen_at = excluded.seen_at`,
+		ON CONFLICT (instance, steam_id) DO UPDATE SET seen_at = CASE WHEN faction = excluded.faction THEN seen_at ELSE excluded.seen_at END,
+			faction = excluded.faction`,
 		instance, steamID, clip(faction, maxFaction), now.Unix()); err != nil {
 		return fmt.Errorf("moderation: seen faction: %w", err)
 	}
