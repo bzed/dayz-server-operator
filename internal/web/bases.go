@@ -12,6 +12,7 @@ import (
 
 	"github.com/bzed/dayz-server-operator/internal/admin"
 	"github.com/bzed/dayz-server-operator/internal/api"
+	"github.com/bzed/dayz-server-operator/internal/moderation"
 )
 
 // basesView is the base list of an instance: its territory flags and its rebuilt houses, with the player who
@@ -46,6 +47,12 @@ type basePanelView struct {
 	Online            []admin.Player // the online players, as the pick list of the member form
 	Err               string
 	Can               can
+	Cols              int // the columns of the table the panel opens in: the base table, or the player table
+	// OwnerForm is set when the person may change the owner and the mod reports it: OwnerGUID is the owner of the
+	// render (the expect field), OwnerName the name shown, and Candidates the online players but the owner.
+	OwnerForm            bool
+	OwnerGUID, OwnerName string
+	Candidates           []admin.Player
 }
 
 // basePanel is the action block for one territory flag, shown under its row of the base table. It is loaded on
@@ -56,7 +63,7 @@ func (s *Server) basePanel(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	v := basePanelView{Backend: b.Name, Instance: inst, Can: canOn(r, inst)}
+	v := basePanelView{Backend: b.Name, Instance: inst, Can: canOn(r, inst), Cols: panelCols(r)}
 	bases, err := c.Bases(r.Context(), inst)
 	if err != nil {
 		v.Err = err.Error()
@@ -75,6 +82,18 @@ func (s *Server) basePanel(w http.ResponseWriter, r *http.Request) {
 			v.Err = err.Error()
 		}
 		v.Online = out
+		if st, err := c.Status(r.Context(), inst); err == nil && affilOf(st, v.Can).HasTerritories && v.Can.TerritoryEdit &&
+			v.Base.Territory != "" && v.Base.Owner != nil && v.Base.Owner.GUID != "" {
+			v.OwnerForm, v.OwnerGUID, v.OwnerName = true, v.Base.Owner.GUID, v.Base.Owner.Name
+			if v.OwnerName == "" {
+				v.OwnerName = v.Base.Owner.GUID
+			}
+			for _, p := range out {
+				if g, err := moderation.DeriveBIGUID(p.SteamID); err != nil || g != v.Base.Owner.GUID {
+					v.Candidates = append(v.Candidates, p)
+				}
+			}
+		}
 	}
 	s.render(w, "bpanel", v)
 }

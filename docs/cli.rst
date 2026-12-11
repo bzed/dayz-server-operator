@@ -245,6 +245,15 @@ installation (default: the local ``serve.listen``). They need the
 
    * - ``dzo player list <instance>``
      - online players
+   * - ``dzo player groups <instance>``
+     - list the Expansion groups with their id, name, and members (rank, name, BI GUID)
+   * - ``dzo player group <instance> <steamid> <group-id|none> --expect <id|none>``
+     - move an online player into an Expansion group. ``none`` takes the player out of every group. ``--expect`` is
+       required: it is the group the player is in now (``none`` for no group). The mod refuses when the player is
+       in another group by now. Nothing is sent without ``--expect``
+   * - ``dzo player faction <instance> <steamid> <name|none> --expect <name|none>``
+     - set the Expansion AI faction of an online player. ``none`` removes the faction. ``--expect`` is required: it
+       is the faction the player has now (``none`` for no faction). A faction name the mod did not list is refused
    * - ``dzo events <instance> [-f] [-n <lines>] [--kind <kind,...>] [--json] [--no-color]``
      - what happens in the game, journalctl style: kills, deaths, joins, building and raids, chat, admin actions.
        Prints the newest ``-n`` events (default 20; the feed is kept over restarts of ``dzo serve``) and exits;
@@ -299,6 +308,10 @@ installation (default: the local ``serve.listen``). They need the
      - add a player to the flag's Expansion territory as a member; the name is the one the player database knows
    * - ``dzo flag member-remove <instance> <id> <guid>``
      - remove a member by their BI GUID (the third column of ``dzo flag members``). The owner cannot be removed
+   * - ``dzo flag owner <instance> <id> <steamid> --expect <guid>``
+     - make an online player the owner of the flag's Expansion territory. ``--expect`` is required: it is the BI GUID
+       of the current owner (``dzo flag members`` shows it). The old owner becomes a member. The mod refuses when the
+       owner is another one by now. Only the new owner has to be online
    * - ``dzo flag destroy <instance> <id> --confirm <name>``
      - delete everything inside the radius of the flag and the flag last, and print how many objects it took on.
        ``--confirm`` is required and has to be the name of the territory, or the id of a flag without a territory;

@@ -31,6 +31,9 @@ type PlayerDetail struct {
 	// FriendsSeen are the player's public Steam friends who also played on these servers (key only).
 	FriendsSeen []moderation.PlayerSummary `json:"friends_seen"`
 	ProfileURL  string                     `json:"profile_url"`
+	// Affiliations are the Expansion group, territories and AI faction of the player on each instance the
+	// caller may view whose mod reports them.
+	Affiliations []Affiliation `json:"affiliations"`
 }
 
 // maxFriendsSeen caps the friends in an answer.
@@ -115,7 +118,7 @@ func (s *Server) player(w http.ResponseWriter, r *http.Request, c *call) (*moder
 
 // detail assembles the answer for a record.
 func (s *Server) detail(r *http.Request, c *call, st *moderation.Store, rec moderation.PlayerRecord) (PlayerDetail, error) {
-	d := PlayerDetail{PlayerRecord: rec, Bans: []moderation.Ban{}, Identities: []moderation.Sighting{}, FriendsSeen: []moderation.PlayerSummary{}, ProfileURL: steamweb.ProfileURL(rec.SteamID)}
+	d := PlayerDetail{PlayerRecord: rec, Bans: []moderation.Ban{}, Identities: []moderation.Sighting{}, FriendsSeen: []moderation.PlayerSummary{}, Affiliations: []Affiliation{}, ProfileURL: steamweb.ProfileURL(rec.SteamID)}
 	restrict(c.who, &d.PlayerSummary)
 	d.PerInstance = slices.DeleteFunc(slices.Clone(d.PerInstance), func(x moderation.PlayerInstance) bool { return !c.who.Can(x.Instance, PermPlayerHistory) })
 	d.Sessions = slices.DeleteFunc(slices.Clone(d.Sessions), func(x moderation.Session) bool { return !c.who.Can(x.Instance, PermPlayerHistory) })
@@ -160,6 +163,9 @@ func (s *Server) detail(r *http.Request, c *call, st *moderation.Store, rec mode
 			restrict(c.who, &f)
 			d.FriendsSeen = append(d.FriendsSeen, f)
 		}
+	}
+	if d.Affiliations, err = s.affiliations(r, c, rec.SteamID); err != nil {
+		return d, err
 	}
 	d.Steam.FriendIDs = nil // the whole list is large and not for the reader; the friends seen here are
 	return d, nil

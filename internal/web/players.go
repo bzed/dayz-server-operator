@@ -264,10 +264,11 @@ type playerView struct {
 	Err         string
 	CanBan      bool
 	ShowAddr    bool
+	Affils      []affilRow // the Expansion group, territories and faction per instance
 }
 
 func (s *Server) playerView(b *Backend, d api.PlayerDetail, now time.Time) playerView {
-	v := playerView{Backend: b.Name, D: d, Cells: verdicts(d, b.Name, now), Facts: steamFacts(d), Now: now}
+	v := playerView{Backend: b.Name, D: d, Cells: verdicts(d, b.Name, now), Facts: steamFacts(d), Now: now, Affils: affilRows(d.Affiliations)}
 	var others []string
 	for _, n := range d.Names {
 		if n.Name != d.Name {

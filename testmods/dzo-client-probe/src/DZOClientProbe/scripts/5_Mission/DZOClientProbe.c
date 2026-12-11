@@ -95,6 +95,21 @@ modded class MissionServer
 			Print("DZO-PROBE territory: " + tflag + " " + tmod);
 		}
 #endif
+#ifdef EXPANSIONMODGROUPS
+		if (FileExist("$profile:dzo_probe/groups"))
+		{
+			DeleteFile("$profile:dzo_probe/groups");
+			// Two Expansion groups without an online owner, each owned by a fake BI GUID.
+			ExpansionPartyModule pmod;
+			CF_Modules<ExpansionPartyModule>.Get(pmod);
+			if (pmod)
+			{
+				int wolves = pmod.DZOProbeCreateParty("Probe Wolves", "WOLF", "WolvesOwnerWolvesOwnerWolvesOwnerWolvesOwne=", "wolf");
+				int bears = pmod.DZOProbeCreateParty("Probe Bears", "BEAR", "BearsOwnerBearsOwnerBearsOwnerBearsOwnerBea=", "bear");
+				Print("DZO-PROBE groups: " + wolves + " " + bears);
+			}
+		}
+#endif
 		if (FileExist("$profile:dzo_probe/rebuild"))
 		{
 			DeleteFile("$profile:dzo_probe/rebuild");

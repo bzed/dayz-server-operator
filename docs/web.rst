@@ -455,6 +455,49 @@ Instance
    or a ban of ours. The player table has no Steam ID column; the
    panel shows it. On a phone the table shows only the name, the health and the actions.
 
+Groups, factions and territories of a player
+   These controls need a ``dzo-admin`` 0.11.0 or newer that reports the feature, and DayZ Expansion with
+   the matching module. Each one shows only when the mod of the instance reports it. An older mod, or an
+   instance without the module, has no column and no control.
+
+   The player table gets up to three columns. **Group** shows the name of the Expansion group of the
+   player, with ``(owner)`` for its owner, and ``-`` for a player in no group (module Groups).
+   **Faction** shows the Expansion AI faction (module AI), and ``-`` for none. **Territories** lists
+   the territories the player belongs to (module Base Building). This column needs a role that sees the territory flags (operator or admin); a viewer sees no Territories column and no territory section, because the flags are hidden from that role. A name opens the panel of its flag
+   under the row, as the Actions button of the Bases list does; the tooltip shows the rank.
+
+   The panel of a player has one section for each module, for a person who may edit:
+
+   * **Group**: a select with every group of the instance, sorted by name, and **No group**. It starts
+     on the group of the player. The **Move** button needs the permission ``group.edit`` (operators and
+     admins).
+   * **Faction**: a select with the factions of the instance, sorted by name, and **No faction**. It
+     starts on the faction of the player. The **Set** button needs ``faction.edit`` (operators and
+     admins). The section shows only when the mod reports a faction for that player.
+   * **Territories**: the territories of the player with the rank, such as ``Camp (member)``. A
+     **Remove** button takes the player out of a territory, except one the player owns. The **Join**
+     select lists the other territories; the **Add** button makes the player a plain member of the one
+     you pick. Both use the member endpoints of the base panel and need ``territory.edit``.
+
+   Nothing changes by accident. The button of a select stays disabled until the selection differs from
+   the value the panel showed. The confirmation names both values, for example ``Move Alice from Wolves
+   to No group?``. The form also sends the value the panel showed, as a hidden ``expect`` field. For a faction, ``expect`` may be empty, because an empty value there means "no faction"; every other field must be present and not empty. The API
+   and the mod compare it with the live value before they write anything. When the group or faction
+   changed in the game since the panel opened, the mod refuses with ``group changed meanwhile`` or
+   ``faction changed meanwhile`` and changes nothing. A form that arrives without a field, or with an
+   empty one, is refused with ``missing <field>``, and the request never reaches the API. The choice
+   **No group** is the value ``-1`` and **No faction** is the value ``none``. Only these exact values
+   mean "none".
+
+   The player must be online. A player who left between the render and the submit gets ``player not
+   online``. The mod can also refuse with ``group not found``, ``group is full``, ``the player owns
+   their group`` (the owner of a group cannot move to another group or out of it), ``unknown
+   faction``, ``the player leads other group members`` (the choice **No faction** is refused for a
+   player whose AI group has other members) and ``no change``. Setting a faction on a player who leads an AI
+   group changes the faction of the whole group, as in Expansion and COT.
+   The refusal shows as the text of the flash box of the panel. The panel shows the state of the render;
+   open it again to see the new state.
+
 The panel of a base
    A flag row has an **Actions** button. It opens a panel under the row, as the player table does. A
    house has no panel. The panel needs a ``dzo-admin`` that reports base actions (0.10.0); an older mod
@@ -472,6 +515,16 @@ The panel of a base
    of the player database. A player who is already a member is refused with ``already a member``. A
    removed player who is online keeps the territory until they reconnect, because Expansion sends a
    membership update only on connect.
+
+   The **Owner** section changes the owner of the territory. It shows for a person with
+   ``territory.edit`` when the mod reports ``territory_owner`` and the territory has an owner. Pick the
+   new owner in the select. It lists the players who are online, except the owner. The new owner must be
+   online; the old owner can be offline. The **Change owner** button stays disabled until you pick a
+   player, and the confirmation says ``Change the owner of Bob's Keep from Robert to Dora?``. The old
+   owner becomes a plain member of the territory. The form sends the BI GUID of the owner the panel
+   showed as ``expect``. When the owner changed in the game since then, the mod refuses with ``owner
+   changed meanwhile``. The mod also refuses with ``flag not found``, ``flag has no territory``,
+   ``new owner not online`` and ``no change``.
 
    A flag without an Expansion territory has no members: vanilla knows no memberships. The panel says
    so, and shows the other buttons all the same.
@@ -513,7 +566,7 @@ The panel of a base
    standing and the base half gone; run **Destroy…** again then.
 
    The buttons follow the role: an operator raises, charges and edits members
-   (``territory.edit``), and only an admin destroys a base (``base.destroy``). The API checks every
+   and the owner (``territory.edit``), and only an admin destroys a base (``base.destroy``). The API checks every
    action again, so a forged request gets its 403.
 
 Events
@@ -598,7 +651,11 @@ Players
    **Check now** asks BattlEye and Steam again and swaps the row (once per 10 minutes per player).
    dzo otherwise refreshes the answers in the background (:ref:`player-history`). Below the row
    are the instances played with first and last day,
-   sessions and time, the names and the newest 50 sessions. From the ban form's data it also shows
+   sessions and time, the names and the newest 50 sessions. When an instance reports Expansion groups,
+   factions or territories, an **Expansion** table lists, for each such instance, the group (``Wolves``,
+   with ``(owner)`` for its owner), the territories (``Camp (member)``) and the faction. The faction of
+   an online player is the live one. For an offline player the table shows the last faction dzo saw,
+   with the day dzo first saw the player with it: ``East, since 2026-12-01``. ``no faction`` means that the player had none. From the ban form's data it also shows
    where the player was seen (addresses only with ``ip.history``). **Ban…** opens the ban form with the
    player filled in. **Steam profile** opens
    the profile on steamcommunity.com in a new tab. On a phone the three cells stack in the same order. The Steam ID of a ban's

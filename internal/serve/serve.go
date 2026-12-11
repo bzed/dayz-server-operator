@@ -23,6 +23,7 @@ import (
 	"github.com/bzed/dayz-server-operator/internal/api"
 	"github.com/bzed/dayz-server-operator/internal/backup"
 	"github.com/bzed/dayz-server-operator/internal/config"
+	"github.com/bzed/dayz-server-operator/internal/factions"
 	"github.com/bzed/dayz-server-operator/internal/geoip"
 	"github.com/bzed/dayz-server-operator/internal/killfeed"
 	"github.com/bzed/dayz-server-operator/internal/moderation"
@@ -330,6 +331,11 @@ func Run(ctx context.Context, cfg *config.Config, o Options) error {
 	srec := &structures.Recorder{Store: store, Logf: logf, Forget: forget.get}
 	defer func() { scancel(); srec.Wait() }()
 	srec.Set(sctx, structures.FromRegistry(reg), reg.Names())
+	// The last Expansion faction of each player, from the player lists. Stopped before the store closes.
+	fctx, fcancel := context.WithCancel(ctx)
+	frec := &factions.Recorder{Store: store, Logf: logf}
+	defer func() { fcancel(); frec.Wait() }()
+	frec.Set(fctx, factions.FromRegistry(reg), reg.Names())
 	apiSrv := api.New(cfg.Serve.Installation, o.Version, reg, api.NewTokenStore(APITokens(cfg)), audit)
 	apiSrv.Moderation = svc
 	apiSrv.Vehicles = store
@@ -420,6 +426,7 @@ func Run(ctx context.Context, cfg *config.Config, o Options) error {
 			forget.set(cfg, t)
 			vrec.Set(vctx, vehicles.FromRegistry(reg), reg.Names())
 			srec.Set(sctx, structures.FromRegistry(reg), reg.Names())
+			frec.Set(fctx, factions.FromRegistry(reg), reg.Names())
 			reg.LogTokens()
 			logf("site reloaded")
 		case err := <-errc:

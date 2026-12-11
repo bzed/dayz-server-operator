@@ -6,6 +6,7 @@ package apiclient_test
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
@@ -186,7 +187,10 @@ func TestStream(t *testing.T) {
 
 func TestTileRejectsABadPathAndRelaysTheAnswer(t *testing.T) {
 	c, _, _ := setup(t)
-	_, err := c.Tile(t.Context(), "../x", "metadata.json")
+	bad, err := c.Tile(t.Context(), "../x", "metadata.json")
+	if bad != nil {
+		_ = bad.Body.Close()
+	}
 	require.Error(t, err, "a bad tile path must not be sent")
 	resp, err := c.Tile(t.Context(), "chernarusplus", "metadata.json")
 	require.NoError(t, err)
@@ -315,4 +319,30 @@ func TestDestroyBaseRefused(t *testing.T) {
 	_, err := c.DestroyBase(t.Context(), "alpha", "f1", "bob's keep")
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "confirm does not match the territory name")
+}
+
+// The group body carries the id and the expected group as the API reads them: -1 and "7" are values, not gaps.
+func TestSetPlayerGroupSendsBody(t *testing.T) {
+	var path string
+	var body map[string]any
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path = r.URL.Path
+		body = nil
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		_, _ = w.Write([]byte(`{"id":"c1","ok":true}`))
+	}))
+	defer ts.Close()
+	c := apiclient.New(ts.URL, "tok")
+	r, err := c.SetPlayerGroup(t.Context(), "alpha", "76561198000000001", -1, "7")
+	require.NoError(t, err)
+	require.True(t, r.OK)
+	require.Equal(t, "/api/v1/instances/alpha/players/76561198000000001/group", path)
+	require.Equal(t, map[string]any{"group_id": float64(-1), "expect": "7"}, body)
+	_, err = c.SetPlayerFaction(t.Context(), "alpha", "76561198000000001", "", "East")
+	require.NoError(t, err)
+	require.Equal(t, map[string]any{"faction": "", "expect": "East"}, body, "an empty faction is sent, it means none")
+	_, err = c.SetTerritoryOwner(t.Context(), "alpha", "f1", "76561198000000002", "guid")
+	require.NoError(t, err)
+	require.Equal(t, "/api/v1/instances/alpha/flags/f1/owner", path)
+	require.Equal(t, map[string]any{"steam_id": "76561198000000002", "expect": "guid"}, body)
 }

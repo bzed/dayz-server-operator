@@ -61,6 +61,8 @@ type Hello struct {
 	Since      time.Time `json:"since"`
 	// Features lists what the mod can do beyond the basics; "expansion" when Expansion is loaded.
 	Features []string `json:"features,omitempty"`
+	// Factions lists the Expansion AI faction names of the instance (with expansion_factions).
+	Factions []string `json:"factions,omitempty"`
 }
 
 // Has reports whether the mod announced feature. A nil Hello has none.
@@ -132,19 +134,21 @@ type Hub struct {
 	sentRestart time.Time
 	sentClock   string
 	// wantTypes asks the mod to send the class list again from the start.
-	wantTypes bool
-	gameTime  string
-	players   []Player
-	vehicles  []Vehicle
-	markers   []Marker
-	layers    []Layer
-	events    []Event
-	types     typeList
-	vtypes    typeList
-	queue     []*pending
-	byID      map[string]*pending
-	subs      map[chan StreamEvent]struct{}
-	files     fileMarkers
+	wantTypes  bool
+	gameTime   string
+	players    []Player
+	vehicles   []Vehicle
+	markers    []Marker
+	layers     []Layer
+	events     []Event
+	parties    []Party
+	hasParties bool
+	types      typeList
+	vtypes     typeList
+	queue      []*pending
+	byID       map[string]*pending
+	subs       map[chan StreamEvent]struct{}
+	files      fileMarkers
 	// feed is the ring of the newest FeedKeep events, feedID the last ID given, lastSeq the last mod
 	// sequence number stored (a resend is not stored twice).
 	feed    []FeedEvent
@@ -171,7 +175,7 @@ func (h *Hub) Sync(req SyncRequest) SyncReply {
 	now := h.now()
 	h.lastSeen = now
 	if h.hello == nil || req.Hello {
-		h.hello = &Hello{ModVersion: req.ModVersion, Proto: req.Proto, World: req.World, Since: now, Features: req.Features}
+		h.hello = &Hello{ModVersion: req.ModVersion, Proto: req.Proto, World: req.World, Since: now, Features: req.Features, Factions: req.Factions}
 		h.emit("status", h.statusLocked())
 	}
 	if slices.Contains(req.Has, "clock") && req.Clock >= 0 && req.Clock < 24*60 {
@@ -219,6 +223,9 @@ func (h *Hub) Sync(req SyncRequest) SyncReply {
 	if req.Events != nil {
 		h.events = req.Events
 		h.emit("events", append([]Event(nil), h.events...))
+	}
+	if slices.Contains(req.Has, "parties") {
+		h.parties, h.hasParties = req.Parties, true
 	}
 	if req.Types != nil {
 		if !h.types.add(*req.Types) {
@@ -300,6 +307,22 @@ func validBIGUID(s string) bool {
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(s[:43])
 	return err == nil && len(raw) == 32
+}
+
+// Parties returns a copy of the Expansion parties the mod reported last, and false until a sync listed
+// "parties" (a mod without Expansion groups never does).
+func (h *Hub) Parties() ([]Party, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.hasParties {
+		return nil, false
+	}
+	out := make([]Party, len(h.parties))
+	for i, p := range h.parties {
+		p.Members = slices.Clone(p.Members)
+		out[i] = p
+	}
+	return out, true
 }
 
 // linkVehiclesLocked sets Player.Vehicle from the vehicles' occupants.
@@ -743,10 +766,82 @@ func (h *Hub) validate(c *Command) error {
 		if len(c.Text) > maxFeedName {
 			return errors.New("admin: the confirmation is longer than 64 bytes")
 		}
+	case KindPlayerGroupSet:
+		if err := h.needFeature(c, FeatureGroups); err != nil {
+			return err
+		}
+		if !validSteamID(c.SteamID) {
+			return fmt.Errorf("admin: %s needs the steam_id of the player, and %q is none", c.Kind, c.SteamID)
+		}
+		if c.GroupID < -1 {
+			return fmt.Errorf("admin: %s needs a group_id of -1 (none) or a group id", c.Kind)
+		}
+		if err := need("expect", c.Expect); err != nil {
+			return err
+		}
+		expect, err := strconv.Atoi(c.Expect)
+		if err != nil || expect < -1 {
+			return fmt.Errorf("admin: %s expect must be the group id the operator saw (-1 for none), not %q", c.Kind, c.Expect)
+		}
+		if expect == c.GroupID {
+			return fmt.Errorf("admin: %s would make no change", c.Kind)
+		}
+	case KindPlayerFactionSet:
+		if err := h.needFeature(c, FeatureFactions); err != nil {
+			return err
+		}
+		if !validSteamID(c.SteamID) {
+			return fmt.Errorf("admin: %s needs the steam_id of the player, and %q is none", c.Kind, c.SteamID)
+		}
+		factions := h.factions()
+		for _, f := range []string{c.Faction, c.Expect} {
+			if f != "" && !slices.Contains(factions, f) {
+				return fmt.Errorf("admin: unknown faction %q", f)
+			}
+		}
+		if c.Faction == c.Expect {
+			return fmt.Errorf("admin: %s would make no change", c.Kind)
+		}
+	case KindTerritoryOwnerSet:
+		if err := h.needFeature(c, FeatureTerritoryOwner); err != nil {
+			return err
+		}
+		if err := need("flag", c.Flag); err != nil {
+			return err
+		}
+		if !validBIGUID(c.GUID) {
+			return fmt.Errorf("admin: %s needs the guid of the new owner (a BI GUID), and %q is none", c.Kind, c.GUID)
+		}
+		if !validBIGUID(c.Expect) {
+			return fmt.Errorf("admin: %s expect must be the BI GUID of the current owner, not %q", c.Kind, c.Expect)
+		}
+		if c.GUID == c.Expect {
+			return fmt.Errorf("admin: %s would make no change", c.Kind)
+		}
 	default:
 		return fmt.Errorf("admin: unknown command kind %q", c.Kind)
 	}
 	return nil
+}
+
+// needFeature refuses a command whose hello feature the mod did not announce.
+func (h *Hub) needFeature(c *Command, feature string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.hello.Has(feature) {
+		return fmt.Errorf("admin: the dzo-admin mod of this instance does not report %s, so %s is not available", feature, c.Kind)
+	}
+	return nil
+}
+
+// factions returns the faction names the mod announced.
+func (h *Hub) factions() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.hello == nil {
+		return nil
+	}
+	return h.hello.Factions
 }
 
 func (h *Hub) checkClass(name string, list *typeList) error {

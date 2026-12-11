@@ -29,6 +29,7 @@ func FuzzSyncBody(f *testing.F) {
 	f.Add(`{"protocol":1,"has":["feed"],"feed":[{"seq":1,"kind":"kill","name":"a","ai":1,"has_pos":true,"x":1.5,"distance":12}]}`)
 	f.Add(`{"has":["players"],"feed":[{"seq":-3}]}`)
 	f.Add(`{"feed":[{"seq":2,"ai":"x"}]}`)
+	f.Add(`{"hello":true,"features":["expansion_groups","expansion_factions","territory_owner"],"factions":["East","West"],"has":["players","parties"],"players":[{"steam_id":"76561198000000001","faction":"East","faction_set":true}],"parties":[{"id":3,"name":"A","owner":"mF_Wg3Kb36jaNjTWf9B_iQQzAsqyHEXsppQOVEXBBWE=","members":[{"guid":"x","name":"Ann"}]}]}`)
 	f.Fuzz(func(t *testing.T, body string) {
 		var req SyncRequest
 		if json.Unmarshal([]byte(body), &req) != nil {

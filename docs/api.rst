@@ -288,7 +288,16 @@ All paths start with ``/api/v1``. Responses are JSON.
    * - ``GET /instances/<i>``
      - one instance's state, with ``next_restart`` when the instance has a ``restarts.schedule``
    * - ``GET /instances/<i>/players``
-     - online players: Steam ID, name, position, health, ping, vehicle
+     - online players: Steam ID, name, position, health, ping, vehicle. With Expansion, three more fields
+       (see :ref:`affiliations`): ``faction`` with ``faction_set`` (the AI faction; ``faction_set`` is false when the
+       mod does not report it), ``group`` (``id``, ``name``, ``owner``; left out when the player is in no group or
+       the mod has no ``expansion_groups`` feature) and ``territories`` (``flag``, ``name``, ``rank`` per territory
+       the player belongs to; only for an operator, left out when empty)
+   * - ``GET /instances/<i>/groups``
+     - the Expansion groups (parties) of the instance, by id: ``id``, ``name``, ``owner`` (the BI GUID of the owner)
+       and ``members`` (``guid``, ``name``, ``rank`` ``owner`` or ``member``). Needs the permission ``group.edit``
+       (operators and admins). Answers ``409`` when the mod's hello
+       lacks the ``expansion_groups`` feature, ``503`` when it is not connected
    * - ``GET /instances/<i>/vehicles``
      - persistent vehicles: id, kind (``car``, ``motorbike``, ``boat``, ``bicycle`` or ``helicopter``), class, position, health, fuel, crew, and with DayZ Expansion ``owner`` and ``covered``. Four more fields come from dzo's own vehicle records in ``dzo.sqlite``, not from the mod's snapshot: ``last_driver`` (Steam ID) and ``last_driver_name`` of the last player to take the driver's seat, ``last_driven`` (RFC 3339 time of that drive) and ``first_seen`` (when dzo first saw the vehicle). The three driver fields are left out of a vehicle that was never seen driven (``first_seen`` then dates it), and all four are left out when dzo has no record yet or runs without the database. Passengers do not count as drivers. The list and the ``vehicles`` stream event also carry the mod's raw fields ``driver`` (Steam ID of the driver now or last seen), ``driver_name`` and ``driven_ago`` (seconds since that driver was in the seat, ``0`` while somebody is seated; left out when the mod does not report drivers); dzo turns them into the ``last_*`` fields above. The ``vehicles`` stream event does not carry the four fields from the database. A vehicle stored in the Expansion virtual garage (``stored``) reports the garage as the mod sees it: ``stored_by`` (the BI GUID of the player whose garage holds it), ``territory_id``, ``owners`` (BI GUIDs) and ``broken``; the BI GUID is the hashed Steam ID ``PlayerIdentity.GetId()`` reports, not a plain Steam ID. With the player database three more fields resolve those GUIDs to players: ``stored_by_steam_id`` and ``stored_by_name`` of the garage holder, and ``resolved_owners`` (``guid``, ``steam_id`` and ``name`` per owner, in the order of ``owners``); an owner who never connected to these servers has only the ``guid``, and all three are left out without the database. A failing database read answers 500
    * - ``GET /instances/<i>/events``
@@ -401,6 +410,33 @@ Acting
    * - ``DELETE /instances/<i>/flags/<id>/members/<guid>``
      - ``operator`` (``territory.edit``)
      - remove a member of the territory by their BI GUID (44 characters of URL-safe base64). The owner (rank ``admin``) cannot be removed: the mod answers ``422`` ``the owner cannot be removed``, and ``not a member`` for a GUID that is none. Same ``409`` and ``503`` as ``charge``
+   * - ``POST /instances/<i>/players/<steamid>/group`` ``{"group_id", "expect"}``
+     - ``operator`` (``group.edit``)
+     - move an online player into the Expansion group ``group_id``, or out of every group with ``-1``. ``expect`` is
+       the group the caller saw, as a string (``"7"``, or ``"-1"`` for none). The mod checks it before it writes and
+       refuses with ``422`` when the player is in another group by now. Both fields are required: a body without
+       ``group_id`` or ``expect`` answers ``400`` ``missing group_id`` or ``missing expect``, and nothing is queued.
+       A missing ``group_id`` never means ``0``. The call answers ``409`` ``player not online`` for a Steam ID that is
+       not in the player list, and ``409`` when the mod's hello lacks ``expansion_groups``. A group id below ``-1``, an
+       ``expect`` that is no number, and a change to the group the player is in already answer ``400``. Same ``503``
+       as ``charge``. Audited as ``player.group``
+   * - ``POST /instances/<i>/players/<steamid>/faction`` ``{"faction", "expect"}``
+     - ``operator`` (``faction.edit``)
+     - set the Expansion AI faction of an online player. ``"faction": ""`` removes the faction. ``expect`` is the
+       faction the caller saw (``""`` for none). Both fields are required, and an empty string is a value: a body
+       without ``faction`` answers ``400`` ``missing faction``, one without ``expect`` ``400`` ``missing expect``.
+       A name the mod did not list in its hello, and a change to the faction the player has already, answer
+       ``400``. The mod refuses with ``422`` when the faction changed meanwhile. Same ``409`` as ``group``, with the
+       ``expansion_factions`` feature. Audited as ``player.faction``
+   * - ``POST /instances/<i>/flags/<id>/owner`` ``{"steam_id", "expect"}``
+     - ``operator`` (``territory.edit``)
+     - make an online player the owner of the territory of a flag. dzo derives the BI GUID from ``steam_id``. ``expect``
+       is the BI GUID of the owner the caller saw. The old owner becomes a plain member, and the mod refuses with
+       ``422`` when the owner changed meanwhile. Both fields are required (``400`` ``missing steam_id`` or
+       ``missing expect``). A Steam ID that is not one, an ``expect`` that is no BI GUID, and the owner who is the
+       owner already answer ``400``. ``409`` ``player not online`` when the new owner is not in the player list; only
+       the new owner has to be online. ``409`` when the mod's hello lacks ``territory_owner``. Audited as
+       ``territory.owner``
    * - ``POST /instances/<i>/flags/<id>/destroy`` ``{"confirm"}``
      - ``admin`` (``base.destroy``)
      - delete everything in scope inside the radius of the flag (as for ``charge``) and the flag last: loose items and containers, dead bodies, vehicles without crew, the parts of the base, and, from dzo-admin 0.10.1, the attachments and the built parts of rebuildable houses (the houses stay). ``confirm`` has to be the name of the territory, or the id of the flag when it has no territory, with surrounding spaces ignored: anything else answers ``400`` ``confirm does not match the territory name`` or ``confirm does not match the flag id``, and an unknown flag ``404``. The call answers at once with ``destroying N objects``; the mod then deletes 20 objects a second and reports the end as a ``base_destroyed`` event (see :ref:`event-feed`). A flag that is already being destroyed answers ``422`` ``already being destroyed``. Same ``409`` and ``503`` as ``charge``
@@ -506,6 +542,39 @@ The kinds:
      - an action of an operator that changes the world, from the audit log: teleport, spawn, vehicle and flag actions, kill, heal and fix gear, and kicks and bans (create, edit, revoke) with their reasons. Messages (private and broadcast), evidence and lookups are not in the feed, because the feed needs only ``view``. They stay in the audit log (``audit.view``). A ban shows only on the feed of its instance; a ban on more than one instance, or a global ban, is only in the audit log
    * - ``dropped``
      - the mod's buffer overflowed; ``text`` is the number of events lost
+
+.. _affiliations:
+
+Groups, factions and territories of a player
+--------------------------------------------
+
+With DayZ Expansion, dzo-admin reports the groups (parties), the AI factions and the territory owners. The
+instance lists and the player detail show them. The mod announces each part in its hello:
+``expansion_groups``, ``expansion_factions`` and ``territory_owner``. An instance without the feature shows
+nothing and answers ``409`` to the edit calls.
+
+``affiliations`` in ``GET /players/<steamid>`` has one item per instance. Each item has:
+
+.. list-table::
+   :widths: 25 75
+
+   * - ``instance``
+     - the instance name
+   * - ``group``
+     - ``id``, ``name`` and ``owner`` (true when the player owns the group). Left out when the player is in no group
+   * - ``territories``
+     - ``flag``, ``name`` and ``rank`` (``owner``, ``moderator`` or ``member``) of each territory the player
+       belongs to. dzo matches the player by the BI GUID in the member lists. Only a caller with the ``operator``
+       role sees it, as for the bases list
+   * - ``faction``
+     - the AI faction. For an online player it is the live one. For an offline player it is the last faction dzo saw
+       on that instance. An empty string means no faction. Left out when dzo knows none
+   * - ``faction_seen``
+     - when dzo first saw the player with this faction (RFC 3339). Only for an offline player; left out for a live
+       faction
+
+Every edit call needs the value the caller saw in ``expect``. The mod compares it with the live value before it
+writes. A page that is out of date gets a refusal, and nothing changes.
 
 .. _bases:
 
@@ -646,7 +715,9 @@ bans that apply to its instances.
        said, our bans that name the player (``bans``), where the player was seen (``identities``, addresses only with
        ``ip.history``), the Steam friends who also played here (``friends_seen``, at most 10) and the Steam ``profile_url``.
        Every player carries both GUIDs next to the Steam ID: ``guid`` (BattlEye's) and ``bi_guid`` (the hashed Steam ID the
-       game reports, what DayZ Expansion knows players by)
+       game reports, what DayZ Expansion knows players by). ``affiliations`` lists, for each instance you may view
+       whose mod reports Expansion groups, factions or territory owners, what that instance says about the player
+       (see :ref:`affiliations`)
    * - ``POST /players/<steamid>/lookup``
      - ``moderator`` (``player.history``)
      - ask BattlEye and Steam about the player now and answer the fresh record (audited as ``player.lookup``). ``429`` for a

@@ -94,6 +94,8 @@ func newPlayerCmd() *cobra.Command {
 		},
 	})
 
+	cmd.AddCommand(newPlayerAffiliationCmds(&t)...)
+
 	var style, notifyType, title string
 	var seconds int
 	msg := &cobra.Command{
@@ -457,7 +459,25 @@ func newFlagCmd() *cobra.Command {
 		},
 	}
 	destroy.Flags().StringVar(&confirm, "confirm", "", "the name of the territory, or the id of a flag without one")
-	cmd.AddCommand(raise, charge, members, memberAdd, memberRemove, destroy)
+	var expectOwner string
+	owner := &cobra.Command{
+		Use: "owner <instance> <id> <steamid> --expect <guid>", Args: cobra.ExactArgs(3),
+		Short: "Make an online player the owner of an Expansion territory: --expect is the BI GUID of the current owner (see `dzo flag members`); the old owner becomes a member",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c, err := t.client()
+			if err != nil {
+				return err
+			}
+			r, err := c.SetTerritoryOwner(ctxOf(cmd), args[0], args[1], args[2], expectOwner)
+			if err != nil {
+				return err
+			}
+			return printResult(cmd, r)
+		},
+	}
+	owner.Flags().StringVar(&expectOwner, "expect", "", "the BI GUID of the current owner (required)")
+	_ = owner.MarkFlagRequired("expect") // the flag is defined on the line above
+	cmd.AddCommand(raise, charge, members, memberAdd, memberRemove, owner, destroy)
 	return cmd
 }
 

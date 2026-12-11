@@ -100,6 +100,15 @@
     <tbody>{{range $d.Sessions}}<tr><td>{{.Instance}}</td><td>{{.Name}}</td><td>{{.Start.UTC.Format "2006-01-02 15:04"}}</td><td>{{if .End}}{{.End.UTC.Format "2006-01-02 15:04"}}{{else}}now{{end}}</td></tr>{{end}}</tbody>
   </table></div>
 </section>
+{{if .Affils}}
+<section>
+  <h2><i class="fa fa-users" aria-hidden="true"></i>Expansion</h2>
+  <div class="scroll"><table>
+    <thead><tr><th>Instance</th><th>Group</th><th>Territories</th><th>Faction</th></tr></thead>
+    <tbody>{{range .Affils}}<tr><td><a href="/b/{{$.Backend}}/i/{{.Instance}}">{{.Instance}}</a></td><td>{{.Group}}</td><td>{{.Territories}}</td><td>{{.Faction}}</td></tr>{{end}}</tbody>
+  </table></div>
+</section>
+{{end}}
 {{if $d.Identities}}
 <section>
   <h2><i class="fa fa-globe" aria-hidden="true"></i>Seen with</h2>
