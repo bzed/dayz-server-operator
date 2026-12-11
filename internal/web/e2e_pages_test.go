@@ -6,6 +6,7 @@
 package web
 
 import (
+	"net/url"
 	"testing"
 	"time"
 
@@ -16,11 +17,28 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestE2EPagesLoadWithoutErrors(t *testing.T) {
-	e := newEnv(t, api.RoleAdmin)
+// allPages are the pages a person reaches from the navigation, a player and a ban of pagesEnv included.
+var allPages = []string{
+	"/", "/account", "/b/main/i/alpha", "/b/main/i/alpha/map", "/b/main/i/alpha/events", "/b/main/audit",
+	"/b/main/players", "/b/main/players/" + webSteam, "/b/main/bans", "/b/main/bans/new", "/b/main/bans/1",
+}
+
+// pagesEnv is an admin's environment with the built-in assets, a known player and ban #1, so every page of
+// allPages has content.
+func pagesEnv(t *testing.T) *env {
+	t.Helper()
+	e, st, _ := playerSetup(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
+	seedPlayer(t, st, webSteam, "Fritz", time.Now().Add(-time.Hour))
+	code, body := e.postForm("/b/main/bans", url.Values{"steam_id": {webSteam}, "reason": {"aimbot"}, "duration": {"permanent"}, "scope": {"global"}}, true)
+	require.Equal(t, 200, code, "create: %s", body)
+	return e
+}
+
+func TestE2EPagesLoadWithoutErrors(t *testing.T) {
+	e := pagesEnv(t)
 	b := newBrowser(t)
-	for _, p := range []string{"/", "/b/main/i/alpha", "/b/main/i/alpha/map", "/b/main/i/alpha/events", "/b/main/audit", "/b/main/bans", "/b/main/bans/new"} {
+	for _, p := range allPages {
 		b.run(t, chromedp.Navigate(e.url(p)), chromedp.WaitReady("body"))
 	}
 	// the collector's cleanup fails the test on any console error, exception or CSP report
@@ -71,11 +89,10 @@ func TestE2ESwitcherOpensAndReachesAnInstance(t *testing.T) {
 }
 
 func TestE2ENoHorizontalScrollOnAPhone(t *testing.T) {
-	e := newEnv(t, api.RoleAdmin)
-	useRealAssets(t, e.assets)
+	e := pagesEnv(t)
 	b := newBrowser(t)
 	b.run(t, chromedp.EmulateViewport(360, 740))
-	for _, p := range []string{"/", "/b/main/i/alpha", "/b/main/i/alpha/map", "/b/main/i/alpha/events", "/b/main/bans"} {
+	for _, p := range allPages {
 		var w int
 		b.run(t, chromedp.Navigate(e.url(p)), chromedp.WaitReady("body"), chromedp.Evaluate(`document.documentElement.scrollWidth`, &w))
 		require.LessOrEqual(t, w, 360, p)
