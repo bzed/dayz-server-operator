@@ -1,3 +1,52 @@
+dayz-server-operator (0.11.0-1) trixie; urgency=medium
+
+  * Expansion affiliations: the players table and the player panel show
+    the Expansion group, the AI faction and the territories of a player.
+    They show only when dzo-admin reports the Expansion module. Groups
+    and territories also show for offline players. The faction shows as
+    dzo last saw it, with the date since when. Operators and admins
+    change the group and the faction of an online player (new
+    permissions group.edit and faction.edit) and the owner of a
+    territory (territory.edit; the new owner must be online, the old
+    owner stays as a plain member). Each change carries the value that
+    the operator saw, and dzo-admin refuses it when the value changed
+    meanwhile, so dzo never changes an affiliation by accident. New
+    routes .../players/<steamid>/group, .../faction, .../flags/<id>/owner
+    and GET .../groups; new commands dzo player group, faction and groups
+    and dzo flag owner. This needs dzo-admin 0.11.0.
+  * Base actions: the bases table has a panel per flag. It lists the
+    members of an Expansion territory, adds a member by Steam ID and
+    removes one (not the owner), raises the flag and charges every
+    codelock in the radius. An admin can destroy a base after typing the
+    territory name or the flag id. The mod deletes 20 objects per second
+    and the flag last, and the feed reports base_destroyed. A destroy
+    never deletes map buildings, living things, occupied vehicles,
+    bodies of connected players or items that a player picked up during
+    the destroy. It clears what players built on a rebuildable house and
+    keeps the house and the lock of a map bunker. New permissions
+    territory.edit (operator, admin) and base.destroy (admin); new
+    commands dzo flag charge, members, member-add, member-remove and
+    destroy --confirm.
+  * Mission source: dzo mission update and --update-pristine show the old
+    and the new source and every changed file; --dry-run installs
+    nothing. dzo records the source in servermpmissions/<map>.source.json
+    and dzo mission status shows it. mission_source.install: true copies
+    the mission from the installed server build. BREAKING:
+    mission_source.path must stay inside the checkout; an absolute path,
+    ".." or a symlink fails validation. A git URL that starts with "-" is
+    refused. The site repository quotes the deploy key path and ignores
+    an inherited GIT_SSH or GIT_SSH_COMMAND when a deploy key is set.
+  * dzo-admin 0.10.0, 0.10.1 and 0.11.0 change the packaged PBO. The mod
+    carries out the base actions and destroys a base in batches (0.10.0),
+    clears rebuildable houses and keeps the bunker lock (0.10.1), and
+    reports Expansion groups and factions and changes them and the
+    territory owner with an expected value (0.11.0).
+  * dzo builds with Go 1.27.5, which fixes standard library
+    vulnerabilities in net/http and encoding/json (GO-2026-7037 and
+    others) that govulncheck reports.
+
+ -- Bernd Zeimetz <bernd@bzed.de>  Fri, 11 Dec 2026 12:05:56 +0100
+
 dayz-server-operator (0.10.1-1) trixie; urgency=medium
 
   * The "Last driven" column of the vehicle table sorts a vehicle that
