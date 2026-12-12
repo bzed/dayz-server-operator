@@ -18,8 +18,9 @@
 # build of a flag part with the flag's oid, the repair of a rebuilt house part with the house's oid) and starts no
 # game, so it can run while a DayZ client is open. With --expansion it also loads Expansion and checks an Expansion
 # territory (made by the probe on the server, no client needed).
-# --bicycles loads the DayZBicycle and ArmA Bikes workshop mods on the server, without a client, and checks that their
-# bicycles are listed with kind bicycle (it also runs the checks of --no-client, so the vanilla motorbike stays one).
+# --bicycles loads the Survivor Animations, DayZBicycle and ArmA Bikes workshop mods on the server, without
+# a client, and checks that their bicycles are listed with kind bicycle (it also runs the checks of
+# --no-client, so the vanilla motorbike stays one).
 # --bans runs the server with BattlEye and captures how its bans.txt behaves (ban spike V1).
 # --expansion runs the server and the client with DayZ Expansion (CF, Dabs Framework, Expansion Licensed and Bundle
 # from the Steam workshop) and checks the Expansion notification types of dzo-admin, with a screenshot of each in
@@ -40,9 +41,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 dev=${DAYZ_DEV_SCRIPTS:-$HOME/.claude/skills/dayz-dev/scripts}
-# bicycles stays empty, not 0: the blocks below test [ "$bicycles" = 1 ] only, and an empty default
-# keeps a plain [ "$bicycles" ] honest.
-exp=() keep=0 noclient=0 bicycles= bans=0 expansion=0 bikeview=0 oldmod=0 restart=0 product=stable
+exp=() keep=0 noclient=0 bicycles=0 bans=0 expansion=0 bikeview=0 oldmod=0 restart=0 product=stable
 for a in "$@"; do
 	case $a in
 	--exp) exp=(-e) product=experimental ;;
@@ -61,6 +60,12 @@ done
 # run: a stage that leaves earlier (--no-client, --bans, --expansion, --old-mod) would skip it without a word.
 if [ "$restart" = 1 ] && { [ "$noclient" = 1 ] || [ "$bans" = 1 ] || [ "$expansion" = 1 ] || [ "$oldmod" = 1 ]; }; then
 	echo "--restart needs the plain client run (the record needs the real player, and the checks come last)" >&2
+	exit 2
+fi
+# --bicycles loads its own -mod list: with --expansion the Expansion mods would be dropped, --bans leaves
+# before its checks, and --bike-view links a client probe that no client loads (no client starts).
+if [ "$bicycles" = 1 ] && { [ "$bans" = 1 ] || [ "$expansion" = 1 ] || [ "$bikeview" = 1 ]; }; then
+	echo "--bicycles cannot run with --bans, --expansion or --bike-view" >&2
 	exit 2
 fi
 [ -x "$dev/dayz-client-headless.sh" ] || { echo "dayz-dev scripts not found in $dev (DAYZ_DEV_SCRIPTS)" >&2; exit 2; }
@@ -1044,6 +1049,9 @@ if [ "$bicycles" = 1 ]; then
 	# (-mod=), so the server does too here; -servermod crashed the server at world start. Their keys
 	# (a capital Keys folder, unlike Expansion's) go with them.
 	ws=${WORKSHOP:-$HOME/.local/share/Steam/steamapps/workshop/content/221100}
+	for m in 2918418331 2971190303 2971993210; do
+		[ -d "$ws/$m" ] || { echo "workshop mod $m missing in $ws (WORKSHOP)" >&2; exit 2; }
+	done
 	ln -sfn "$ws/2918418331" "$tree/@SurvivorAnims"
 	ln -sfn "$ws/2971190303" "$tree/@DayZBicycle"
 	ln -sfn "$ws/2971993210" "$tree/@ArmaBicycles"

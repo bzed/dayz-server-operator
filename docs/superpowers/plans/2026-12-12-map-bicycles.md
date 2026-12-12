@@ -113,6 +113,12 @@ git commit -m "admin: the hub gives bicycles reported as motorbikes their own ki
 
 ### Task 2: The live check with the real mods
 
+> Note after implementation: the steps below say `-servermod=` and name two mods. That form crashed
+> the server at world start. The committed check loads three mods as client mods instead:
+> `-mod=@SurvivorAnims;@DayZBicycle;@ArmaBicycles` (the Survivor Animations mod 2918418331 must come
+> first; dzo loads workshop mods as client mods, see `internal/resolve/resolve.go`). Do not copy the
+> `-servermod=` form.
+
 **Files:**
 - Modify: `scripts/test-client.sh` (flag parsing around line 41-53, the usage and header comment, the `-servermod` argument in `start_server` at line 958, a mod-linking block after the Expansion one at line 975-990, the `--no-client` dispatch at line 1060-1065, a new `bicycle_tests` function next to `server_tests` at line 294)
 

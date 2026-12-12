@@ -53,19 +53,19 @@ with their class, place and owner. They have no health, fuel or crew and no repa
 flip or delete actions. Without Expansion nothing changes. The bicycles of the DayZBicycle mod are motorbikes to the
 game (their ``Bicycle_Base`` derives from ``MotorbikeScript``; older versions of the mod were cars). The
 helicopters of mods are cars. dzo gives a car or a motorbike the kind whose class list has its class.
-``bicycle`` is the kind for
-the DayZBicycle mod and the mods built on it (``Old_Bike*``, ``Lady_Bicycle*``, ``MMTArma``, the classes of its
-event). ``helicopter`` is the kind for the helicopters of DayZ Expansion
-(``ExpansionMh6*``, ``ExpansionMerlin*``, ``ExpansionUh1h*``, ``ExpansionGyrocopter*``)
-and the Mosquito of Deer Isle (``RFMosquito``). ``admin.vehicle_kinds`` adds the
-classes of other mods.
+``bicycle`` is the kind for the DayZBicycle mod and the mods built on it (``Old_Bike*``,
+``Lady_Bicycle*``, ``MMTArma``, the classes of its event). Their bicycles need dzo-admin 0.8.0, the
+first release that reports motorbikes. ``helicopter`` is the kind for the
+helicopters of DayZ Expansion (``ExpansionMh6*``, ``ExpansionMerlin*``, ``ExpansionUh1h*``,
+``ExpansionGyrocopter*``) and the Mosquito of Deer Isle (``RFMosquito``).
+``admin.vehicle_kinds`` adds the classes of other mods.
 
 Boats are vanilla ``Boat_01_*`` and the Expansion boats, whose Zodiac is a car to the game and
 Boat_01 a ``BoatScript``. The mod itself reports them as kind ``boat``, with a ship icon. A boat has fuel
 and parts but no wheels: ``wheels`` repairs nothing on it and ``fluids`` fills its tank.
 The mod puts a spawned or moved boat on the surface of the water, not on the seabed. (The height
 of the water above the ground is added where there is water.) Boats need dzo-admin 0.7.0.
-``vehicle_kinds: {boat: [...]}`` adds the boat classes of other mods that are cars to the game.
+``vehicle_kinds: {boat: [...]}`` adds the boat classes of other mods that are cars or motorbikes to the game.
 
 Markers have no frame, so that the icon gets all the room. The map tells them apart by shape and edge: players are round dots
 in the colour of their health, with a white ring. Vehicles are white icons with a dark edge. Events and other markers are
