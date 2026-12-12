@@ -40,7 +40,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 dev=${DAYZ_DEV_SCRIPTS:-$HOME/.claude/skills/dayz-dev/scripts}
-# bicycles stays empty, not 0: start_server tests it with ${bicycles:+...}, which is true for any non-empty value.
+# bicycles stays empty, not 0: the blocks below test [ "$bicycles" = 1 ] only, and an empty default
+# keeps a plain [ "$bicycles" ] honest.
 exp=() keep=0 noclient=0 bicycles= bans=0 expansion=0 bikeview=0 oldmod=0 restart=0 product=stable
 for a in "$@"; do
 	case $a in
@@ -974,7 +975,7 @@ start_serve() {
 start_server() {
 	local log="$1"
 	(cd "$tree" && ulimit -c 0 && exec ./DayZServer -config=serverDZ.cfg -profiles=profiles \
-		"${modargs[@]}" "-servermod=@dzo-admin;@dzo-client-probe;@dzo-garage-probe${bicycles:+;@DayZBicycle;@ArmaBicycles}" -port="$game" -nosplash -nopause -dologs -adminlog "${beargs[@]}") >"$log" 2>&1 &
+		"${modargs[@]}" "-servermod=@dzo-admin;@dzo-client-probe;@dzo-garage-probe" -port="$game" -nosplash -nopause -dologs -adminlog "${beargs[@]}") >"$log" 2>&1 &
 	server=$!
 	pids+=("$server")
 	until grep -q 'CREATED -> CONNECTED' "$log" 2>/dev/null; do
@@ -1038,12 +1039,16 @@ if [ "$expansion" = 1 ]; then
 J
 fi
 if [ "$bicycles" = 1 ]; then
-	# DayZBicycle and ArmA Bikes are server mods here (-servermod, see start_server), so the server tree only
-	# links their folders and takes their keys (a capital Keys folder, unlike Expansion's).
+	# The DayZBicycle mod needs the Survivor Animations mod loaded first (its scripts build on it), and
+	# ArmA Bikes builds on DayZBicycle. All three are workshop mods: dzo loads those as client mods
+	# (-mod=), so the server does too here; -servermod crashed the server at world start. Their keys
+	# (a capital Keys folder, unlike Expansion's) go with them.
 	ws=${WORKSHOP:-$HOME/.local/share/Steam/steamapps/workshop/content/221100}
+	ln -sfn "$ws/2918418331" "$tree/@SurvivorAnims"
 	ln -sfn "$ws/2971190303" "$tree/@DayZBicycle"
 	ln -sfn "$ws/2971993210" "$tree/@ArmaBicycles"
-	for k in "$ws"/2971190303/Keys/*.bikey "$ws"/2971993210/Keys/*.bikey; do ln -sf "$k" "$tree/keys/"; done
+	for k in "$ws"/2918418331/Keys/*.bikey "$ws"/2971190303/Keys/*.bikey "$ws"/2971993210/Keys/*.bikey; do ln -sf "$k" "$tree/keys/"; done
+	modargs=("-mod=@SurvivorAnims;@DayZBicycle;@ArmaBicycles")
 fi
 if [ "$bikeview" = 1 ]; then
 	# The client-view probe is a client mod: clients load @folders from their DayZ install only, so
