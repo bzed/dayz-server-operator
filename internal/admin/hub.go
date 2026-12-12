@@ -111,8 +111,8 @@ type Hub struct {
 	// Allow and Deny are the class-name globs (trailing *) that limit item
 	// spawns on top of the mod's own check (§C16).
 	Allow, Deny []string
-	// Kinds are the class-name globs of the cars that are bicycles or helicopters (see DefaultVehicleKinds):
-	// the game has them as cars, the hub reports them with their own kind.
+	// Kinds are the class-name globs of the cars and motorbikes that are bicycles or helicopters (see
+	// DefaultVehicleKinds): the game has them as cars or motorbikes, the hub reports them with their own kind.
 	Kinds map[string][]string
 	// MarkerDir is the file-drop directory ($profile:dzo/admin/markers).
 	MarkerDir string
@@ -206,7 +206,7 @@ func (h *Hub) Sync(req SyncRequest) SyncReply {
 		h.vehicles = req.Vehicles
 		for i := range h.vehicles {
 			h.vehicles[i].checkDrive(now)
-			if h.vehicles[i].Kind == "car" {
+			if h.vehicles[i].Kind == "car" || h.vehicles[i].Kind == "motorbike" {
 				if k := kindOf(h.Kinds, h.vehicles[i].Type); k != "" {
 					h.vehicles[i].Kind = k
 				}

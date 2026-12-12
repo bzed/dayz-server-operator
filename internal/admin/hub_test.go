@@ -416,8 +416,9 @@ func TestSyncVehicleKind(t *testing.T) {
 	assert.Equal(t, "motorbike", r.Vehicles[1].Kind)
 }
 
-// Bicycles and the helicopters of mods are cars to the game (they derive from CarScript); the hub gives
-// the vehicles whose class matches the classes of a kind that kind, for the icon and the list.
+// Bicycles and the helicopters of mods are cars or motorbikes to the game (they derive from CarScript or
+// MotorbikeScript); the hub gives the vehicles whose class matches the classes of a kind that kind, for the
+// icon and the list.
 func TestSyncMarksVehicleKindsByClass(t *testing.T) {
 	h := NewHub("x")
 	h.Kinds = DefaultVehicleKinds()
@@ -428,15 +429,31 @@ func TestSyncMarksVehicleKindsByClass(t *testing.T) {
 		{ID: "7", Kind: "car", Type: "ExpansionMh6_Wasp"}, {ID: "8", Kind: "car", Type: "ExpansionUh1h"},
 		{ID: "9", Kind: "car", Type: "ExpansionMerlin_Ion"}, {ID: "10", Kind: "car", Type: "ExpansionGyrocopter"},
 		{ID: "11", Kind: "car", Type: "RFMosquito"}, {ID: "12", Kind: "car", Type: "ExpansionUAZ"},
+		{ID: "13", Kind: "motorbike", Type: "Motorbike_01_Blue"}, {ID: "14", Kind: "boat", Type: "Old_Bike_Red"},
 	}})
 	got := map[string]string{}
 	for _, v := range h.Vehicles() {
 		got[v.ID] = v.Kind
 	}
-	want := map[string]string{"1": "bicycle", "2": "bicycle", "3": "bicycle", "4": "bicycle", "5": "car", "6": "motorbike", "7": "helicopter", "8": "helicopter", "9": "helicopter", "10": "helicopter", "11": "helicopter", "12": "car"}
+	want := map[string]string{"1": "bicycle", "2": "bicycle", "3": "bicycle", "4": "bicycle", "5": "car", "6": "bicycle", "7": "helicopter", "8": "helicopter", "9": "helicopter", "10": "helicopter", "11": "helicopter", "12": "car", "13": "motorbike", "14": "boat"}
 	for id, k := range want {
 		assert.Equal(t, k, got[id])
 	}
+}
+
+func TestSyncMarksMotorbikeKindsFromConfig(t *testing.T) {
+	h := NewHub("x")
+	h.Kinds = DefaultVehicleKinds()
+	h.Kinds["bicycle"] = append(h.Kinds["bicycle"], "Tandem*")
+	h.Sync(SyncRequest{Has: []string{"vehicles"}, Vehicles: []Vehicle{
+		{ID: "1", Kind: "motorbike", Type: "TandemBike"},
+		{ID: "2", Kind: "motorbike", Type: "Motorbike_01_Blue"},
+	}})
+	got := map[string]string{}
+	for _, v := range h.Vehicles() {
+		got[v.ID] = v.Kind
+	}
+	assert.Equal(t, map[string]string{"1": "bicycle", "2": "motorbike"}, got)
 }
 
 func TestStatusCarriesTheNextRestartAndAnnouncesChanges(t *testing.T) {
