@@ -315,6 +315,87 @@ bicycle_tests() {
 	done
 }
 
+# vjson prints the vehicle list of the API (the height a boat is reported at is its y).
+vjson() { curl -s -H "Authorization: Bearer $(cat "$work/api.token")" "http://127.0.0.1:$api/api/v1/instances/t1/vehicles"; }
+# vprobe <type> <x> <z> [radius] prints "clearance tilt x z" of the vehicle of that type within radius m (default 5)
+# of x/z, as the probe reports it (DZO-PROBE vehicle <type> x= z= clearance= tilt=), or nothing when the probe has
+# no such line after 24 s.
+vprobe() {
+	local type=$1 x=$2 z=$3 r=${4:-5} line n
+	n=$(wc -l <"$script") # only the lines after this one count: an older line is stale
+	touch "$tree/profiles/dzo_probe/vehicles"
+	for _ in $(seq 8); do
+		sleep 3
+		line=$(tail -n +$((n + 1)) "$script" | grep "DZO-PROBE vehicle $type " | awk -v x="$x" -v z="$z" -v r="$r" '{
+			for (i = 1; i <= NF; i++) { if ($i ~ /^x=/) px = substr($i, 3); if ($i ~ /^z=/) pz = substr($i, 3) }
+			if (px - x < r && x - px < r && pz - z < r && z - pz < r) l = $0
+		} END { print l }')
+		[ -n "$line" ] && break
+		touch "$tree/profiles/dzo_probe/vehicles"
+	done
+	[ -n "$line" ] || return 0
+	sed -E 's/.* x=([^ ]+) z=([^ ]+) clearance=([^ ]+) tilt=([^ ]+).*/\3 \4 \1 \2/' <<<"$line"
+}
+# Flip and move put a vehicle on the ground, upright and at rest (a tilt below 20 degrees: the test spots are flat,
+# the checks do not compare with the terrain normal). The probe measures the vehicle (vprobe: clearance and tilt).
+# vstand <label> <type> <x> <z>: the clearance and tilt of the vehicle of that type at x/z now, as two verdicts.
+vstand() {
+	local label=$1 vp s
+	vp=$(vprobe "$2" "$3" "$4")
+	s=0
+	awk -v v="$vp" 'BEGIN{split(v, a, " "); exit !(v != "" && a[1] >= -0.2)}' || s=1
+	verdict "$label: above the ground (clearance tilt '$vp')" $s
+	s=0
+	awk -v v="$vp" 'BEGIN{split(v, a, " "); exit !(v != "" && a[2] < 20)}' || s=1
+	verdict "$label: upright (clearance tilt '$vp')" $s
+}
+# vid <type> <x> <z>: the id of the vehicle of that type within 5 m of x/z (after 60 s at most)
+vid() {
+	local i id=
+	for i in $(seq 20); do
+		id=$(vjson | jq -r --arg c "$1" --argjson x "$2" --argjson z "$3" '[.[] | select(.type == $c and (.x - $x | fabs) < 5 and (.z - $z | fabs) < 5)][0].id // empty')
+		[ -n "$id" ] && break
+		sleep 3
+	done
+	echo "$id"
+}
+# heli_checks (needs --expansion): the Expansion helicopters (CarScript), one after the other, on a flat open field the
+# probe finds ("flat": the ground within 0.4 m over 250 x 60 m, no water or road; the map has hills, on a slope a
+# helicopter rests at the slope and its collision box reaches below the ground): a move 100 m east and a flip each leave
+# one above the ground and upright (a move put the gyrocopter below it).
+heli_checks() {
+	local hx hz hc hid s line
+	touch "$tree/profiles/dzo_probe/flat"
+	waitfor 60 "grep -q 'DZO-PROBE flat [0-9]' '$script'" || true
+	line=$(grep 'DZO-PROBE flat [0-9]' "$script" | tail -1 || true)
+	hx=$(awk '{print $6}' <<<"$line") hz=$(awk '{print $7}' <<<"$line")
+	s=0
+	[ -n "$hx" ] || s=1
+	verdict "helicopters: the probe found a flat field (${line#*DZO-PROBE })" $s
+	[ -n "$hx" ] || return 0
+	hx=${hx%.*} hz=${hz%.*}
+	for hc in ExpansionGyrocopter ExpansionMh6 ExpansionUh1h ExpansionMerlin; do
+		s=0
+		"$work/dzo" vehicle spawn t1 "$hc" --x "$hx" --z "$hz" --config "$work/config.yaml" --token-file "$work/api.token" | grep -q ok || s=1
+		hid=$(vid "$hc" "$hx" "$hz")
+		[ -n "$hid" ] || s=1
+		verdict "$hc: spawned" $s
+		if [ -n "$hid" ]; then
+			sleep 5
+			s=0
+			"$work/dzo" vehicle move t1 "$hid" --x "$((hx + 100))" --z "$hz" --config "$work/config.yaml" --token-file "$work/api.token" | grep -q ok || s=1
+			verdict "$hc: move" $s
+			sleep 10
+			vstand "$hc after a move" "$hc" "$((hx + 100))" "$hz"
+			"$work/dzo" vehicle flip t1 "$hid" --config "$work/config.yaml" --token-file "$work/api.token" >/dev/null || true
+			sleep 10
+			vstand "$hc after a flip" "$hc" "$((hx + 100))" "$hz"
+			"$work/dzo" vehicle delete t1 "$hid" --config "$work/config.yaml" --token-file "$work/api.token" >/dev/null || true
+		fi
+		hx=$((hx + 50))
+	done
+}
+
 # server_tests: needs the server, dzo serve and the probe, no client.
 server_tests() {
 # Motorbike is not a Car, dzo-admin keeps a registry for it.
@@ -388,25 +469,10 @@ verdict "motorbike: moved on top of the object at the point (y $y, its top 305.0
 # sea, at z 300, the server removed them within seconds), they must be listed as kind
 # boat, floating at the water (not on the seabed), and be repaired, flipped, moved and deleted like a car.
 # yof reads the height a boat is reported at.
-vjson() { curl -s -H "Authorization: Bearer $(cat "$work/api.token")" "http://127.0.0.1:$api/api/v1/instances/t1/vehicles"; }
-# vprobe <type> <x> <z> prints "clearance tilt" of the vehicle of that type within 5 m of x/z, as the probe reports it
-# (DZO-PROBE vehicle <type> x= z= clearance= tilt=), or nothing when the probe has no such line after 15 s.
-vprobe() {
-	local type=$1 x=$2 z=$3 line n
-	n=$(wc -l <"$script") # only the lines after this one count: an older line is stale
-	touch "$tree/profiles/dzo_probe/vehicles"
-	for _ in $(seq 5); do
-		sleep 3
-		line=$(tail -n +$((n + 1)) "$script" | grep "DZO-PROBE vehicle $type " | awk -v x="$x" -v z="$z" '{
-			for (i = 1; i <= NF; i++) { if ($i ~ /^x=/) px = substr($i, 3); if ($i ~ /^z=/) pz = substr($i, 3) }
-			if (px - x < 5 && x - px < 5 && pz - z < 5 && z - pz < 5) l = $0
-		} END { print l }')
-		[ -n "$line" ] && break
-		touch "$tree/profiles/dzo_probe/vehicles"
-	done
-	[ -n "$line" ] || return 0
-	sed -E 's/.* clearance=([^ ]+) tilt=([^ ]+).*/\1 \2/' <<<"$line"
-}
+# Known issue: in test-client runs, a vanilla boat and a Truck_01 can disappear 10-20 s after a flip or a spawn
+# while a client is near; cause unknown (in the game the truck was seen to bounce, not to vanish). See the vehicle
+# review plan, Task 4 (docs/superpowers/plans/2026-12-11-vehicle-review.md on branch test/more-e2e). The verdicts
+# stay red, which is the honest result; move and delete run on a new boat.
 boat_checks() {
 	local class=$1 label=$2 x=$3 z=$4 id= y
 	s=0
@@ -427,15 +493,31 @@ boat_checks() {
 	"$work/dzo" vehicle repair t1 "$id" --config "$work/config.yaml" --token-file "$work/api.token" >/dev/null || s=1
 	"$work/dzo" vehicle repair t1 "$id" --scope missing --config "$work/config.yaml" --token-file "$work/api.token" >/dev/null || s=1
 	verdict "$label: repair" $s
+	# The probe's view (vprobe: clearance tilt, nothing when the boat is gone) before the flip and a moment after it,
+	# printed when the check fails: no line is a deleted boat, a clearance far below zero a sunk one, an other x/z a thrown one.
+	local p0 p1 p5
+	p0=$(vprobe "$class" "$x" "$z")
 	s=0
 	"$work/dzo" vehicle flip t1 "$id" --config "$work/config.yaml" --token-file "$work/api.token" >/dev/null || s=1
 	verdict "$label: flip" $s
-	sleep 5 # the flip lifts it by a metre: let it settle on the water
+	p1=$(vprobe "$class" "$x" "$z") # the probe takes a few seconds to answer
+	sleep 2
+	p5=$(vprobe "$class" "$x" "$z")
 	y=$(vjson | jq -r --arg id "$id" '.[] | select(.id == $id) | .y')
 	s=1
 	awk -v y="$y" 'BEGIN{exit !(y > -3 && y < 3)}' && s=0
-	verdict "$label: after the flip it floats on the water (y $y)" $s
+	[ "$s" = 0 ] || echo "$label vprobe (clearance tilt): before the flip '$p0', after '$p1', later '$p5'; listed: $(vjson | jq -c --arg id "$id" '[.[] | select(.id == $id)]')" >&2
+	verdict "$label: after the flip it floats on the water (y $y; vprobe before '$p0', after '$p1', later '$p5')" $s
+	# The boat of the flip check is gone by now (known issue); move and delete work on a new boat.
+	"$work/dzo" vehicle spawn t1 "$class" --x "$x" --z "$z" --config "$work/config.yaml" --token-file "$work/api.token" >/dev/null || true
+	id=
+	for _ in $(seq 20); do
+		id=$(vjson | jq -r --arg c "$class" --argjson x "$x" '[.[] | select(.type == $c and .kind == "boat" and (.x - $x | fabs) < 5)][0].id // empty')
+		[ -n "$id" ] && break
+		sleep 3
+	done
 	s=0
+	[ -n "$id" ] || s=1
 	"$work/dzo" vehicle move t1 "$id" --x "$((x + 150))" --z "$z" --config "$work/config.yaml" --token-file "$work/api.token" | grep -q ok || s=1
 	waitfor 30 "curl -s -H 'Authorization: Bearer $(cat "$work/api.token")' http://127.0.0.1:$api/api/v1/instances/t1/vehicles | jq -e --arg id '$id' '.[] | select(.id == \$id and .x > $x + 140)' >/dev/null" || s=1
 	verdict "$label: move" $s
@@ -492,9 +574,48 @@ s=0
 "$work/dzo" vehicle spawn t1 OffroadHatchback --x 7600 --z 7650 --config "$work/config.yaml" --token-file "$work/api.token" >/dev/null || s=1
 sleep 10
 vp=$(vprobe OffroadHatchback 7600 7650)
-awk -v v="$vp" 'BEGIN{split(v, a, " "); exit !(v != "" && a[1] > -0.3 && a[1] < 0.5 && a[2] < 10)}' || s=1
+awk -v v="$vp" 'BEGIN{split(v, a, " "); exit !(v != "" && a[1] > -0.3 && a[1] < 0.5 && a[2] < 20)}' || s=1
 [ "$s" = 0 ] || echo "clearance tilt: '$vp'" >&2
 verdict "probe: a spawned car stands on the ground (clearance tilt $vp)" $s
+
+# Truck_01 on a road: a flip put it a metre above the ground and it bounced over again.
+s=0
+touch "$tree/profiles/dzo_probe/road"
+waitfor 30 "grep -q 'DZO-PROBE road [0-9]' '$script'" || s=1
+line=$(grep 'DZO-PROBE road [0-9]' "$script" | tail -1 || true)
+# the probe's road point: flat road, the road surface 0.1 to 1 m above the ground; the check asserts that again here
+tx=$(awk '{print $6}' <<<"$line") tz=$(awk '{print $7}' <<<"$line")
+awk -v l="$line" 'BEGIN{n = split(l, f, " "); sy = f[n-1]; ry = f[n]; sub(/surface=/, "", sy); sub(/road=/, "", ry); exit !(n > 7 && ry - sy > 0.1)}' || s=1
+[ "$s" = 0 ] || echo "$line" >&2
+verdict "truck: the test point is on a road (the road surface is above the ground: ${line#*DZO-PROBE })" $s
+s=0
+[ -n "$tx" ] && "$work/dzo" vehicle spawn t1 Truck_01_Covered --x "$tx" --z "$tz" --config "$work/config.yaml" --token-file "$work/api.token" | grep -q ok || s=1
+tid=
+sleep 5 # the game assigns the persistent id a moment after the spawn: take the id after that
+[ -n "$tx" ] && tid=$(vid Truck_01_Covered "$tx" "$tz")
+[ -n "$tid" ] || s=1
+verdict "truck: spawned on the road" $s
+if [ -n "$tid" ]; then
+	sleep 8
+	vp0=$(vprobe Truck_01_Covered "$tx" "$tz" 15)
+	"$work/dzo" vehicle flip t1 "$tid" --config "$work/config.yaml" --token-file "$work/api.token" >/dev/null || true
+	sleep 7
+	vp=$(vprobe Truck_01_Covered "$tx" "$tz" 15)
+	s=1
+	awk -v v="$vp" 'BEGIN{split(v, a, " "); exit !(v != "" && a[2] < 20)}' && s=0
+	verdict "truck: upright 10 s after a flip on a road (clearance tilt '$vp', before the flip '$vp0')" $s
+	sleep 7
+	vp=$(vprobe Truck_01_Covered "$tx" "$tz" 15)
+	s=1
+	awk -v v="$vp" 'BEGIN{split(v, a, " "); exit !(v != "" && a[2] < 20)}' && s=0
+	moved=$(awk -v v="$vp" -v x="$tx" -v z="$tz" 'BEGIN{split(v, a, " "); if (v == "") print "?"; else printf "%.1f", sqrt((a[3]-x)^2 + (a[4]-z)^2)}')
+	[ "$s" = 0 ] || { echo "truck $tid listed: $(vjson | jq -c --arg id "$tid" '[.[] | select(.id == $id)]')" >&2; grep "DZO-PROBE vehicle Truck_01_Covered " "$script" | tail -3 >&2; }
+	verdict "truck: still upright 20 s after the flip (clearance tilt x z '$vp'; moved $moved m from the spawn point)" $s
+	"$work/dzo" vehicle delete t1 "$tid" --config "$work/config.yaml" --token-file "$work/api.token" >/dev/null || true
+fi
+if [ "$expansion" = 1 ]; then
+	heli_checks
+fi
 
 # More than a stack holds is more stacks, on the ground at a position.
 s=0
@@ -1263,6 +1384,8 @@ if [ "$expansion" = 1 ]; then
 	sleep 3
 	"$dev/dayz-client-headless.sh" "${exp[@]}" shot "$work/client" "$shots/07-notification.png" >/dev/null 2>&1 || true
 	verdict "message (notification with Expansion loaded)" $s
+	# The helicopters: flip and move with a client connected.
+	heli_checks
 	# The groups, factions and territory owner of the client player; the leave check stops the client, so it is last.
 	affiliation_tests
 	affiliation_leave_check

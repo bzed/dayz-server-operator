@@ -178,6 +178,19 @@ modded class MissionServer
 			DeleteFile("$profile:dzo_probe/vehicles");
 			DZOProbeVehicles();
 		}
+		if (FileExist("$profile:dzo_probe/road"))
+		{
+			// DZO-PROBE road <x> <z> surface=<m> road=<m>: a flat piece of road west of Chernogorsk for the truck check: the
+			// first point (x step 4, z step 4) whose road surface is 0.1 to 1 m above the ground, and the same within 0.05 m
+			// 5 m to each side of it. Nothing is printed when there is none.
+			DeleteFile("$profile:dzo_probe/road");
+			DZOProbeRoad();
+		}
+		if (FileExist("$profile:dzo_probe/flat"))
+		{
+			DeleteFile("$profile:dzo_probe/flat");
+			DZOProbeFlat();
+		}
 		if (FileExist("$profile:dzo_probe/items"))
 		{
 			DeleteFile("$profile:dzo_probe/items");
@@ -563,7 +576,65 @@ modded class MissionServer
 			}
 			vector ori = t.GetOrientation();
 			float tilt = Math.Max(Math.AbsFloat(ori[1]), Math.AbsFloat(ori[2]));
-			Print("DZO-PROBE vehicle " + t.GetType() + " x=" + DZOProbeF2(pos[0]) + " z=" + DZOProbeF2(pos[2]) + " clearance=" + clearance + " tilt=" + DZOProbeF2(tilt));
+			Print("DZO-PROBE vehicle " + t.GetType() + " x=" + DZOProbeF2(pos[0]) + " z=" + DZOProbeF2(pos[2]) + " clearance=" + clearance + " tilt=" + DZOProbeF2(tilt) + " boxy=" + DZOProbeF2(box[0][1]) + " y=" + DZOProbeF2(pos[1]) + " ground=" + DZOProbeF2(GetGame().SurfaceY(pos[0], pos[2])));
+		}
+	}
+
+	// The road surface above the ground at x/z (0 when there is no road).
+	float DZOProbeRoadHeight(float x, float z)
+	{
+		return GetGame().SurfaceRoadY(x, z) - GetGame().SurfaceY(x, z);
+	}
+
+	void DZOProbeRoad()
+	{
+		for (float x = 5000; x < 6500; x += 4)
+		{
+			for (float z = 2200; z < 2800; z += 4)
+			{
+				float h = DZOProbeRoadHeight(x, z);
+				if (h < 0.1 || h > 1)
+					continue;
+				float ry = GetGame().SurfaceRoadY(x, z);
+				if (DZOProbeRoadHeight(x + 5, z) < 0.1 || DZOProbeRoadHeight(x - 5, z) < 0.1 || DZOProbeRoadHeight(x, z + 5) < 0.1 || DZOProbeRoadHeight(x, z - 5) < 0.1)
+					continue;
+				if (Math.AbsFloat(GetGame().SurfaceRoadY(x + 5, z) - ry) > 0.05 || Math.AbsFloat(GetGame().SurfaceRoadY(x - 5, z) - ry) > 0.05)
+					continue;
+				if (Math.AbsFloat(GetGame().SurfaceRoadY(x, z + 5) - ry) > 0.05 || Math.AbsFloat(GetGame().SurfaceRoadY(x, z - 5) - ry) > 0.05)
+					continue;
+				Print("DZO-PROBE road " + x + " " + z + " surface=" + DZOProbeF2(GetGame().SurfaceY(x, z)) + " road=" + DZOProbeF2(ry));
+				return;
+			}
+		}
+	}
+
+	// DZO-PROBE flat <x> <z>: a flat open field for the helicopter checks: the first point (step 100 m) such that the
+	// ground within x..x+250 and z-30..z+30 (every 25 m) stays within 0.4 m of the height at x/z, and has no water or road.
+	void DZOProbeFlat()
+	{
+		for (float x = 2000; x < 13000; x += 100)
+		{
+			for (float z = 2000; z < 13000; z += 100)
+			{
+				float y0 = GetGame().SurfaceY(x, z);
+				bool flat = true;
+				for (float dx = 0; dx <= 250 && flat; dx += 25)
+				{
+					for (float dz = -30; dz <= 30 && flat; dz += 30)
+					{
+						float px = x + dx;
+						float pz = z + dz;
+						float py = GetGame().SurfaceY(px, pz);
+						if (Math.AbsFloat(py - y0) > 0.4 || GetGame().GetWaterDepth(Vector(px, py, pz)) > 0 || GetGame().SurfaceRoadY(px, pz) - py > 0.02)
+							flat = false;
+					}
+				}
+				if (flat)
+				{
+					Print("DZO-PROBE flat " + x + " " + z);
+					return;
+				}
+			}
 		}
 	}
 
