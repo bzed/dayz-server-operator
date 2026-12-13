@@ -392,11 +392,12 @@ vjson() { curl -s -H "Authorization: Bearer $(cat "$work/api.token")" "http://12
 # vprobe <type> <x> <z> prints "clearance tilt" of the vehicle of that type within 5 m of x/z, as the probe reports it
 # (DZO-PROBE vehicle <type> x= z= clearance= tilt=), or nothing when the probe has no such line after 15 s.
 vprobe() {
-	local type=$1 x=$2 z=$3 line
+	local type=$1 x=$2 z=$3 line n
+	n=$(wc -l <"$script") # only the lines after this one count: an older line is stale
 	touch "$tree/profiles/dzo_probe/vehicles"
 	for _ in $(seq 5); do
 		sleep 3
-		line=$(grep "DZO-PROBE vehicle $type " "$script" | awk -v x="$x" -v z="$z" '{
+		line=$(tail -n +$((n + 1)) "$script" | grep "DZO-PROBE vehicle $type " | awk -v x="$x" -v z="$z" '{
 			for (i = 1; i <= NF; i++) { if ($i ~ /^x=/) px = substr($i, 3); if ($i ~ /^z=/) pz = substr($i, 3) }
 			if (px - x < 5 && x - px < 5 && pz - z < 5 && z - pz < 5) l = $0
 		} END { print l }')
