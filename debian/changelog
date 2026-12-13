@@ -1,3 +1,17 @@
+dayz-server-operator (0.11.1-1) trixie; urgency=medium
+
+  * Bicycles: the DayZBicycle mod (and ArmA Bikes, which builds on it)
+    derives its bicycles from MotorbikeScript since its DayZ 1.30
+    update, so dzo-admin reports them as motorbikes. The hub now gives
+    the kind by class to vehicles reported as car or motorbike, and the
+    map, the vehicle list and the API show these bicycles with the kind
+    bicycle again. No dzo-admin change; the bicycles need dzo-admin
+    0.8.0 or later. Upgrade note: an admin.vehicle_kinds pattern that
+    matches vanilla motorbike classes (for example "*Bike*") now also
+    relabels those motorbikes.
+
+ -- Bernd Zeimetz <bernd@bzed.de>  Sun, 13 Dec 2026 01:18:22 +0100
+
 dayz-server-operator (0.11.0-1) trixie; urgency=medium
 
   * Expansion affiliations: the players table and the player panel show
