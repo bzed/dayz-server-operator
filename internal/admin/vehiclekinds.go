@@ -5,10 +5,11 @@ package admin
 
 import "slices"
 
-// The game has a car for everything with an engine that a mod adds: the DayZBicycle bicycles, the
-// helicopters of DayZ Expansion and the Mosquito of Deer Isle all derive from CarScript, so the mod
-// reports them as kind "car". The hub gives a car the kind of the first list that has its class, for
-// the icon on the map and in the vehicle list. The kinds are the ones the web interface has an icon for.
+// The helicopters of DayZ Expansion and the Mosquito of Deer Isle derive from CarScript. The bicycles of
+// the DayZBicycle mod derive from MotorbikeScript (since its 1.30 update; older versions were cars). So the
+// mod reports them as kind "car" or "motorbike". The hub gives them the kind of the first list that has
+// their class, for the icon on the map and in the vehicle list. The kinds are the ones the web interface
+// has an icon for.
 
 // DefaultVehicleKinds are the classes dzo knows, by kind: the DayZBicycle mod (Steam Workshop 2971190303),
 // as its Central Economy event lists them, and the helicopters of DayZ Expansion and of Deer Isle. A

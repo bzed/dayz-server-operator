@@ -336,6 +336,11 @@ the player (``DZO-VIEW`` lines in the client's own script log). The server's veh
 says where the server has a vehicle. The check is that a moved bike appears at the new place and
 on the ground, in the client's view. That check is the only one that catches a move that never
 reaches the players.
+``--bicycles`` loads the Survivor Animations mod (2918418331), the DayZBicycle mod (2971190303)
+and ArmA Bikes (2971993210) on the server, without a client. The bicycle mods need Survivor
+Animations first. It checks that their bicycles are listed with the kind ``bicycle``. The bicycles
+are motorbikes to the game, so dzo-admin reports them as motorbikes. dzo gives them the kind by
+their class. It needs the three mods in the Steam workshop cache.
 
 The BattlEye event patterns of ``internal/battleye`` come from a real capture
 (see :doc:`faq`). To repeat it you need a client that runs BattlEye. The headless

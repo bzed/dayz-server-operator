@@ -797,7 +797,8 @@ Keys:
       Class names admins can spawn or cannot spawn; a trailing ``*`` is a prefix.
    ``admin.vehicle_kinds``
       Class name patterns by kind, ``bicycle``, ``boat`` or ``helicopter``, of other mods, on top of the
-      classes dzo knows. The map and the vehicle list show them with the icon of the kind.
+      classes dzo knows. The map and the vehicle list show them with the icon of the kind. dzo matches the
+      classes against the vehicles the mod reports as ``car`` or ``motorbike``.
    ``admin.vehicle_forget_days``
       How many days ``dzo serve`` keeps a vehicle's record: its last driver, the time of the last drive
       and when it was first seen. The record stays after the mod stops reporting the vehicle, for

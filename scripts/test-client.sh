@@ -18,6 +18,9 @@
 # build of a flag part with the flag's oid, the repair of a rebuilt house part with the house's oid) and starts no
 # game, so it can run while a DayZ client is open. With --expansion it also loads Expansion and checks an Expansion
 # territory (made by the probe on the server, no client needed).
+# --bicycles loads the Survivor Animations, DayZBicycle and ArmA Bikes workshop mods on the server, without
+# a client, and checks that their bicycles are listed with kind bicycle (it also runs the checks of
+# --no-client, so the vanilla motorbike stays one).
 # --bans runs the server with BattlEye and captures how its bans.txt behaves (ban spike V1).
 # --expansion runs the server and the client with DayZ Expansion (CF, Dabs Framework, Expansion Licensed and Bundle
 # from the Steam workshop) and checks the Expansion notification types of dzo-admin, with a screenshot of each in
@@ -34,28 +37,35 @@
 # --restart stops the server at the end of the client run (so that the game writes its mission storage), starts it
 # again and checks that the flag the player built is back in the game, listed once in the bases list with the same
 # builder. It needs the client run: only the real player makes a record (see the bases checks).
-# Usage: scripts/test-client.sh [--exp] [--keep] [--no-client] [--bans] [--expansion] [--bike-view] [--old-mod] [--restart]
+# Usage: scripts/test-client.sh [--exp] [--keep] [--no-client] [--bicycles] [--bans] [--expansion] [--bike-view] [--old-mod] [--restart]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 dev=${DAYZ_DEV_SCRIPTS:-$HOME/.claude/skills/dayz-dev/scripts}
-exp=() keep=0 noclient=0 bans=0 expansion=0 bikeview=0 oldmod=0 restart=0 product=stable
+exp=() keep=0 noclient=0 bicycles=0 bans=0 expansion=0 bikeview=0 oldmod=0 restart=0 product=stable
 for a in "$@"; do
 	case $a in
 	--exp) exp=(-e) product=experimental ;;
 	--keep) keep=1 ;;
 	--no-client) noclient=1 ;;
+	--bicycles) bicycles=1 noclient=1 ;;
 	--bans) bans=1 ;;
 	--expansion) expansion=1 ;;
 	--bike-view) bikeview=1 ;;
 	--old-mod) oldmod=1 ;;
 	--restart) restart=1 ;;
-	*) echo "usage: $0 [--exp] [--keep] [--no-client] [--bans] [--expansion] [--bike-view] [--old-mod] [--restart]" >&2; exit 2 ;;
+	*) echo "usage: $0 [--exp] [--keep] [--no-client] [--bicycles] [--bans] [--expansion] [--bike-view] [--old-mod] [--restart]" >&2; exit 2 ;;
 	esac
 done
 # --restart reads the record of the flag the connected player built, and it runs at the end of the plain client
 # run: a stage that leaves earlier (--no-client, --bans, --expansion, --old-mod) would skip it without a word.
 if [ "$restart" = 1 ] && { [ "$noclient" = 1 ] || [ "$bans" = 1 ] || [ "$expansion" = 1 ] || [ "$oldmod" = 1 ]; }; then
 	echo "--restart needs the plain client run (the record needs the real player, and the checks come last)" >&2
+	exit 2
+fi
+# --bicycles loads its own -mod list: with --expansion the Expansion mods would be dropped, --bans leaves
+# before its checks, and --bike-view links a client probe that no client loads (no client starts).
+if [ "$bicycles" = 1 ] && { [ "$bans" = 1 ] || [ "$expansion" = 1 ] || [ "$bikeview" = 1 ]; }; then
+	echo "--bicycles cannot run with --bans, --expansion or --bike-view" >&2
 	exit 2
 fi
 [ -x "$dev/dayz-client-headless.sh" ] || { echo "dayz-dev scripts not found in $dev (DAYZ_DEV_SCRIPTS)" >&2; exit 2; }
@@ -288,6 +298,21 @@ affiliation_leave_check() {
 	waitfor 90 "curl -s -H 'Authorization: Bearer $tok' http://127.0.0.1:$api/api/v1/players/$id | jq -e '.affiliations[]? | select(.instance == \"t1\" and .faction == \"East\" and .faction_seen != null)' >/dev/null" || s=1
 	[ "$s" = 0 ] || curl -s -H "Authorization: Bearer $tok" "http://127.0.0.1:$api/api/v1/players/$id" >&2
 	verdict "faction: dzo remembers the last faction after the player leaves" $s
+}
+
+# bicycle_tests: --bicycles, after server_tests (whose motorbike checks prove the vanilla Motorbike_01_Blue stays kind
+# motorbike). The mission is the vanilla one, so the economy spawns no bicycles: each class is spawned on flat ground
+# near the motorbike checks, and the vehicle list must show it with kind bicycle. The DayZBicycle mod reports its
+# bikes as motorbikes (ArmA Bikes extends them); dzo gives them the kind by their class.
+bicycle_tests() {
+	local n=0 c s x
+	for c in Old_Bike Old_BikeArma MMTArma; do
+		s=0 x=$((7590 + n * 10))
+		"$work/dzo" vehicle spawn t1 "$c" --x "$x" --z 7550 --config "$work/config.yaml" --token-file "$work/api.token" | grep -q ok || s=1
+		waitfor 60 "curl -s -H 'Authorization: Bearer $(cat "$work/api.token")' http://127.0.0.1:$api/api/v1/instances/t1/vehicles | jq -e --arg c '$c' '.[] | select(.type == \$c and .kind == \"bicycle\")' >/dev/null" || s=1
+		verdict "bicycle: $c listed with kind bicycle" $s
+		n=$((n + 1))
+	done
 }
 
 # server_tests: needs the server, dzo serve and the probe, no client.
@@ -1018,6 +1043,21 @@ if [ "$expansion" = 1 ]; then
 }
 J
 fi
+if [ "$bicycles" = 1 ]; then
+	# The DayZBicycle mod needs the Survivor Animations mod loaded first (its scripts build on it), and
+	# ArmA Bikes builds on DayZBicycle. All three are workshop mods: dzo loads those as client mods
+	# (-mod=), so the server does too here; -servermod crashed the server at world start. Their keys
+	# (a capital Keys folder, unlike Expansion's) go with them.
+	ws=${WORKSHOP:-$HOME/.local/share/Steam/steamapps/workshop/content/221100}
+	for m in 2918418331 2971190303 2971993210; do
+		[ -d "$ws/$m" ] || { echo "workshop mod $m missing in $ws (WORKSHOP)" >&2; exit 2; }
+	done
+	ln -sfn "$ws/2918418331" "$tree/@SurvivorAnims"
+	ln -sfn "$ws/2971190303" "$tree/@DayZBicycle"
+	ln -sfn "$ws/2971993210" "$tree/@ArmaBicycles"
+	for k in "$ws"/2918418331/Keys/*.bikey "$ws"/2971190303/Keys/*.bikey "$ws"/2971993210/Keys/*.bikey; do ln -sf "$k" "$tree/keys/"; done
+	modargs=("-mod=@SurvivorAnims;@DayZBicycle;@ArmaBicycles")
+fi
 if [ "$bikeview" = 1 ]; then
 	# The client-view probe is a client mod: clients load @folders from their DayZ install only, so
 	# the built probe is linked there and named in -mod (appended to Expansion's -mod when both are
@@ -1059,6 +1099,7 @@ fi
 
 if [ "$noclient" = 1 ]; then
 	server_tests
+	[ "$bicycles" = 1 ] && bicycle_tests
 	echo "== $pass passed, $fail failed"
 	[ "$fail" = 0 ]
 	exit

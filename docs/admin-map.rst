@@ -50,20 +50,22 @@ key chain). It also reports the vehicles under an Expansion cover (``*_Cover``)
 as ``covered`` vehicles (drawn in amber instead of white). Expansion stores these
 vehicles; they are not in the world as cars. They are on the map and in the list
 with their class, place and owner. They have no health, fuel or crew and no repair,
-flip or delete actions. Without Expansion nothing changes. Bicycles and the helicopters of mods are cars to the game;
-dzo gives a car the kind whose class list has its class. ``bicycle`` is the kind for
-the DayZBicycle mod (``Old_Bike*``, ``Lady_Bicycle*``, ``MMTArma``, the classes of its
-event). ``helicopter`` is the kind for the helicopters of DayZ Expansion
-(``ExpansionMh6*``, ``ExpansionMerlin*``, ``ExpansionUh1h*``, ``ExpansionGyrocopter*``)
-and the Mosquito of Deer Isle (``RFMosquito``). ``admin.vehicle_kinds`` adds the
-classes of other mods.
+flip or delete actions. Without Expansion nothing changes. The bicycles of the DayZBicycle mod are motorbikes to the
+game (their ``Bicycle_Base`` derives from ``MotorbikeScript``; older versions of the mod were cars). The
+helicopters of mods are cars. dzo gives a car or a motorbike the kind whose class list has its class.
+``bicycle`` is the kind for the DayZBicycle mod and the mods built on it (``Old_Bike*``,
+``Lady_Bicycle*``, ``MMTArma``, the classes of its event). Their bicycles need dzo-admin 0.8.0, the
+first release that reports motorbikes. ``helicopter`` is the kind for the
+helicopters of DayZ Expansion (``ExpansionMh6*``, ``ExpansionMerlin*``, ``ExpansionUh1h*``,
+``ExpansionGyrocopter*``) and the Mosquito of Deer Isle (``RFMosquito``).
+``admin.vehicle_kinds`` adds the classes of other mods.
 
 Boats are vanilla ``Boat_01_*`` and the Expansion boats, whose Zodiac is a car to the game and
 Boat_01 a ``BoatScript``. The mod itself reports them as kind ``boat``, with a ship icon. A boat has fuel
 and parts but no wheels: ``wheels`` repairs nothing on it and ``fluids`` fills its tank.
 The mod puts a spawned or moved boat on the surface of the water, not on the seabed. (The height
 of the water above the ground is added where there is water.) Boats need dzo-admin 0.7.0.
-``vehicle_kinds: {boat: [...]}`` adds the boat classes of other mods that are cars to the game.
+``vehicle_kinds: {boat: [...]}`` adds the boat classes of other mods that are cars or motorbikes to the game.
 
 Markers have no frame, so that the icon gets all the room. The map tells them apart by shape and edge: players are round dots
 in the colour of their health, with a white ring. Vehicles are white icons with a dark edge. Events and other markers are
@@ -134,7 +136,8 @@ Settings in ``instance.yaml`` under ``admin`` (see :doc:`configuration`):
   start of the server, so a change takes effect with the next ``dzo instance render`` and restart;
 * ``vehicle_kinds``: class names (one ``*`` allowed) by kind, ``bicycle``, ``boat`` or ``helicopter``, of other
   mods, on top of the classes dzo knows:
-  ``vehicle_kinds: {helicopter: ["MyHeli_*"], bicycle: ["Tandem*"]}``;
+  ``vehicle_kinds: {helicopter: ["MyHeli_*"], bicycle: ["Tandem*"]}``. dzo matches the classes against the
+  vehicles the mod reports as ``car`` or ``motorbike``;
 * ``vehicle_forget_days``: how long ``dzo serve`` keeps the record of a vehicle that is no longer reported
   (default 7, at least 1). ``dzo serve`` keeps one record per vehicle in its database, taken from the vehicle
   snapshots of the mod. The record holds the type and, when the mod reports them, the last driver and the time
