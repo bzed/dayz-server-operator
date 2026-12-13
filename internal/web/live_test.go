@@ -165,3 +165,31 @@ func TestLivePlayer(t *testing.T) {
 	b.run(t, chromedp.Navigate(l.url("/map")), chromedp.WaitVisible(`.leaflet-container`))
 	require.Eventually(t, func() bool { return strings.Contains(b.textOf(".pm-wrap .pm-l"), l.player) }, 25*time.Second, 500*time.Millisecond, "the player has a marker on the map")
 }
+
+// firstPlayerMapLink reads the href of the map link of the first row of the player table.
+const firstPlayerMapLink = `(function () {
+  var a = document.querySelector('td a.btn[href*="player="]');
+  return a ? a.getAttribute('href') : '';
+})()`
+
+// TestLivePlayerMapFocus follows the map link of the headless client's player: the map opens on that player,
+// whose marker gets the target class, and the note stays hidden because the player is alive.
+func TestLivePlayerMapFocus(t *testing.T) {
+	l := newLiveEnv(t)
+	if l.player == "" {
+		t.Skip("DZO_LIVE_PLAYER is empty: test-client.sh ran with --no-client")
+	}
+	b := newBrowserWithin(t, 3*time.Minute)
+	b.run(t, chromedp.Navigate(l.url("")), chromedp.WaitReady("body"))
+	var href string
+	require.Eventually(t, func() bool {
+		_ = chromedp.Run(b.ctx, chromedp.Evaluate(firstPlayerMapLink, &href))
+		return href != ""
+	}, 25*time.Second, 500*time.Millisecond, "the player table has a map link")
+	require.Contains(t, href, "player=", "the link carries the Steam ID of the player: %s", href)
+
+	b.run(t, chromedp.Navigate(l.web.URL+href), chromedp.WaitVisible(`.leaflet-container`))
+	require.Eventually(t, func() bool { return b.count(".pm.target") == 1 }, 25*time.Second, 500*time.Millisecond, "the marker of the player is the target")
+	require.Contains(t, b.textOf(".pm-wrap .pm-l"), l.player)
+	require.Equal(t, 1, b.count("#map-note[hidden]"), "the player is alive, so the note stays hidden: %s", b.textOf("#map-note"))
+}
