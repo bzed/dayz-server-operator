@@ -284,13 +284,14 @@ installation (default: the local ``serve.listen``). They need the
        when the player database knows the garage's BI GUID, otherwise the GUID is shown; one whose
        entity-storage file is lost is marked as having no storage file)
    * - ``dzo vehicle spawn <instance> <class> --x <x> --z <z>``
-     - spawn a vehicle with its parts and fuel on the ground at a position
+     - spawn a vehicle with its parts and fuel at a position, 0.3 m above the highest surface there (a boat: 1 m above the water). The
+       answer holds the id of the new vehicle: ``n<low>.<high>`` until the game gives it a persistent id, then ``v...``; both work
    * - ``dzo vehicle repair <instance> <id> [--scope all|engine|parts|wheels|fluids|missing]``
      - repair a vehicle; ``all`` also refuels it and fits missing parts
    * - ``dzo vehicle flip <instance> <id>``
-     - stand a vehicle upright on its wheels
+     - stand a vehicle upright on its wheels, with speed and spin at zero; it keeps its height when that is above the highest surface
    * - ``dzo vehicle move <instance> <id> --x <x> --z <z>``
-     - put a vehicle on the ground at a position, upright and at rest; players inside move with it, at most
+     - put a vehicle at a position, its collision box 0.3 m above the highest surface there (ground, water, road or roof; a boat: 1 m above the water), upright and at rest; players inside move with it, at most
        ``admin.move_occupied_max`` metres (:doc:`configuration`)
    * - ``dzo vehicle delete <instance> <id>``
      - delete a vehicle; one with players inside is not deleted (the game server crashes after it), so there is

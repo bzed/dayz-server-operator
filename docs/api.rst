@@ -382,10 +382,11 @@ Acting
        ``wheels``, ``fluids`` (refuel) or ``missing`` (fit missing parts)
    * - ``POST /instances/<i>/vehicles/<id>/flip``
      - ``operator``
-     - stand the vehicle upright on its wheels
+     - stand the vehicle upright on its wheels, with speed and spin at zero. It keeps its own height when that is already above
+       the highest surface under it (under a roof, on a bridge). Needs dzo-admin 0.11.1 for the placement by the collision box
    * - ``POST /instances/<i>/vehicles/<id>/move`` ``{"x", "z"}``
      - ``operator`` (``player.teleport``)
-     - put the vehicle on the ground at ``x``/``z``, upright, at rest and with its heading, to pull a stuck one out. Players inside
+     - put the vehicle at ``x``/``z``, upright, at rest and with its heading, to pull a stuck one out. The underside of its collision box goes 0.3 m above the highest surface there (ground, water, road or roof); a boat goes 1 m above the water. Players inside
        stay seated and move with it, but only up to ``admin.move_occupied_max`` metres (default 200; 0 refuses those moves), with
        their damage and the vehicle's switched off for about 3 seconds. Refused: a position outside the world, a covered
        Expansion vehicle, a vehicle that is not there. Needs dzo-admin 0.7.0.
