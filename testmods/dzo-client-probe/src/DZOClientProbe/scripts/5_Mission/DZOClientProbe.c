@@ -173,6 +173,11 @@ modded class MissionServer
 			DeleteFile("$profile:dzo_probe/ground");
 			DZOProbeGround();
 		}
+		if (FileExist("$profile:dzo_probe/vehicles"))
+		{
+			DeleteFile("$profile:dzo_probe/vehicles");
+			DZOProbeVehicles();
+		}
 		if (FileExist("$profile:dzo_probe/items"))
 		{
 			DeleteFile("$profile:dzo_probe/items");
@@ -522,6 +527,57 @@ modded class MissionServer
 				parts = parts + car.GetInventory().GetAttachmentFromIndex(a).GetType() + "+";
 			Print("DZO-PROBE parts " + tag + " " + car.GetType() + " " + parts);
 		}
+	}
+
+	// DZO-PROBE vehicle <type> x=<x> z=<z> clearance=<m> tilt=<deg>: every Transport in the world. clearance is the
+	// lowest world y of the 8 corners of the collision box (so a tilted vehicle is measured right) minus the highest
+	// surface at x/z, the same as dzo-admin's TopY: max(SurfaceY + water depth when above 0, SurfaceRoadY). tilt is
+	// max(|pitch|, |roll|) of GetOrientation(). A vehicle without a collision box has clearance=nan.
+	void DZOProbeVehicles()
+	{
+		foreach (Transport t : DZOProbeRegistry.s_All)
+		{
+			if (!t)
+				continue;
+			vector pos = t.GetPosition();
+			string clearance = "nan";
+			vector box[2];
+			if (t.GetCollisionBox(box))
+			{
+				vector m[4];
+				t.GetTransform(m);
+				float low = 100000;
+				for (int i = 0; i < 8; i++)
+				{
+					vector c = Vector(box[i & 1][0], box[(i >> 1) & 1][1], box[(i >> 2) & 1][2]);
+					float wy = m[3][1] + c[0] * m[0][1] + c[1] * m[1][1] + c[2] * m[2][1];
+					if (wy < low)
+						low = wy;
+				}
+				float sy = GetGame().SurfaceY(pos[0], pos[2]);
+				float depth = GetGame().GetWaterDepth(Vector(pos[0], sy, pos[2]));
+				if (depth > 0)
+					sy += depth;
+				sy = Math.Max(sy, GetGame().SurfaceRoadY(pos[0], pos[2]));
+				clearance = DZOProbeF2(low - sy);
+			}
+			vector ori = t.GetOrientation();
+			float tilt = Math.Max(Math.AbsFloat(ori[1]), Math.AbsFloat(ori[2]));
+			Print("DZO-PROBE vehicle " + t.GetType() + " x=" + DZOProbeF2(pos[0]) + " z=" + DZOProbeF2(pos[2]) + " clearance=" + clearance + " tilt=" + DZOProbeF2(tilt));
+		}
+	}
+
+	// A float with two decimals ("%.2f"; the script string has no such format).
+	string DZOProbeF2(float v)
+	{
+		int h = Math.Round(Math.AbsFloat(v) * 100);
+		string frac = (h % 100).ToString();
+		if (frac.Length() < 2)
+			frac = "0" + frac;
+		string sign = "";
+		if (v < 0 && h > 0)
+			sign = "-";
+		return sign + (h / 100).ToString() + "." + frac;
 	}
 
 	// DZO-PROBE ground <type> stacks=<n> quantity=<sum>: Nail items lying around 7450/7450.

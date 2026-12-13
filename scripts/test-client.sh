@@ -389,6 +389,23 @@ verdict "motorbike: moved on top of the object at the point (y $y, its top 305.0
 # boat, floating at the water (not on the seabed), and be repaired, flipped, moved and deleted like a car.
 # yof reads the height a boat is reported at.
 vjson() { curl -s -H "Authorization: Bearer $(cat "$work/api.token")" "http://127.0.0.1:$api/api/v1/instances/t1/vehicles"; }
+# vprobe <type> <x> <z> prints "clearance tilt" of the vehicle of that type within 5 m of x/z, as the probe reports it
+# (DZO-PROBE vehicle <type> x= z= clearance= tilt=), or nothing when the probe has no such line after 15 s.
+vprobe() {
+	local type=$1 x=$2 z=$3 line
+	touch "$tree/profiles/dzo_probe/vehicles"
+	for _ in $(seq 5); do
+		sleep 3
+		line=$(grep "DZO-PROBE vehicle $type " "$script" | awk -v x="$x" -v z="$z" '{
+			for (i = 1; i <= NF; i++) { if ($i ~ /^x=/) px = substr($i, 3); if ($i ~ /^z=/) pz = substr($i, 3) }
+			if (px - x < 5 && x - px < 5 && pz - z < 5 && z - pz < 5) l = $0
+		} END { print l }')
+		[ -n "$line" ] && break
+		touch "$tree/profiles/dzo_probe/vehicles"
+	done
+	[ -n "$line" ] || return 0
+	sed -E 's/.* clearance=([^ ]+) tilt=([^ ]+).*/\1 \2/' <<<"$line"
+}
 boat_checks() {
 	local class=$1 label=$2 x=$3 z=$4 id= y
 	s=0
@@ -468,6 +485,15 @@ line=$(grep "DZO-PROBE parts spawned Offroad_02 " "$script" | tail -1 || true)
 [ "$(grep -o 'HeadlightH7' <<<"$line" | wc -l)" = 2 ] && grep -q 'CarBattery' <<<"$line" || s=1
 [ "$s" = 0 ] || echo "$line" >&2
 verdict "spawn vehicle: with both headlights and the battery" $s
+
+# The probe reports the clearance and the tilt of the vehicles: a spawned car stands on the ground.
+s=0
+"$work/dzo" vehicle spawn t1 OffroadHatchback --x 7600 --z 7650 --config "$work/config.yaml" --token-file "$work/api.token" >/dev/null || s=1
+sleep 10
+vp=$(vprobe OffroadHatchback 7600 7650)
+awk -v v="$vp" 'BEGIN{split(v, a, " "); exit !(v != "" && a[1] > -0.3 && a[1] < 0.5 && a[2] < 10)}' || s=1
+[ "$s" = 0 ] || echo "clearance tilt: '$vp'" >&2
+verdict "probe: a spawned car stands on the ground (clearance tilt $vp)" $s
 
 # More than a stack holds is more stacks, on the ground at a position.
 s=0
