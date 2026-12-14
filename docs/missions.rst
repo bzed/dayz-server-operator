@@ -369,9 +369,10 @@ The merge itself
 The staging area starts as the pristine mission. The instance's ``messages.xml``
 comes next; it is always empty (``dzo serve`` sends the messages, see
 :doc:`configuration`). Then the mods come in list order, then the overlays in
-list order. After the merge every file it wrote must parse, and every
-``<ce folder>`` must exist with the files it names. Otherwise the render stops
-before dzo touches the live mission. Notes on what is built:
+list order. After the merge every file it wrote must parse. Known mission XML
+files must also have the expected root element and direct child elements.
+Every ``<ce folder>`` must exist with the files it names. Otherwise the render
+stops before dzo touches the live mission. Notes on what is built:
 
 * ``init.c`` of an integration is a unified diff; dzo applies it with ``patch``
   to the mission's ``init.c``. A diff that does not apply fails the render.
@@ -388,9 +389,10 @@ before dzo touches the live mission. Notes on what is built:
   (one per position).
 * ``normalize:`` in an integration repairs the quirks of mod files before dzo
   merges them: ``eventposdef-root`` renames the root ``<events>`` of
-  ``cfgeventspawns.xml`` to ``<eventposdef>``. ``wrap-root`` wraps a file that is
-  a bare list of elements into the root element of its kind (the name of the
-  file says which). ``xml-decl`` adds the XML declaration. A JSON file is left
+  ``cfgeventspawns.xml`` to ``<eventposdef>``. ``wrap-root`` wraps a file if
+  its top-level elements lack the root element of its kind. This covers both a
+  bare list of elements and a single non-root element. The file name sets the
+  root element. ``xml-decl`` adds the XML declaration. A JSON file is left
   alone.
 * dzo downloads a ``url`` source once and keeps it in ``paths.cache``, keyed by
   its ``sha256`` when it has one, else by its URL. It verifies the download when
