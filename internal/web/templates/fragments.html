@@ -12,13 +12,13 @@
         <button type="button" class="info quiet" aria-label="Connection info for {{.Name}}" aria-expanded="false" data-info><i class="fa fa-info-circle" aria-hidden="true"></i></button>
         <div class="pop" role="status"></div>
       </td>
-      <td>{{printf "%.0f / %.0f" .X .Z}}</td>
+      <td><a href="{{playerMapLink $.Backend $.Instance .SteamID .Name}}">{{printf "%.0f / %.0f" .X .Z}}</a></td>
       <td>{{printf "%.0f" .Health}}</td>
       <td>{{.Ping}}</td>
       {{if $.HasGroups}}<td>{{with .Group}}{{.Name}}{{if .Owner}} (owner){{end}}{{else}}-{{end}}</td>{{end}}
       {{if $.HasFactions}}<td>{{if .FactionSet}}{{if .Faction}}{{.Faction}}{{else}}-{{end}}{{else}}-{{end}}</td>{{end}}
       {{if $.HasTerritories}}<td>{{range $i, $t := .Territories}}{{if $i}}, {{end}}<a href="/b/{{$.Backend}}/i/{{$.Instance}}" hx-get="/b/{{$.Backend}}/i/{{$.Instance}}/bases/{{$t.Flag | path}}/panel?cols={{$.Cols}}" hx-target="closest tr" hx-swap="afterend" data-rowpanel title="{{$t.Rank}}">{{if $t.Name}}{{$t.Name}}{{else}}{{$t.Flag}}{{end}}</a>{{else}}-{{end}}</td>{{end}}
-      <td><button hx-get="/b/{{$.Backend}}/i/{{$.Instance}}/players/{{.SteamID}}/panel" hx-target="closest tr" hx-swap="afterend" data-rowpanel><i class="fa fa-cog" aria-hidden="true"></i>Actions</button></td>
+      <td><a class="btn quiet" href="{{playerMapLink $.Backend $.Instance .SteamID .Name}}" title="Show on the map" aria-label="Show {{.Name}} on the map"><i class="fa fa-map-marker" aria-hidden="true"></i></a><button hx-get="/b/{{$.Backend}}/i/{{$.Instance}}/players/{{.SteamID}}/panel" hx-target="closest tr" hx-swap="afterend" data-rowpanel><i class="fa fa-cog" aria-hidden="true"></i>Actions</button></td>
     </tr>
   {{end}}
   </tbody>

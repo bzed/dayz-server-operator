@@ -299,7 +299,7 @@ All paths start with ``/api/v1``. Responses are JSON.
        (operators and admins). Answers ``409`` when the mod's hello
        lacks the ``expansion_groups`` feature, ``503`` when it is not connected
    * - ``GET /instances/<i>/vehicles``
-     - persistent vehicles: id, kind (``car``, ``motorbike``, ``boat``, ``bicycle`` or ``helicopter``), class, position, health, fuel, crew, and with DayZ Expansion ``owner`` and ``covered``. Four more fields come from dzo's own vehicle records in ``dzo.sqlite``, not from the mod's snapshot: ``last_driver`` (Steam ID) and ``last_driver_name`` of the last player to take the driver's seat, ``last_driven`` (RFC 3339 time of that drive) and ``first_seen`` (when dzo first saw the vehicle). The three driver fields are left out of a vehicle that was never seen driven (``first_seen`` then dates it), and all four are left out when dzo has no record yet or runs without the database. Passengers do not count as drivers. The list and the ``vehicles`` stream event also carry the mod's raw fields ``driver`` (Steam ID of the driver now or last seen), ``driver_name`` and ``driven_ago`` (seconds since that driver was in the seat, ``0`` while somebody is seated; left out when the mod does not report drivers); dzo turns them into the ``last_*`` fields above. The ``vehicles`` stream event does not carry the four fields from the database. A vehicle stored in the Expansion virtual garage (``stored``) reports the garage as the mod sees it: ``stored_by`` (the BI GUID of the player whose garage holds it), ``territory_id``, ``owners`` (BI GUIDs) and ``broken``; the BI GUID is the hashed Steam ID ``PlayerIdentity.GetId()`` reports, not a plain Steam ID. With the player database three more fields resolve those GUIDs to players: ``stored_by_steam_id`` and ``stored_by_name`` of the garage holder, and ``resolved_owners`` (``guid``, ``steam_id`` and ``name`` per owner, in the order of ``owners``); an owner who never connected to these servers has only the ``guid``, and all three are left out without the database. A failing database read answers 500
+     - persistent vehicles: id (``v`` and the persistent id of the vehicle; a vehicle that was just spawned has no persistent id yet and gets ``n`` and its network id, then changes once to the ``v`` form, and every vehicle command accepts both), kind (``car``, ``motorbike``, ``boat``, ``bicycle`` or ``helicopter``), class, position, health, fuel, crew, and with DayZ Expansion ``owner`` and ``covered``. Four more fields come from dzo's own vehicle records in ``dzo.sqlite``, not from the mod's snapshot: ``last_driver`` (Steam ID) and ``last_driver_name`` of the last player to take the driver's seat, ``last_driven`` (RFC 3339 time of that drive) and ``first_seen`` (when dzo first saw the vehicle). The three driver fields are left out of a vehicle that was never seen driven (``first_seen`` then dates it), and all four are left out when dzo has no record yet or runs without the database. Passengers do not count as drivers. The list and the ``vehicles`` stream event also carry the mod's raw fields ``driver`` (Steam ID of the driver now or last seen), ``driver_name`` and ``driven_ago`` (seconds since that driver was in the seat, ``0`` while somebody is seated; left out when the mod does not report drivers); dzo turns them into the ``last_*`` fields above. The ``vehicles`` stream event does not carry the four fields from the database. A vehicle stored in the Expansion virtual garage (``stored``) reports the garage as the mod sees it: ``stored_by`` (the BI GUID of the player whose garage holds it), ``territory_id``, ``owners`` (BI GUIDs) and ``broken``; the BI GUID is the hashed Steam ID ``PlayerIdentity.GetId()`` reports, not a plain Steam ID. With the player database three more fields resolve those GUIDs to players: ``stored_by_steam_id`` and ``stored_by_name`` of the garage holder, and ``resolved_owners`` (``guid``, ``steam_id`` and ``name`` per owner, in the order of ``owners``); an owner who never connected to these servers has only the ``guid``, and all three are left out without the database. A failing database read answers 500
    * - ``GET /instances/<i>/events``
      - active events (effect areas, markers from mods)
    * - ``GET /instances/<i>/bases``
@@ -382,10 +382,11 @@ Acting
        ``wheels``, ``fluids`` (refuel) or ``missing`` (fit missing parts)
    * - ``POST /instances/<i>/vehicles/<id>/flip``
      - ``operator``
-     - stand the vehicle upright on its wheels
+     - stand the vehicle upright on its wheels, with speed and spin at zero. It keeps its own height when that is already above
+       the highest surface under it (under a roof, on a bridge). Needs dzo-admin 0.11.1 for the placement by the collision box
    * - ``POST /instances/<i>/vehicles/<id>/move`` ``{"x", "z"}``
      - ``operator`` (``player.teleport``)
-     - put the vehicle on the ground at ``x``/``z``, upright, at rest and with its heading, to pull a stuck one out. Players inside
+     - put the vehicle at ``x``/``z``, upright, at rest and with its heading, to pull a stuck one out. The underside of its collision box goes 0.3 m above the highest surface there (ground, water, road or roof); a boat goes 1 m above the water. Players inside
        stay seated and move with it, but only up to ``admin.move_occupied_max`` metres (default 200; 0 refuses those moves), with
        their damage and the vehicle's switched off for about 3 seconds. Refused: a position outside the world, a covered
        Expansion vehicle, a vehicle that is not there. Needs dzo-admin 0.7.0.
@@ -708,7 +709,10 @@ bans that apply to its instances.
        instance now (with ``instance`` set, on that one);
        ``sort`` orders by ``name``, ``last`` (last seen), ``first`` (first seen), ``be`` (BattlEye ban), ``steam`` (Steam
        ban) or ``here`` (banned on our servers), ascending, or descending with ``dir=desc``; another value is a 400. Without ``sort``
-       the newest come first. ``limit`` defaults to 50 and is at most 200. A token for some instances only sees players seen on them
+       the newest come first. ``limit`` defaults to 50 and is at most 200. A token for some instances only sees players seen on them.
+       Every player carries ``instances`` (the instances the player played on) and ``online``. ``online_on`` lists the
+       instances the player is on now, newest session first. It names only instances the token may see, and it is
+       absent for a player who is offline
    * - ``GET /players/<steamid>``
      - ``moderator`` (``player.history``)
      - one player: names, per-instance totals, the newest 50 sessions, BattlEye's answer per game (``be``), what Steam

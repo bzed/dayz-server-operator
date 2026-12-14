@@ -28,9 +28,10 @@
   <tbody>
   {{$b := .Backend}}
   {{range .Players}}
+    {{$p := .}}
     <tr>
       <td class="name">{{if .Online}}<span class="dot on" title="online"></span>{{end}}<a href="/b/{{$b}}/players/{{.SteamID}}">{{.Name}}</a></td>
-      <td>{{if .Online}}online{{else}}{{stamp .LastSeen}}{{end}}</td>
+      <td>{{if .Online}}online{{if .OnlineOn}} on {{range $i, $x := .OnlineOn}}{{if $i}}, {{end}}<a href="{{playerMapLink $b $x $p.SteamID $p.Name}}" title="Show on the map of {{$x}}">{{$x}}<i class="fa fa-map-marker" aria-hidden="true"></i></a>{{end}}{{end}}{{else}}{{stamp .LastSeen}}{{end}}</td>
       <td>{{stamp .FirstSeen}}</td>
       <td>{{range $i, $x := .Instances}}{{if $i}}, {{end}}{{$x}}{{end}}</td>
       <td class="vcol">{{if .BEBanned}}<span class="bad" title="BattlEye global ban"><i class="fa fa-shield" aria-hidden="true"></i>global ban</span>{{end}}</td>
@@ -74,7 +75,7 @@
   <code class="sid">{{$d.SteamID}}</code>
   {{with $d.BIGUID}}<code class="sid" title="Bohemia Interactive GUID: the hashed Steam ID the game reports, what DayZ Expansion knows this player by">{{.}}</code>{{end}}
 </header>
-<p class="pstatus">{{if .OnlineOn}}<span class="dot on"></span>online on {{range $i, $x := .OnlineOn}}{{if $i}}, {{end}}<a href="/b/{{$.Backend}}/i/{{$x}}">{{$x}}</a>{{end}}{{else}}<span class="dot"></span>last seen {{stamp $d.LastSeen}}{{end}}{{if .Aliases}} <span class="mute">also known as {{.Aliases}}</span>{{end}}</p>
+<p class="pstatus">{{if .OnlineOn}}<span class="dot on"></span>online on {{range $i, $x := .OnlineOn}}{{if $i}}, {{end}}<a href="/b/{{$.Backend}}/i/{{$x}}">{{$x}}</a> <a href="{{playerMapLink $.Backend $x $d.SteamID $d.Name}}" title="Show on the map" aria-label="Show on the map of {{$x}}"><i class="fa fa-map-marker" aria-hidden="true"></i></a>{{end}}{{else}}<span class="dot"></span>last seen {{stamp $d.LastSeen}}{{end}}{{if .Aliases}} <span class="mute">also known as {{.Aliases}}</span>{{end}}</p>
 <p class="pactions">
   <a class="btn danger" href="/b/{{.Backend}}/bans/new?steam_id={{$d.SteamID}}"><i class="fa fa-ban" aria-hidden="true"></i>Ban…</a>
   {{if $d.ProfileURL}}<a class="btn" href="{{$d.ProfileURL}}" target="_blank" rel="noopener noreferrer"><i class="fa fa-steam" aria-hidden="true"></i>Steam profile</a>{{end}}

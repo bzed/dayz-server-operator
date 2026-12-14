@@ -119,6 +119,9 @@ type PlayerSummary struct {
 	LastSeen  time.Time `json:"last_seen"`
 	Instances []string  `json:"instances"`
 	Online    bool      `json:"online"`
+	// OnlineOn are the instances the player is on now, the newest session first. A token for some
+	// instances sees only those it may read.
+	OnlineOn []string `json:"online_on,omitempty"`
 	// BE has one entry per game that was asked, in the order dayz, arma3, arma2oa.
 	BE          []BEStatus `json:"be,omitempty"`
 	BEBanned    bool       `json:"be_banned"`
@@ -412,6 +415,9 @@ func (s *Store) fillSummary(ctx context.Context, p *PlayerSummary) error {
 		}
 		p.Instances = append(p.Instances, inst)
 		p.Online = p.Online || open
+		if open {
+			p.OnlineOn = append(p.OnlineOn, inst)
+		}
 	}
 	if err := rows.Close(); err != nil {
 		return fmt.Errorf("moderation: player instances: %w", err)

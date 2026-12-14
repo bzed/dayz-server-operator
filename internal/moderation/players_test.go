@@ -185,6 +185,38 @@ func TestPlayersOnlineFilter(t *testing.T) {
 	assert.Len(t, ids(PlayerFilter{}), 2)
 }
 
+// OnlineOn names the instances whose session is still open, newest session first: the instances a
+// player is on now, not every instance the player ever played on.
+func TestPlayerSummaryOnlineOn(t *testing.T) {
+	s, _ := newStore(t)
+	ctx := t.Context()
+	require.NoError(t, s.PlayerJoined(ctx, "alpha", steamA, "Anna", t0))
+	require.NoError(t, s.PlayerJoined(ctx, "beta", steamA, "Anna", t0.Add(time.Minute)))
+	require.NoError(t, s.PlayerLeft(ctx, "beta", steamA, t0.Add(2*time.Minute)))
+	require.NoError(t, s.PlayerJoined(ctx, "gamma", steamA, "Anna", t0.Add(3*time.Minute)))
+	require.NoError(t, s.PlayerJoined(ctx, "alpha", steamB, "Bob", t0))
+	require.NoError(t, s.PlayerLeft(ctx, "alpha", steamB, t0.Add(time.Minute)))
+
+	list, _, err := s.Players(ctx, PlayerFilter{})
+	require.NoError(t, err)
+	byID := map[string]PlayerSummary{}
+	for _, p := range list {
+		byID[p.SteamID] = p
+	}
+	require.Len(t, byID, 2)
+	anna := byID[steamA]
+	assert.Equal(t, []string{"gamma", "alpha"}, anna.OnlineOn, "the open sessions, newest first")
+	assert.Equal(t, []string{"gamma", "beta", "alpha"}, anna.Instances, "beta ended, so it stays out")
+	assert.True(t, anna.Online)
+	bob := byID[steamB]
+	assert.Nil(t, bob.OnlineOn, "a player who left is on no instance now")
+	assert.False(t, bob.Online)
+
+	rec, err := s.Player(ctx, steamA)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"gamma", "alpha"}, rec.OnlineOn, "the record of one player carries it too")
+}
+
 func TestPlayersSort(t *testing.T) {
 	s, _ := newStore(t)
 	ctx := t.Context()

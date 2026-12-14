@@ -6,6 +6,7 @@
 package web
 
 import (
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -53,12 +54,42 @@ func TestE2EMapFollowsTheStream(t *testing.T) {
 	require.Eventually(t, func() bool { return b.markerStyle(".pm-wrap") != before }, 10*time.Second, 100*time.Millisecond, "the marker moves with the stream")
 }
 
-// focusNearCentre reports whether the focus marker sits within 30 px of the middle of the map.
-func (b *browser) focusNearCentre() bool {
+// nearCentre reports whether the first element that matches sel sits within 30 px of the middle of the map.
+func (b *browser) nearCentre(sel string) bool {
 	var ok bool
-	_ = chromedp.Run(b.ctx, chromedp.Evaluate(`(function(){var f=document.querySelector('.focus'),m=document.getElementById('map');if(!f||!m){return false;}
+	_ = chromedp.Run(b.ctx, chromedp.Evaluate(`(function(){var f=document.querySelector(`+jsString(sel)+`),m=document.getElementById('map');if(!f||!m){return false;}
 var a=f.getBoundingClientRect(),r=m.getBoundingClientRect();return Math.abs(a.left+a.width/2-(r.left+r.width/2))<30&&Math.abs(a.top+a.height/2-(r.top+r.height/2))<30;})()`, &ok))
 	return ok
+}
+
+// focusNearCentre reports whether the focus marker sits within 30 px of the middle of the map.
+func (b *browser) focusNearCentre() bool { return b.nearCentre(".focus") }
+
+// note reads the note of the map: whether it is shown, and its text.
+func (b *browser) note() (shown bool, text string) {
+	var n struct {
+		Shown bool   `json:"shown"`
+		Text  string `json:"text"`
+	}
+	_ = chromedp.Run(b.ctx, chromedp.Evaluate(`(function(){var n=document.getElementById('map-note');return n?{shown:!n.hidden,text:n.textContent}:{shown:false,text:""};})()`, &n))
+	return n.Shown, n.Text
+}
+
+// panMap drags the map by the pixel offset by, from the point of the map at the share at of its width and
+// height, which holds neither a marker nor a control.
+func panMap(t *testing.T, b *browser, at, by [2]float64) {
+	t.Helper()
+	var r []float64
+	b.run(t, chromedp.Evaluate(`(function(){var r=document.getElementById('map').getBoundingClientRect();return [r.left,r.top,r.width,r.height];})()`, &r))
+	require.Len(t, r, 4)
+	dragPos = [2]float64{r[0] + r[2]*at[0], r[1] + r[3]*at[1]}
+	b.run(t,
+		input.DispatchMouseEvent(input.MouseMoved, dragPos[0], dragPos[1]),
+		input.DispatchMouseEvent(input.MousePressed, dragPos[0], dragPos[1]).WithButton(input.Left).WithClickCount(1),
+	)
+	b.moveBy(t, [][2]float64{by}, 10)
+	b.run(t, chromedp.Sleep(100*time.Millisecond)) // the hand rests a moment, as with b.drag
+	b.release(t)
 }
 
 func TestE2EMapOpensOnALink(t *testing.T) {
@@ -80,6 +111,147 @@ func TestE2EMapIgnoresABadLink(t *testing.T) {
 		require.Eventually(t, func() bool { return b.count(".far") == 1 }, 10*time.Second, 100*time.Millisecond, q)
 		require.Zero(t, b.count(".focus"), q)
 	}
+}
+
+// mapOnPlayer opens the map of alpha with the link of a player and waits for the map to be there.
+func mapOnPlayer(t *testing.T, e *env, query string) *browser {
+	t.Helper()
+	useRealAssets(t, e.assets)
+	b := newBrowser(t)
+	b.run(t, chromedp.Navigate(e.url("/b/main/i/alpha/map?"+query)), chromedp.WaitVisible(`.leaflet-container`))
+	return b
+}
+
+// aliceOnly syncs one living player at 7500/7600, the corner the focus tests use.
+func aliceOnly(e *env, alive admin.Flag, x, z float64) {
+	e.hub.Sync(admin.SyncRequest{Proto: 1, Players: []admin.Player{{SteamID: "7656", Name: "alice", Alive: alive, X: x, Z: z}}})
+}
+
+// The player link marks the player's marker and puts it in the middle of the map, and no note is needed.
+func TestE2EMapZoomsToAPlayer(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	aliceOnly(e, true, 7500, 7600)
+	b := mapOnPlayer(t, e, "player=7656&name=alice")
+	require.Eventually(t, func() bool { return b.count(".pm.target") == 1 && b.nearCentre(".pm-wrap") }, 10*time.Second, 100*time.Millisecond,
+		"the wanted player is marked and in the middle (targets %d)", b.count(".pm.target"))
+	shown, text := b.note()
+	require.False(t, shown, "no note for a player on the map: %q", text)
+}
+
+// A player who walks keeps the map on them until the user pans.
+func TestE2EMapFollowsTheWantedPlayer(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	aliceOnly(e, true, 7500, 7600)
+	b := mapOnPlayer(t, e, "player=7656&name=alice")
+	require.Eventually(t, func() bool { return b.count(".pm.target") == 1 && b.nearCentre(".pm-wrap") }, 10*time.Second, 100*time.Millisecond)
+	aliceOnly(e, true, 9000, 9100)
+	require.Eventually(t, func() bool { return b.nearCentre(".pm-wrap") }, 10*time.Second, 100*time.Millisecond,
+		"the map pans to the player with the stream")
+}
+
+// A pan of the user stops the map from following, or the map would fight the hand on every sync.
+func TestE2EMapStopsFollowingAfterADrag(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	aliceOnly(e, true, 7500, 7600)
+	b := mapOnPlayer(t, e, "player=7656&name=alice")
+	require.Eventually(t, func() bool { return b.count(".pm.target") == 1 && b.nearCentre(".pm-wrap") }, 10*time.Second, 100*time.Millisecond)
+	// The middle of the map holds the player's icon, so the pan starts beside it.
+	panMap(t, b, [2]float64{0.25, 0.4}, [2]float64{200, 40})
+	before := b.markerStyle(".pm-wrap")
+	aliceOnly(e, true, 9000, 9100)
+	require.Eventually(t, func() bool { return b.markerStyle(".pm-wrap") != before }, 10*time.Second, 100*time.Millisecond, "the marker moves with the stream")
+	require.False(t, b.nearCentre(".pm-wrap"), "the map stays where the user panned it")
+}
+
+// A player who is not in the list is respawning, loading in or gone: the map says so and zooms when they appear.
+func TestE2EMapSaysAPlayerIsNotOnTheMap(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	b := mapOnPlayer(t, e, "player=76561198000000099&name=Ghost")
+	require.Eventually(t, func() bool { shown, _ := b.note(); return shown }, 10*time.Second, 100*time.Millisecond, "the map says that the player is not on it")
+	_, text := b.note()
+	require.Equal(t, "Ghost is not on the map right now: respawning, still loading in, or no longer on the server. The map zooms to them when they appear.", text)
+	e.hub.Sync(admin.SyncRequest{Proto: 1, Players: []admin.Player{
+		{SteamID: "7656", Name: "<b>alice</b>", Alive: true, X: 1, Z: 2},
+		{SteamID: "76561198000000099", Name: "Ghost", Alive: true, X: 7500, Z: 7600},
+	}})
+	require.Eventually(t, func() bool {
+		shown, _ := b.note()
+		return !shown && b.count(".pm.target") == 1 && b.nearCentre(".pm-wrap:has(.pm.target)")
+	}, 10*time.Second, 100*time.Millisecond, "the note clears and the map zooms in when the player appears")
+}
+
+// A dead player who has not respawned keeps the body on the map: the map zooms to it and says that it is a body.
+func TestE2EMapSaysAPlayerIsDead(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	aliceOnly(e, false, 7500, 7600)
+	b := mapOnPlayer(t, e, "player=7656&name=alice")
+	require.Eventually(t, func() bool {
+		shown, text := b.note()
+		return shown && text == "alice is dead and has not respawned yet. The marker shows the body."
+	}, 10*time.Second, 100*time.Millisecond, "the map says that the player is dead")
+	require.True(t, b.nearCentre(".pm-wrap"), "the map zooms to the body")
+	aliceOnly(e, true, 9000, 9100)
+	require.Eventually(t, func() bool {
+		shown, _ := b.note()
+		return !shown && b.nearCentre(".pm-wrap")
+	}, 10*time.Second, 100*time.Millisecond, "the respawned player is marked without a note")
+}
+
+// The name comes from the URL: the note shows it as text and never as markup.
+func TestE2EMapPlayerNoteEscapes(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	b := mapOnPlayer(t, e, "player=76561198000000099&name="+url.QueryEscape("<img src=x onerror=alert(1)>"))
+	require.Eventually(t, func() bool {
+		shown, text := b.note()
+		return shown && strings.HasPrefix(text, "<img src=x onerror=alert(1)> is not on the map")
+	}, 10*time.Second, 100*time.Millisecond, "the note shows the name as text")
+	require.Zero(t, b.count("#map-note img"), "the name is text, not markup")
+}
+
+// A player value that is not a steam id is ignored: no marker is marked, no note is shown.
+func TestE2EMapIgnoresABadPlayerLink(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	useRealAssets(t, e.assets)
+	b := newBrowser(t)
+	for _, q := range []string{"player=abc", "player=", "player=123456789012345678901", "player=7656%27"} {
+		b.run(t, chromedp.Navigate(e.url("/b/main/i/alpha/map?"+q)), chromedp.WaitVisible(`.leaflet-container`))
+		require.Eventually(t, func() bool { return b.count(".pm-wrap") == 1 }, 10*time.Second, 100*time.Millisecond, q)
+		require.Zero(t, b.count(".pm.target"), q)
+		shown, text := b.note()
+		require.False(t, shown, "%s: no note: %q", q, text)
+	}
+}
+
+// A player link and a place link in the same URL: both are marked, and the zoom to the player wins.
+func TestE2EMapPlayerLinkWinsOverAPlace(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	aliceOnly(e, true, 7500, 7600)
+	b := mapOnPlayer(t, e, "player=7656&name=alice&x=100&z=200")
+	require.Eventually(t, func() bool { return b.count(".pm.target") == 1 && b.nearCentre(".pm-wrap") }, 10*time.Second, 100*time.Millisecond)
+	require.Equal(t, 1, b.count(".focus"), "the place of the same link is marked too")
+	require.False(t, b.focusNearCentre(), "the zoom stays on the player")
+}
+
+// A name with markup in the link shows in the note as text: there is no element made from it.
+func TestE2EMapPlayerNoteShowsMarkupAsText(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	b := mapOnPlayer(t, e, "player=76561198000000099&name="+url.QueryEscape("<b>alice</b>"))
+	require.Eventually(t, func() bool {
+		shown, text := b.note()
+		return shown && strings.HasPrefix(text, "<b>alice</b> is not on the map")
+	}, 10*time.Second, 100*time.Millisecond, "the note shows the name as text")
+	require.Zero(t, b.count("#map-note b"), "the name is text, not markup")
+}
+
+// A player who is on another instance is not in this list: the note says so and the map keeps its view.
+func TestE2EMapDoesNotZoomToAPlayerOfAnotherInstance(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	aliceOnly(e, true, 7500, 7600)
+	b := mapOnPlayer(t, e, "player=76561198000000099&name=Ghost")
+	require.Eventually(t, func() bool { shown, _ := b.note(); return shown }, 10*time.Second, 100*time.Millisecond, "the note is shown")
+	require.Eventually(t, func() bool { return b.count(".pm-wrap") == 1 }, 10*time.Second, 100*time.Millisecond, "the other player is on the map")
+	require.Zero(t, b.count(".pm.target"), "nobody is marked")
+	require.False(t, b.nearCentre(".pm-wrap"), "the map does not zoom to another player")
 }
 
 // clickMenuItem clicks the item of the open menu whose label starts with text.
@@ -198,7 +370,7 @@ func TestE2EVehicleLinkOpensTheMap(t *testing.T) {
 	useRealAssets(t, e.assets)
 	e.hub.Sync(admin.SyncRequest{Proto: 1, Vehicles: []admin.Vehicle{{ID: "o1", Kind: "car", Type: "Offroad_02", Owner: "Bob", X: 7500, Z: 7600}}})
 	b := newBrowser(t)
-	b.run(t, chromedp.Navigate(e.url("/b/main/i/alpha")), chromedp.WaitVisible(`a[href*="/map?"]`), chromedp.Click(`a[href*="/map?"]`), chromedp.WaitVisible(`.leaflet-container`))
+	b.run(t, chromedp.Navigate(e.url("/b/main/i/alpha")), chromedp.WaitVisible(`a[href*="&x="][href*="/map?"]:not([href*="player="])`), chromedp.Click(`a[href*="&x="][href*="/map?"]:not([href*="player="])`), chromedp.WaitVisible(`.leaflet-container`))
 	require.Eventually(t, func() bool { return b.count(".focus") == 1 && b.focusNearCentre() }, 10*time.Second, 100*time.Millisecond, "the vehicle is marked and in the middle")
 	require.Contains(t, b.textOf(".leaflet-tooltip"), "Offroad_02 (owner Bob)")
 }

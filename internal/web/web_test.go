@@ -706,3 +706,24 @@ func TestMapLinkLabel(t *testing.T) {
 	require.Equal(t, "Sedan_02 (owner Bob, last driver Bob)", label(admin.Vehicle{Type: "Sedan_02", Owner: "Bob", LastDriver: "76561198000000001", LastDriverName: "Bob"}),
 		"owner and last driver are different things, even when they are the same person")
 }
+
+// The link of a player on the map carries the Steam ID and the name in the query, so that no value has to be
+// escaped in a template and a name with markup arrives as text.
+func TestPlayerMapLink(t *testing.T) {
+	u, err := url.Parse(playerMapLink("main", "al pha", "76561198000000001", "Fritz <b>&"))
+	require.NoError(t, err)
+	require.Equal(t, "/b/main/i/al%20pha/map", u.EscapedPath())
+	require.Equal(t, "76561198000000001", u.Query().Get("player"))
+	require.Equal(t, "Fritz <b>&", u.Query().Get("name"))
+}
+
+// The position and a button of every row of the instance player table open the map on the player. The button
+// is there for a phone, where the table hides the position.
+func TestPlayersRowsLinkTheMap(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	_, body, _ := e.get("/b/main/i/alpha/players")
+	href := `href="/b/main/i/alpha/map?name=%3Cb%3Ealice%3C%2Fb%3E&amp;player=7656"`
+	require.Equal(t, 2, strings.Count(body, href), "the position and the map button link the map")
+	require.Contains(t, body, `aria-label="Show &lt;b&gt;alice&lt;/b&gt; on the map"`)
+	require.Contains(t, body, `<i class="fa fa-map-marker" aria-hidden="true"></i>`)
+}

@@ -192,13 +192,17 @@ As with players you can pan and zoom to check the drop point, and
 the icon stays where you dropped it until the answer. The vehicle menu also has **Move to coordinates…**, and
 ``dzo vehicle move`` and ``POST /vehicles/<id>/move`` do the same (:doc:`api`).
 
-The mod puts the vehicle at the point, one metre above the highest surface there,
-so it settles on its wheels. The highest surface there is the ground, or a road,
-rock or roof on top of it. A vehicle put inside an object is thrown out or falls through
-the world, where the game deletes it. A point on a building therefore puts the vehicle on its roof. A boat goes on
-the water instead, also under a bridge. A vehicle spawned at a point is placed the same way (half a metre above that
-surface). This needs dzo-admin 0.8.1; an older mod uses the terrain height alone. The vehicle stands upright, with its
-heading and with its speed and spin set to zero. Nothing else about it changes. A vehicle with
+The highest surface at the point is the ground, the water, or a road, rock or roof on top of it.
+The mod puts the underside of the collision box of a car, truck, motorbike or Expansion helicopter 0.3 metres
+above that surface. The vehicle is upright, keeps its heading and has its speed and spin set to zero.
+A vehicle put inside an object is thrown out or falls through the world, where the game deletes it.
+A point on a building therefore puts the vehicle on its roof. A vehicle without a collision box goes 1 metre
+above the surface instead. A boat goes 1 metre above the water, also under a bridge, and its speed and spin
+are not reset, because the collision box of a boat does not give its floating height. A vehicle spawned at a
+point (not a boat) is placed the same way. A flip puts the vehicle upright where it is and keeps its own
+height when that is already above the point above, so a vehicle under a roof or on a bridge stays there.
+A flip clears the speed and the spin too. This needs dzo-admin 0.11.1; an older mod puts the vehicle 1 metre
+above the surface (0.8.1) or at the terrain height alone. Nothing else about the vehicle changes. A vehicle with
 **players inside** keeps them seated and moves them with it, under these rules:
 
 * the move can be at most ``admin.move_occupied_max`` metres (default 200, ground distance); a longer one is refused with
@@ -209,6 +213,12 @@ heading and with its speed and spin set to zero. Nothing else about it changes. 
 * a position outside the world is refused.
 
 This needs dzo-admin 0.7.0. The actions of the map show up in the audit log as ``vehicle_move``.
+
+A vehicle that was just spawned has no persistent id yet. Its id is ``n<low>.<high>`` (its network id) until the
+game gives it one. Then it is ``v<b1>.<b2>.<b3>.<b4>``. Every vehicle command accepts both forms.
+
+Known issue: in test runs, a vanilla boat disappeared a few seconds after a flip, and a ``Truck_01`` 10 to
+20 seconds after a flip, while a player was near. The cause is not known.
 
 Deleting vehicles
 -----------------
@@ -239,6 +249,41 @@ garage's archive icon instead of the crosshairs. Its menu offers, beside
 and **Move spawn point to coordinates…**. They are for people who can teleport
 players. The marker is not moved by the vehicle stream: it stays until it is
 removed.
+
+Links to a player
+-----------------
+
+The player tables and the global player list link a player to the map of an instance:
+``/b/<backend>/i/<instance>/map?player=<steam id>&name=<name>``. ``player`` is the Steam ID of the
+player, 1 to 20 digits. ``name`` is optional, shows in the note and is cut to 80 characters.
+Without it the note says ``Player <steam id>``. The map marks the player with a ring around the dot
+and zooms to the marker.
+
+The map then keeps the player in the middle while the player moves. A drag of the map stops this
+following for the rest of the page's life; reload the page to follow again.
+
+The map judges the player on every report of the mod. The result decides what it shows:
+
+* **The player is on the map and alive.** The map zooms to the marker, opens its tooltip and
+  follows the player. There is no note.
+* **The player is on the map and dead.** A player who died and did not respawn keeps the body on
+  the map. The map zooms to the body and the note says ``<name> is dead and has not respawned
+  yet. The marker shows the body.``
+* **The player is in no list.** The player respawns, still loads in, or left the server. The map
+  does not move and the note says ``<name> is not on the map right now: respawning, still loading
+  in, or no longer on the server. The map zooms to them when they appear.``
+
+The note clears and the map zooms in again when the player appears. A player who respawns gets the
+zoom again too, and the map follows the player again. The note is text only: a name from the link
+never becomes markup of the page.
+
+A ``player`` value that is not 1 to 20 digits is ignored. The map opens as usual and shows no note.
+The place link (``x`` and ``z``, see above) still works in the same address. The map shows both
+markers. The zoom to the player comes last, so the player wins. While the player is in no list, the
+map stays on the place.
+
+The link needs the same permission as the map, that is the ``viewer`` role or higher
+(:doc:`web`).
 
 Map background
 --------------

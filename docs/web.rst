@@ -453,7 +453,10 @@ Instance
    verdicts of BattlEye, Steam and our bans in one line before you act. A player who is flagged has
    a red marker after the name in the player table. The flag is a BattlEye global ban, a Steam ban
    or a ban of ours. The player table has no Steam ID column; the
-   panel shows it. On a phone the table shows only the name, the health and the actions.
+   panel shows it. The position of a player links the map of the instance, opened on that player. A
+   map marker button in the last cell does the same. A phone needs the button, because the table hides
+   the position there. See :doc:`admin-map`, "Links to a player". On a phone the table shows only the
+   name, the health and the actions.
 
 Groups, factions and territories of a player
    These controls need a ``dzo-admin`` 0.11.0 or newer that reports the feature, and DayZ Expansion with
@@ -629,7 +632,11 @@ Players
    players first. The arrow in the header shows the order, and the choice is part of the page's
    address, so it survives paging and can be shared. Instances is
    not sortable. The list shows a red mark in the BattlEye, Steam and Here columns for a player
-   something flags. A player's page shows, under the name
+   something flags. For a player who is online now, the Last seen column says ``online`` and names
+   the instances the player is on. Each instance links the map there, opened on the player (see
+   :doc:`admin-map`, "Links to a player"). The online line of a player's page has the same links.
+   ``online`` comes from the mod's player list, so it can be a few seconds behind the map.
+   A player's page shows, under the name
    with the other names used, the Steam ID and the BI GUID beside it in the header. The header also
    shows the ID types the game and its mods know the player by. Below that is a **verdict row** of
    three cells; each cell answers one question and says how old the answer is:
