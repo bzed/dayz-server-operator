@@ -110,6 +110,22 @@ func TestMergeXMLFileInvalidExistingErrors(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestMergeXMLFileWrongOverlayRootErrors(t *testing.T) {
+	staging := t.TempDir()
+	err := MergeXMLFile(staging, "cfgeventspawns.xml", "eventposdef", []byte(`<event name="A"><pos x="1"/></event>`), "name")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "overlay root element is <event>, want <eventposdef>")
+}
+
+func TestMergeXMLFileWrongBaseRootErrors(t *testing.T) {
+	staging := t.TempDir()
+	err := WriteFile(staging, "cfgeventspawns.xml", []byte("<events/>"))
+	require.NoError(t, err, "WriteFile")
+	err = MergeXMLFile(staging, "cfgeventspawns.xml", "eventposdef", []byte("<eventposdef/>"), "name")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "base root element is <events>, want <eventposdef>")
+}
+
 func TestRegisterCEFolderCreatesEconomyRoot(t *testing.T) {
 	staging := t.TempDir()
 	files := []ce.CEFile{{Name: "types.xml", Type: "types"}}

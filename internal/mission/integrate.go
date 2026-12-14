@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -245,9 +246,12 @@ func ValidateStaging(staging string, touched []string) error {
 		}
 		switch strings.ToLower(path.Ext(rel)) {
 		case ".xml":
-			if err := etree.NewDocument().ReadFromBytes(data); err != nil {
+			doc := etree.NewDocument()
+			if err := doc.ReadFromBytes(data); err != nil {
 				errs = append(errs, fmt.Sprintf("%s: not well-formed XML: %v", rel, err))
+				continue
 			}
+			errs = append(errs, validateXMLStructure(rel, doc)...)
 		case ".json":
 			if !json.Valid(data) {
 				errs = append(errs, rel+": not valid JSON")
@@ -272,4 +276,78 @@ func ValidateStaging(staging string, touched []string) error {
 		return fmt.Errorf("mission: staging is not valid:\n  %s", strings.Join(errs, "\n  "))
 	}
 	return nil
+}
+
+type xmlSchema struct {
+	root     string
+	children []string
+}
+
+var (
+	xmlPathSchemas = map[string]xmlSchema{
+		"cfgeventspawns.xml":         {root: "eventposdef", children: []string{"event"}},
+		"cfgeventgroups.xml":         {root: "eventgroupdef", children: []string{"group"}},
+		"mapgrouppos.xml":            {root: "map", children: []string{"group"}},
+		"mapgroupproto.xml":          {root: "prototype", children: []string{"defaults", "clusters", "group"}},
+		"cfgenvironment.xml":         {root: "env", children: []string{"territories"}},
+		"cfgrandompresets.xml":       {root: "randompresets", children: []string{"attachments", "cargo"}},
+		"env/zombie_territories.xml": {root: "territory-type", children: []string{"territory"}},
+		"db/globals.xml":             {root: "variables", children: []string{"var"}},
+	}
+	ceFileSchemas = map[string]xmlSchema{
+		"types.xml":             {root: "types", children: []string{"type"}},
+		"cfgspawnabletypes.xml": {root: "spawnabletypes", children: []string{"damage", "type"}},
+		"events.xml":            {root: "events", children: []string{"event"}},
+	}
+)
+
+func xmlSchemaFor(rel string) (xmlSchema, bool) {
+	clean := path.Clean(rel)
+	if s, ok := xmlPathSchemas[strings.ToLower(clean)]; ok {
+		return s, true
+	}
+	if !strings.Contains(path.Dir(clean), "/") {
+		if s, ok := ceFileSchemas[strings.ToLower(path.Base(clean))]; ok {
+			return s, true
+		}
+	}
+	return xmlSchema{}, false
+}
+
+func validateXMLStructure(rel string, doc *etree.Document) []string {
+	schema, ok := xmlSchemaFor(rel)
+	if !ok {
+		return nil
+	}
+	root := doc.Root()
+	if root == nil {
+		return []string{fmt.Sprintf("%s: missing root element, want <%s>", rel, schema.root)}
+	}
+	if root.Tag != schema.root {
+		return []string{fmt.Sprintf("%s: root element is <%s>, want <%s>", rel, root.Tag, schema.root)}
+	}
+	counts := map[string]int{}
+	for _, child := range root.ChildElements() {
+		if !slices.Contains(schema.children, child.Tag) {
+			counts[child.Tag]++
+		}
+	}
+	if len(counts) == 0 {
+		return nil
+	}
+	tags := make([]string, 0, len(counts))
+	for tag := range counts {
+		tags = append(tags, tag)
+	}
+	sort.Strings(tags)
+	want := "<" + strings.Join(schema.children, ">, <") + ">"
+	errs := make([]string, 0, len(tags))
+	for _, tag := range tags {
+		if n := counts[tag]; n > 1 {
+			errs = append(errs, fmt.Sprintf("%s: unexpected <%s> (%dx) directly under <%s> (want %s)", rel, tag, n, schema.root, want))
+		} else {
+			errs = append(errs, fmt.Sprintf("%s: unexpected <%s> directly under <%s> (want %s)", rel, tag, schema.root, want))
+		}
+	}
+	return errs
 }
