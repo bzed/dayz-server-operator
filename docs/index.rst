@@ -15,8 +15,9 @@ other distributions and the level each one is tested at.
 .. note::
 
    dzo is under active development. These pages describe how dzo works and is
-   meant to be used. Commands and options can still change before the first
-   release.
+   meant to be used. Commands and options can still change from one release to
+   the next. The changelog of the package (``/usr/share/doc/dzo/changelog.Debian.gz``
+   on Debian) says what changed.
 
 Where to start
 --------------

@@ -261,30 +261,32 @@ is the lower of the person's grant and the role of the web token. The roles are:
    * - ``announcer``
      - only see the status of an instance and broadcast (no web access; for the restart countdown's notifications, see :doc:`operations`)
    * - ``moderator``
-     - also send direct messages to players, kick them, see bans and ban for up to 7 days (:doc:`moderation`)
+     - also send direct messages to players, kick them, see bans and ban for up to 7 days, and see the player database (:doc:`moderation`)
    * - ``operator``
-     - also broadcast, teleport, heal, fix gear and kill players, spawn items, repair and delete vehicles, give long and IP bans, and see the address a player is connected from
+     - also broadcast, teleport, heal, fix gear and kill players, spawn items and vehicles, repair, flip, move and delete
+       vehicles, raise flags and charge codelocks, edit Expansion territories, groups and factions, give long and IP
+       bans, and see the address a player is connected from
    * - ``admin``
-     - everything, including the audit log, global bans, the history of IP addresses and markers that are admin-only
+     - everything, including destroying a base, the audit log, the people page, global bans, the history of IP
+       addresses and markers that are admin-only
 
 Finding your way
 ----------------
 
 Every page reaches every other page in one click. The header has the **instance switcher**: a menu of
-every installation's instances, with a dot for the connection state of the mod. Escape or a click
-outside closes it. The header also has the links **Bans**, **Audit log** and **docs**. The first two
-go to the installation of the page you are on. On the dashboard they go to the first
-installation. The other installations are in the switcher. Pages of an instance (**Overview**, **Map**,
-**Events**) share an *instance bar* under the header. It shows the instance's name, its live facts and
-the three tabs, and the current tab is underlined. An installation that cannot be reached is marked
-``unreachable`` in the switcher; the page still works.
-The lists in the switcher are kept for 15 seconds.
+the installation's instances, with a dot for the connection state of the mod. Escape or a click
+outside closes it. The header also has the links **Players**, **Bans**,
+**Audit log**, **People** (admins on every instance only) and **docs**, and your account. Pages of an
+instance (**Overview**, **Map**, **Events**) share an *instance bar* under the header. It shows the
+instance's name, its live facts and the three tabs, and the current tab is underlined. When the
+installation cannot be reached, the switcher marks it ``unreachable``; the page still works.
+The list in the switcher is kept for 15 seconds.
 
 Pages
 -----
 
 Dashboard
-   All installations and their instances. The page shows the dzo-admin connection state, the world,
+   The instances of the installation. The page shows the dzo-admin connection state, the world,
    the in-game time (sun or moon) and the players online. It also shows the vehicles, how long the
    game server has been up and the version of the dzo-admin mod. It also shows the time to the next
    scheduled restart (``now`` when it is overdue). An instance whose mod is
@@ -678,8 +680,7 @@ Bans
    them. The addresses show only with ``ip.history``, otherwise as "Address", with shared ones marked. The reason is a multi-line field and the duration defaults to permanent.
    "Where does the ban apply?" defaults to every instance of this installation (``ban.global``). The
    other choices are the instance the link came from and chosen instances. For roles without
-   ``ban.global`` the default is the link's instance. "Also send
-   to" repeats the ban on other installations. On the ban page you manage the evidence. Add a note,
+   ``ban.global`` the default is the link's instance. On the ban page you manage the evidence. Add a note,
    log lines or a screenshot (filed against the banned
    player and linked to the ban). You can also unlink an item, or link other evidence filed against
    the player. See :doc:`moderation`.
@@ -696,7 +697,8 @@ Not available yet
 
 These are planned and are not part of the web interface today:
 
-* users with passwords and TOTP
-* single sign-on
-* restart timers and scheduled broadcasts
+* single sign-on (the logins are Steam or a password, each with a second factor, see :ref:`web-login`)
+* restarts and broadcasts at a time you pick: the restart schedule and the repeating server messages
+  come from the site repository (:doc:`operations`, :doc:`configuration`)
 * editors for server configuration
+* a page for backups (use ``dzo backup``, see :doc:`backups`)

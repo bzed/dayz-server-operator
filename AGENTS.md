@@ -15,7 +15,7 @@ fails them is wasted:
 
 | Step | Target | Notes |
 |---|---|---|
-| formatting | `make fmt-check` | fix with `make fmt` (gofmt + goimports) |
+| formatting | `make fmt-check` | fix with `make fmt` (gofmt; `make lint` reports goimports findings, `golangci-lint fmt` fixes them) |
 | vet | `make vet` | |
 | lint | `make lint` | golangci-lint **v2.14.0**, the version CI pins; v1 cannot read `.golangci.yml` |
 | licences | `make reuse` | every new file needs an SPDX header (or a `REUSE.toml` entry) |
@@ -95,7 +95,7 @@ wins. The 20% margin is for those cases, not for laziness.
 
 ## Formatting and linting
 
-- Code is `gofmt` and `goimports` clean. Run `make fmt` before committing.
+- Code is `gofmt` and `goimports` clean. Run `make fmt` (gofmt) and `golangci-lint fmt` (goimports) before committing.
 - `.golangci.yml` is authoritative (govet, staticcheck, errcheck, ineffassign,
   unused, gosec, bodyclose, misspell). Fix findings instead of suppressing them.
 - If a suppression is unavoidable, write `//nolint:<linter> // <reason>` with

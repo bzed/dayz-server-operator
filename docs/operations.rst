@@ -51,9 +51,11 @@ log!`` followed by ``(A)bort (R)etry (I)gnore``. Vanilla leaks a script instance
 (``BunkerBroadcastManager``) at every shutdown, so this happens without any mod. The
 build waits for the answer on standard input. With stdin at end-of-file (a container, a
 systemd service, ``nohup``), the read never blocks and never ends. The process spins at
-100 % of a core after "Destroying game"; you must kill it. Seen on 1.30
-experimental (1.30.164014); the stable 1.29 server shows no such prompt. Other builds
-or modded maps can raise assertions of their own at shutdown.
+100 % of a core after "Destroying game"; you must kill it. Seen on the 1.30
+experimental builds (first on 1.30.164014), and the current experimental build still does
+it. The stable server shows no such prompt: at shutdown it usually crashes instead, and
+the process ends. Other builds or modded maps can raise assertions of their own at
+shutdown.
 
 dzo therefore starts every server with a stdin that holds the answer ``i`` (Ignore,
 ``stop.ignore_asserts``, default on). Measured on 1.30 experimental, a stop then takes
@@ -197,13 +199,15 @@ restart itself: the timer fires ``announce.minutes`` earlier, when the countdown
 example, 04:00 with ``minutes: 30`` fires at 03:30. Give every server its own times, so they do not go down together.
 HTTPS for the web interface and the API, certificate renewal and port 443 are in :ref:`web-https`.
 
-One-off restarts ("today at 18:30"): you can schedule them in the web interface; they
-also become systemd timers.
+For a one-off restart ("today at 18:30"), run ``dzo restart <name>`` at that time, for example with
+``systemd-run --user --on-calendar='2026-12-24 18:30' dzo restart <name>``. Give the full date: a
+time alone (``18:30``) repeats every day. The web interface cannot schedule restarts yet.
 
-Before any planned restart dzo renders the instance in a dry run while the
-server is still running. If that fails, dzo skips the restart, the server keeps
-running, and you get an alert. A broken change in the site repository therefore
-never takes a server down.
+dzo renders the instance when the server starts (``ExecStartPre``), not before the countdown. A
+restart does not test the render first. If the render fails, the server stays down, the live
+mission is not changed, and Discord reports the failed render. So after a change to the site
+repository, run ``dzo instance render <name> --dry-run`` while the server still runs, before the
+next restart.
 
 Health checks and crash loops
 -----------------------------
@@ -222,9 +226,8 @@ banner of ``!!!`` lines to stderr. Each line has the instance name and the error
 systemd the lines have the error priority, so ``journalctl -u <unit>`` and
 ``systemctl status`` show them prominently.
 
-Three brakes stop endless restarts:
+Two brakes stop endless restarts:
 
-* the pre-restart dry-run render described above;
 * a failed render during a crash restart marks the instance ``failed-render``.
   dzo does not try it again until its inputs change or you run
   ``dzo instance ack-failure <name>``;

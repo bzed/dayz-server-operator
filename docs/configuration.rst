@@ -20,7 +20,7 @@ Operator configuration
 only has to contain what you change. The example lists **every** key with its
 built-in value (``# default`` marks a value that is the default, other values are
 examples). Keys that are not set in the file keep the default; a key that is set
-replaces it. For the maps (``products``), dzo adds the entries of the file to the
+replaces it. For ``products``, dzo adds the entries of the file to the
 built-in ones. An entry of the same name replaces the built-in entry as a whole.
 
 .. code-block:: yaml
@@ -170,6 +170,7 @@ the file and print what is wrong. A key dzo does not know is ignored.
 ``steam.account``
    The Steam account steamcmd logs in with for downloads. ``dzo steam login`` creates the
    session itself and keeps it in the steamcmd home; the password is never in this file.
+   Required for every download (server builds and mods); empty makes those commands fail.
 
 ``steam.profile_lookup``
    Whether ``dzo serve`` asks Steam about the players in the player history
@@ -194,7 +195,6 @@ the file and print what is wrong. A key dzo does not know is ignored.
    in an error. The file must stay out of version control (the repository's ``.gitignore`` lists
    ``*.key`` and ``secrets/``).
    Needs ``profile_lookup: true``. Takes effect when ``dzo serve`` starts.
-   Required for every download (server builds and mods); empty makes those commands fail.
 
 ``products``
    The server builds an instance can run, by name (the ``product:`` of ``instance.yaml``).
@@ -385,12 +385,14 @@ Site repository layout
        mods/<modid>/hooks/…            scripts for this mod
        maps/<name>.yaml                mission source presets
      overlays/<name>/…              reusable mission overlays
+     localmods/<name>/…             local servermods (see How dzo resolves an instance)
+     keys/…                         extra signature keys (*.bikey) for every instance
      instances/<name>/
        instance.yaml
        serverDZ.cfg
-       messages.xml
        overlays/<name>/…            overlays for this instance only
        integrations/<modid>/…       per-instance override of an integration
+       keys/…                       extra signature keys for this instance
        EditorFiles/…                .dze files for the mission's EditorFiles/ (see missions)
        MapStreamDZE/…               .dze files mirrored to profiles/dzo/mapstream/DZE (dzo_mapstream)
        hooks/…
@@ -702,7 +704,8 @@ Keys:
 
 ``network``
    Required. ``host`` uses the host's network directly. ``publish`` gives the
-   container its own network namespace and publishes only the game ports.
+   container its own network namespace and publishes only the game, query and RCon ports (UDP).
+   The RCon port is published on the address of ``rcon_bind``.
 
 ``params``
    Launch parameters of ``DayZServer`` that dzo does not derive from other settings.
@@ -1001,6 +1004,9 @@ Keys:
 serverDZ.cfg
 ------------
 
-Keep your normal ``serverDZ.cfg`` in the instance directory. dzo enforces the
-keys it owns (ports, ``template``, ``instanceId``, ``steamQueryPort``) and shows
-a diff when your file and the enforced values differ (``dzo config diff``).
+Keep your normal ``serverDZ.cfg`` in the instance directory. dzo sets the two keys
+it owns: ``Missions/DayZ/template`` (the instance's ``map``) and ``steamQueryPort``
+(``ports.query``). Everything else stays as you wrote it. dzo gives the game port on
+the command line (``-port``). The render writes the result to the instance's
+``runtime/serverDZ.cfg`` (see :doc:`missions`). ``dzo servercfg diff <old> <new>``
+compares two files.

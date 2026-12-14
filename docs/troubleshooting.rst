@@ -32,7 +32,7 @@ critical.
    ``script*.log`` and ``*.RPT`` tails.
 #. Typical causes: a broken mod update, a script error in a mod, a mod that
    needs a newer server build.
-#. A damaged download: ``dzo mod refresh <id> --instance <name>``.
+#. A damaged download: ``dzo mod refresh <id> --instance <name> --force``.
 #. A broken mod: remove it (``dzo mod remove <id> --instance <name>``) until it
    is fixed, or restore a snapshot from before the update if the world data was
    affected (:doc:`backups`).
@@ -41,22 +41,25 @@ critical.
 "Steam login required"
 ----------------------
 
-**Symptom:** downloads are paused, ``dzo_steam_session_valid`` is 0.
+**Symptom:** downloads fail with "run `dzo steam login`", ``dzo_steam_auth_required``
+is 1 and ``dzo_steam_session_valid`` is 0.
 
-Running servers are not affected. Log in again, on the host with
-``dzo steam login`` or in the web interface, and confirm Steam Guard. Paused
-jobs resume on their own. If Steam reports a rate limit, wait until the time
-shown by ``dzo steam status``; dzo never retries on its own.
+Running servers are not affected. Log in again on the host with
+``dzo steam login`` and confirm Steam Guard. The next update check
+(``dzo-update-check.timer``) downloads what is missing; run ``dzo mod update``
+to do it now. If Steam reports a rate limit (``dzo steam status`` shows the last
+failure), wait before you try again. A rate limit needs no new login.
 
 A mod download is broken or Steam keeps serving a bad copy
 ----------------------------------------------------------
 
 .. code-block:: sh
 
-   dzo mod refresh <id> [--instance <name>]
+   dzo mod refresh <id> [--instance <name>] --force
 
-If that does not help, ``dzo steam reset-cache`` wipes steamcmd's working
-directory, and the next download starts from scratch.
+It wipes steamcmd's state for the mod and downloads it again as a new
+generation, also when Steam reports no new version. ``--all`` does that for every
+mod. Servers switch to the new generation at their next restart.
 
 A new DayZ version is out
 -------------------------
@@ -95,6 +98,11 @@ On the host, as the service user:
 .. code-block:: sh
 
    dzo user list
-   dzo user enable <name>          # also lifts a temporary lockout
-   dzo user reset-mfa <name>       # prints a new enrolment link
-   dzo user reset-password <name>
+   dzo user enable <name>          # a disabled person can log in again
+   dzo user password <name>        # a new password (asks twice, no echo)
+   dzo user reset <name>           # removes password, TOTP, passkeys, recovery codes and sessions
+
+After ``dzo user reset`` the person signs in through Steam (or with a new
+``dzo user password``) and sets up a second factor again. Failed logins
+only slow down the next try (after five failures the wait doubles, up to 15
+minutes); there is no lockout to lift. See :ref:`web-login`.

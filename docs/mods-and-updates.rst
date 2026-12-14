@@ -13,9 +13,9 @@ Adding and removing mods
 
    dzo mod add <workshop id | local name> --instance deerisle [--server]
    dzo mod list [deerisle]
-   dzo instance mods deerisle list
-   dzo instance mods deerisle move <id> --before <other id>
-   dzo mod remove <workshop id> --instance deerisle
+   dzo instance mods list deerisle
+   dzo instance mods move deerisle <id> --before <other id>     # or --after
+   dzo mod remove <workshop id | local name> --instance deerisle
 
 ``dzo mod add`` installs the mod first, and only then adds it to the instance's
 ``instance.yaml`` in the site repository. The file's comments are kept. The
@@ -78,8 +78,9 @@ to a plain ``config.cpp``). It reads only the ``CfgPatches`` classes and their
    dzo mod deps @MyMod/addons/mymod.pbo --provides DZ_Data,DZ_Scripts --order
 
 Corrupt or truncated files produce an error naming the problem rather than a
-guess. The decoder has been checked against synthetic files only; report a mod
-whose ``config.bin`` it cannot read.
+guess. The decoder reads the ``CfgPatches`` of about 4,900 PBOs of real workshop
+mods. About 10 of them ship a config that it cannot read (obfuscated, or built
+from macros). Report a mod whose ``config.bin`` it cannot read.
 
 Automatic mod updates
 ---------------------
@@ -123,7 +124,8 @@ Check by hand:
 
 .. code-block:: sh
 
-   dzo update check            # show what is pending
+   dzo update check            # download new mod versions and show what is pending
+   dzo update status           # what is pending and what the engine decided last
    dzo update check --apply    # download and apply according to the policies
 
 Installing mods and server builds
@@ -193,21 +195,17 @@ It deletes steamcmd's cached state for the mod, and downloads it again even if
 Steam reports no change. It checks the result (``meta.cpp`` present, every PBO
 readable) and stores it as a new generation. Servers switch to it at their next
 restart. You must pass ``--force`` to make it clear that this
-downloads regardless of Steam's version. The web interface has the same action
-per mod.
-
-As a last resort, ``dzo steam reset-cache`` wipes steamcmd's working directory
-after confirmation. The next download fills it again.
+downloads regardless of Steam's version. The web interface has no such action.
 
 Server upgrades (manual only)
 -----------------------------
 
-dzo checks for new server builds but **never downloads or applies one on its
-own**. A new DayZ version often needs a wipe, mod updates or config changes, so
-you decide when and how each server moves.
+dzo **never downloads or applies a server build on its own**, and it does not ask
+Steam whether a new build is out: watch Bohemia's announcements for that. A new
+DayZ version often needs a wipe, mod updates or config changes, so you decide
+when and how each server moves.
 
-When a new build is available you get a Discord message, a warning from
-``dzo check remote --updates``, and a note in ``dzo status``. Then:
+When a new build is out:
 
 #. Download the build. Running servers are not affected, and neither is any
    restart: an instance stays on the build it was deployed with (it is pinned in
@@ -237,10 +235,11 @@ When a new build is available you get a Discord message, a warning from
    The instance is announced (``--now`` skips the countdown), stopped,
    snapshotted, and optionally wiped (after a ``destructive`` snapshot and a
    confirmation, ``--yes`` answers it). It is then pinned to the new build,
-   rendered and started. The mods' ``requiredAddons`` are checked against the new build first;
-   a missing dependency stops the upgrade. If the unit cannot be switched, the
+   rendered and started. If the unit cannot be switched, the
    instance stays on its old build. Upgrade each instance when it is ready;
-   nothing forces all servers of a product to move at once.
+   nothing forces all servers of a product to move at once. Until then,
+   ``dzo update status`` lists ``build`` as pending for an instance that runs
+   an older build than the newest installed one.
 
 ``dzo product update <product> --force`` validates and re-copies the current
 build, the server-side equivalent of ``dzo mod refresh``.
@@ -252,10 +251,10 @@ Downloads use the session created by ``dzo steam login``. The password is not
 stored by default. When Steam ends the session:
 
 * downloads pause (nothing fails), and running servers are not affected;
-* Discord, ``/metrics`` (``dzo_steam_session_valid 0``) and
-  ``dzo check remote --steam`` report it;
-* after ``dzo steam login`` (on the host or in the web interface) paused jobs
-  resume automatically.
+* Discord, ``/metrics`` (``dzo_steam_auth_required 1``, ``dzo_steam_session_valid 0``) and
+  the host check ``dzo check remote`` report it;
+* after ``dzo steam login`` on the host, the next hourly check resumes the
+  paused downloads.
 
 dzo never retries a failed password or code automatically, so it cannot lock
 the account. The hourly check also tests the session, so an expired login is
@@ -295,18 +294,22 @@ the same workshop items as a stable one and shares their cache generations.
 Running DayZ Expansion on 1.30
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-DayZ Expansion Experimental 1.9.74 is the release to test under DayZ Experimental 1.30. Its
-authors give two requirements:
+DayZ 1.30 is the stable release. On a stable 1.30 server, Expansion runs with the normal
+workshop items: dzo's live tests (``make test-client`` with ``--expansion``) load CF, Dabs
+Framework, Expansion Licensed and the Expansion Bundle. While 1.30 was experimental, the authors
+of Expansion gave two requirements:
 
 * Use **CF-Test** instead of CF, and **COT-Test** instead of COT if you use COT. These are
   separate workshop items: put their ids in the ``mods`` list of the experimental instance in
   place of the stable ones. A stable instance keeps the normal CF and COT.
-* The **profiles folder must be inside the server executable's folder.** Vanilla 1.30 has a
-  ``FindFile`` bug: it ignores ``$profile:`` and searches the server folder instead. A mod
-  does not find its files when the profiles folder is somewhere else. A symlink or a bind mount
-  into the server folder is fine.
+* The **profiles folder must be inside the server executable's folder.** The 1.30
+  experimental builds had a ``FindFile`` bug: it ignored ``$profile:`` and searched the server
+  folder instead. A mod did not find its files when the profiles folder was somewhere else. A
+  symlink or a bind mount into the server folder was fine. DayZ 1.30 Update 2 fixed the bug (`patch notes
+  <https://dayz.com/article/game-update/dayz-badlands-out-now/dayz-steam-patch-notes>`_).
 
-dzo already satisfies the second point for every instance. Everything
+dzo keeps the profiles folder inside the server folder for every instance, because that is the
+default and expected place for it. Everything
 a mod resolves through a placeholder lies below the server folder (``/dayz`` in the container).
 The instance's ``profiles/`` is mounted at ``/dayz/profiles`` (``$profile:``), the live mission at
 ``/dayz/mpmissions`` (``$mission:``) and the persistence at ``/dayz/storage`` (``$storage:``). The server

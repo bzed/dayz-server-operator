@@ -219,9 +219,10 @@ the ban form and ``GET /players/<steamid>/identities``.
 Several installations
 ---------------------
 
-The web interface can show several installations. The ban form offers "also send to" for every other
-backend; dzo then creates the same ban on each of them. Evidence links stay with the first backend,
-because the evidence lives in that installation's database.
+Every installation has its own ban database, and one web interface serves one installation
+(:doc:`web`). To ban a player on several installations, create the ban on each of them, in its web
+interface or with ``dzo ban`` against its API. Evidence stays with the installation it was filed on,
+because it lives in that installation's database.
 
 Where the data lives
 --------------------

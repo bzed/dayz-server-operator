@@ -40,7 +40,7 @@ Every request needs ``Authorization: Bearer <token>``. Create tokens on the host
 
 A token has a role (:doc:`web`), optionally a list of instances it can touch,
 and an expiry of at most one year. The secret is shown once; only a hash is
-stored. A token created with ``--delegate`` (for the web interface) can name the
+stored. A token created with ``--delegate`` (for scripts and tools) can name the
 person it acts for in the ``X-Dzo-Actor`` header, and the origin in
 ``X-Dzo-Source``. Both go into the audit log. For other tokens these headers are
 ignored.
@@ -110,6 +110,9 @@ other kind of token.
 
    * - Request
      - Answer
+   * - ``GET /auth/info``
+     - ``{"installation","logins","web_url"}``: whether logins are on (``serve.web_url`` set) and the address.
+       It works without ``serve.web_url``, so ``dzo web`` can tell the pages that logins are off
    * - ``POST /auth/password`` ``{"username","password"}``
      - ``{"pending":"dzp_…","factors":["totp","recovery"],"enrol":false}``. ``pending`` identifies the
        half-finished login for 5 minutes. ``factors`` lists what can finish it. ``enrol`` is true when the
@@ -273,7 +276,8 @@ the stream closes.
 Reading
 -------
 
-All paths start with ``/api/v1``. Responses are JSON.
+All paths start with ``/api/v1``. Responses are JSON. The one exception is ``GET /healthz``, outside
+``/api/v1`` and without a token: it answers ``ok`` while ``dzo serve`` runs.
 
 .. list-table::
    :header-rows: 1
@@ -353,6 +357,11 @@ Acting
    * - ``GET /instances/<i>/players/<steamid>/connection``
      - ``operator``
      - the address the player is connected from (``player.ip``)
+   * - ``GET /instances/<i>/players/<steamid>/geo``
+     - ``viewer``
+     - where the player's current address is, from the GeoIP databases (:doc:`geoip`): ``{"country",
+       "country_name"}``, and with ``player.ip`` also ``city``, ``lat``, ``lon``, ``asn`` and ``as_org``. Never
+       the address itself; ``{}`` without databases or address
    * - ``POST /instances/<i>/players/<steamid>/heal``, ``.../fixgear``, ``.../kill``
      - ``operator``
      - heal the player, repair everything they carry and wear, or kill them (no body). Each fails for a player who is not online, and heal and fix gear for a dead one
