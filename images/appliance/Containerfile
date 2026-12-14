@@ -34,6 +34,7 @@ RUN sed -i /etc/apt/sources.list.d/debian.sources -e 's/^Components: main$/Compo
 # servers run as user units of dayz: dbus-user-session brings the session bus,
 # libpam-systemd the logind session for it.
 RUN apt-get update \
+    && apt-get -y dist-upgrade \
     && apt-get install -y --no-install-recommends \
         ca-certificates \
         dbus-user-session \

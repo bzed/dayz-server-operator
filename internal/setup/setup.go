@@ -105,7 +105,7 @@ type Options struct {
 	// timer then runs with it, as it does with a non-default ImagesDir.
 	ConfigPath string
 	DryRun     bool
-	// ImagesOnly rebuilds the images (pulling the base image again), prunes
+	// ImagesOnly rebuilds the images (pulling the base image again, without the layer cache), prunes
 	// the old ones, and does nothing else. The weekly timer runs it.
 	ImagesOnly bool
 	Out        io.Writer
@@ -443,7 +443,10 @@ func (r *runner) images(ctx context.Context, rebuild bool) {
 		case r.DryRun:
 			r.say("todo", "build image %s from %s", img.Tag, file)
 		default:
-			if out, err := r.Exec(ctx, "podman", "build", "--pull=newer", "-t", img.Tag, "-f", file, dir); err != nil {
+			// --pull=always, not newer: newer kept a stale base on podman 5.4.2 without a word.
+			// --no-cache: a cached apt layer would keep the old packages when the base has not moved,
+			// and the weekly refresh is there for Debian's security updates.
+			if out, err := r.Exec(ctx, "podman", "build", "--pull=always", "--no-cache", "-t", img.Tag, "-f", file, dir); err != nil {
 				r.say("error", "build image %s: %v\n%s", img.Tag, err, strings.TrimSpace(string(out)))
 				continue
 			}

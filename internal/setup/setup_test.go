@@ -144,8 +144,8 @@ func TestSetupCreatesBuildsAndIsIdempotent(t *testing.T) {
 	fi, err = os.Stat(e.cfg.Paths.Instances)
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o750), fi.Mode().Perm(), "instances must be 0750")
-	assert.Equal(t, 1, e.f.ran("podman build --pull=newer -t localhost/dzo-runtime:latest"), "both images must be built once: %v", e.f.calls)
-	assert.Equal(t, 1, e.f.ran("podman build --pull=newer -t localhost/dzo-steamcmd:latest"), "both images must be built once: %v", e.f.calls)
+	assert.Equal(t, 1, e.f.ran("podman build --pull=always --no-cache -t localhost/dzo-runtime:latest"), "both images must be built once: %v", e.f.calls)
+	assert.Equal(t, 1, e.f.ran("podman build --pull=always --no-cache -t localhost/dzo-steamcmd:latest"), "both images must be built once: %v", e.f.calls)
 	timer, err := os.ReadFile(filepath.Join(e.units, "dzo-image-refresh.timer"))
 	require.NoError(t, err)
 	assert.Contains(t, string(timer), "OnCalendar=weekly")
@@ -167,6 +167,10 @@ func TestImagesOnlyRebuildsAndPrunes(t *testing.T) {
 	e.f.exists["localhost/dzo-runtime:latest"], e.f.exists["localhost/dzo-steamcmd:latest"] = true, true
 	require.NoError(t, e.run(t, func(o *Options) { o.ImagesOnly = true }), e.out.String())
 	assert.Equal(t, 2, e.f.ran("podman build"), "both images must be rebuilt: %v", e.f.calls)
+	// The refresh exists for security updates: the layer cache would keep the old apt layer when the
+	// base image has not moved, and --pull=newer silently kept a stale base on a real host.
+	assert.Equal(t, 2, e.f.ran("podman build --pull=always --no-cache"),
+		"a refresh must pull the base and bypass the layer cache: %v", e.f.calls)
 	assert.Equal(t, 1, e.f.ran("podman image prune -f"), "the old ones must be pruned: %v", e.f.calls)
 	assert.NoDirExists(t, e.cfg.Paths.Data, "--images-only must not touch anything else")
 }
@@ -297,7 +301,7 @@ func TestSetupRemoteChecks(t *testing.T) {
 func TestSetupReportsProblems(t *testing.T) {
 	e := newEnv(t)
 	require.NoError(t, os.Remove(filepath.Join(e.images, "runtime", "Containerfile")))
-	e.f.fail["podman build --pull=newer -t localhost/dzo-steamcmd"] = true
+	e.f.fail["podman build --pull=always --no-cache -t localhost/dzo-steamcmd"] = true
 	err := e.run(t, nil)
 	require.ErrorContains(t, err, "2 problem", e.out.String())
 	for _, want := range []string{"error runtime/Containerfile is missing", "error build image localhost/dzo-steamcmd:latest", "it broke"} {
