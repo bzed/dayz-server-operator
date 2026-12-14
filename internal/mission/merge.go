@@ -98,6 +98,14 @@ func MergeXMLFile(stagingDir, relPath, rootTag string, overlay []byte, matchAttr
 	if err := overlayDoc.ReadFromBytes(overlay); err != nil {
 		return fmt.Errorf("mission: parse overlay for %s: %w", relPath, err)
 	}
+	if rootTag != "" {
+		if r := base.Root(); r != nil && r.Tag != rootTag {
+			return fmt.Errorf("mission: merge %s: base root element is <%s>, want <%s>", relPath, r.Tag, rootTag)
+		}
+		if r := overlayDoc.Root(); r != nil && r.Tag != rootTag {
+			return fmt.Errorf("mission: merge %s: overlay root element is <%s>, want <%s>", relPath, r.Tag, rootTag)
+		}
+	}
 
 	if err := ce.MergeXMLChildren(base, overlayDoc, matchAttr); err != nil {
 		return fmt.Errorf("mission: merge %s: %w", relPath, err)

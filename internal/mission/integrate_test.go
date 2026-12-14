@@ -211,3 +211,126 @@ func TestMessagesXMLStaysEmpty(t *testing.T) {
 	got := readStaging(t, d, "db/messages.xml")
 	assert.Equal(t, site.EmptyMessagesXML, got)
 }
+
+func TestValidateStagingChecksXMLStructure(t *testing.T) {
+	tests := []struct {
+		name          string
+		rel           string
+		content       string
+		wantErrSubstr string
+	}{
+		{
+			name:    "valid cfgeventspawns",
+			rel:     "cfgeventspawns.xml",
+			content: `<eventposdef><event name="A"><pos x="1"/></event></eventposdef>`,
+		},
+		{
+			name:          "orphan pos under eventposdef",
+			rel:           "cfgeventspawns.xml",
+			content:       `<eventposdef><pos x="1"/><pos x="2"/></eventposdef>`,
+			wantErrSubstr: "unexpected <pos> (2x) directly under <eventposdef> (want <event>)",
+		},
+		{
+			name:          "missing root element in cfgeventspawns",
+			rel:           "cfgeventspawns.xml",
+			content:       `<?xml version="1.0"?>`,
+			wantErrSubstr: "missing root element, want <eventposdef>",
+		},
+		{
+			name:          "wrong root element in mod types.xml",
+			rel:           "mod_1/types.xml",
+			content:       `<type name="Bike"/>`,
+			wantErrSubstr: "root element is <type>, want <types>",
+		},
+		{
+			name:          "unexpected child in mod types.xml",
+			rel:           "mod_1/types.xml",
+			content:       `<types><nominal>1</nominal></types>`,
+			wantErrSubstr: "unexpected <nominal> directly under <types> (want <type>)",
+		},
+		{
+			name:          "unexpected child in mod events.xml",
+			rel:           "mod_1/events.xml",
+			content:       `<events><pos x="1"/></events>`,
+			wantErrSubstr: "unexpected <pos> directly under <events> (want <event>)",
+		},
+		{
+			name:    "valid mod cfgspawnabletypes with damage and type",
+			rel:     "mod_1/cfgspawnabletypes.xml",
+			content: `<spawnabletypes><damage min="0.3" max="0.7"/><type name="X"/></spawnabletypes>`,
+		},
+		{
+			name:          "unexpected child in mod cfgspawnabletypes",
+			rel:           "mod_1/cfgspawnabletypes.xml",
+			content:       `<spawnabletypes><cargo/></spawnabletypes>`,
+			wantErrSubstr: "unexpected <cargo> directly under <spawnabletypes>",
+		},
+		{
+			name:    "valid mapgrouppos",
+			rel:     "mapgrouppos.xml",
+			content: `<map><group name="A" pos="1 2 3"/></map>`,
+		},
+		{
+			name:    "valid mapgroupproto",
+			rel:     "mapgroupproto.xml",
+			content: `<prototype><defaults/><clusters/><group name="A"/></prototype>`,
+		},
+		{
+			name:    "valid cfgeventgroups",
+			rel:     "cfgeventgroups.xml",
+			content: `<eventgroupdef><group name="A"/></eventgroupdef>`,
+		},
+		{
+			name:    "valid cfgenvironment",
+			rel:     "cfgenvironment.xml",
+			content: `<env><territories/></env>`,
+		},
+		{
+			name:          "unexpected territory directly under env",
+			rel:           "cfgenvironment.xml",
+			content:       `<env><territory name="A"/></env>`,
+			wantErrSubstr: "unexpected <territory> directly under <env>",
+		},
+		{
+			name:    "valid cfgrandompresets",
+			rel:     "cfgrandompresets.xml",
+			content: `<randompresets><cargo name="A"/><attachments name="B"/></randompresets>`,
+		},
+		{
+			name:    "valid zombie_territories",
+			rel:     "env/zombie_territories.xml",
+			content: `<territory-type><territory color="1"/></territory-type>`,
+		},
+		{
+			name:    "valid db/globals",
+			rel:     "db/globals.xml",
+			content: `<variables><var name="A" type="0" value="1"/></variables>`,
+		},
+		{
+			name:    "nested extra file is not a CE file",
+			rel:     "custom_o/spawns/types.xml",
+			content: `<custom><item/></custom>`,
+		},
+		{
+			name:    "unknown XML file only checks well-formedness",
+			rel:     "custom_o/extra.xml",
+			content: `<anything><child/></anything>`,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			d := t.TempDir()
+			p := filepath.Join(d, filepath.FromSlash(tc.rel))
+			require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o750))
+			require.NoError(t, os.WriteFile(p, []byte(tc.content), 0o600))
+			err := ValidateStaging(d, []string{tc.rel})
+			if tc.wantErrSubstr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.wantErrSubstr)
+		})
+	}
+}

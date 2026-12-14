@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/beevik/etree"
+	"github.com/bzed/dayz-server-operator/internal/mission"
 	"github.com/bzed/dayz-server-operator/internal/resolve"
 	"github.com/bzed/dayz-server-operator/internal/site"
 	"github.com/stretchr/testify/assert"
@@ -295,4 +297,48 @@ func TestSyncMapStreamMirrorsTheInstanceFolder(t *testing.T) {
 	require.Equal(t, 1, r)
 	require.NoFileExists(t, filepath.Join(dst, "sub", "b.dze"))
 	require.NoDirExists(t, filepath.Join(dst, "sub"))
+}
+
+func TestCollectAndIntegrateSingleBareEventCfgEventSpawns(t *testing.T) {
+	dir := t.TempDir()
+	put(t, filepath.Join(dir, "integrations", "mods", "1", "integration.yaml"), `mod: 1
+name: Hunterz Bike
+files:
+  cfgeventspawns.xml: {source: local, path: files/cfgeventspawns.xml}
+normalize: [eventposdef-root, wrap-root, xml-decl]
+`)
+	put(t, filepath.Join(dir, "integrations", "mods", "1", "files", "cfgeventspawns.xml"),
+		`<event name="VehicleHunterz_Old_Bike"><pos x="1" z="2" a="3"/><pos x="4" z="5" a="6"/></event>`)
+	tr := tree(t, dir)
+	inst := &resolve.Instance{Name: "x", Map: "empty.m", Mods: []resolve.Mod{{ID: 1}}}
+
+	cs, err := Collect(t.Context(), tr, inst, Options{CacheDir: t.TempDir()})
+	require.NoError(t, err)
+
+	staging := t.TempDir()
+	put(t, filepath.Join(staging, "cfgeventspawns.xml"), `<eventposdef><event name="Vanilla"><pos x="0" z="0" a="0"/></event></eventposdef>`)
+	put(t, filepath.Join(staging, "db", "messages.xml"), `<messages/>`)
+
+	res, err := mission.Integrate(staging, cs)
+	require.NoError(t, err)
+	require.NoError(t, mission.ValidateStaging(staging, res.Touched))
+
+	data, err := os.ReadFile(filepath.Join(staging, "cfgeventspawns.xml"))
+	require.NoError(t, err)
+	doc := etree.NewDocument()
+	require.NoError(t, doc.ReadFromBytes(data))
+	root := doc.Root()
+	require.NotNil(t, root)
+	require.Equal(t, "eventposdef", root.Tag)
+	assert.Empty(t, root.SelectElements("pos"), "no <pos> may sit directly under <eventposdef>")
+
+	var bike *etree.Element
+	for _, ev := range root.SelectElements("event") {
+		if ev.SelectAttrValue("name", "") == "VehicleHunterz_Old_Bike" {
+			bike = ev
+			break
+		}
+	}
+	require.NotNil(t, bike, "merged cfgeventspawns.xml must contain <event name=\"VehicleHunterz_Old_Bike\">")
+	assert.Len(t, bike.SelectElements("pos"), 2)
 }
