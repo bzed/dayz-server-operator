@@ -532,6 +532,13 @@ folder from Steam, or an empty or missing ``.pbo``). The setup
 * enables a weekly timer, ``dzo-image-refresh.timer``, that rebuilds the images
   to pick up security updates and removes the old ones.
 
+Each build pulls the Debian base image again (``podman build --pull=always``)
+and does not use the layer cache (``--no-cache``). Each image runs
+``apt-get dist-upgrade``, so it gets the Debian security updates even when the
+base image on the registry did not change. If podman cannot reach the
+registry, the build fails with an ``error`` line. The old images then stay in
+use. A running game server keeps its image until its next restart.
+
 .. code-block:: sh
 
    sudo -iu dayz dzo setup --dry-run   # show what would be done

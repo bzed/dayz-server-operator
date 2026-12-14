@@ -19,7 +19,8 @@ Setup and Steam
        container images, site repo, weekly image refresh timer (see
        :doc:`installation`)
    * - ``dzo setup --images-only``
-     - rebuild the container images and prune the old ones
+     - rebuild the container images from a freshly pulled base, without the layer cache, and prune
+       the old ones
    * - ``dzo steam login [--user <name>] [--passthrough]``
      - interactive Steam login (password and Steam Guard)
    * - ``dzo steam status``

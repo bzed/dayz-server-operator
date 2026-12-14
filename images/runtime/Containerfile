@@ -13,7 +13,7 @@ FROM debian:trixie-slim
 ARG DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update \
-    && apt-get -y upgrade \
+    && apt-get -y dist-upgrade \
     && apt-get -y install --no-install-recommends ca-certificates libcap2 libstdc++6 \
     && rm -rf /var/lib/apt/lists/*
 

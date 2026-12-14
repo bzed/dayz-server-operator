@@ -289,10 +289,11 @@ Things that nobody has checked yet, roughly in the order in which they bite:
   download and forced refresh have worked. The wording of the other prompts
   (wrong password, Steam Guard by mail or by mobile confirmation, rate
   limiting) is from community reports. So is the wording of failed jobs.
-- **The weekly image refresh.** Its command rebuilds both images on podman
-  5.4.2, but the timer has not fired by itself yet. The unit on the development
-  host predates a fix: the generated unit lacked `--images-dir` and `--config`.
-  That broke it on any host with a non-default layout.
+- **The weekly image refresh.** The timer fired by itself on a host with podman
+  5.4.2. That build used `--pull=newer` and the layer cache. It kept a base image
+  that was two months old, and the cached apt layer, so the images did not
+  change. Builds now use `--pull=always --no-cache` and `apt-get dist-upgrade`.
+  A timer run of the new command is still to be seen.
 - **`dzo test boot` in some modes**: `--container`, `cfggameplay.json` (the
   server only reads it with `enableCfgGameplayFile = 1`) and Windows. It has
   passed on 1.30, on a good instance. It fails on a mission script error, an

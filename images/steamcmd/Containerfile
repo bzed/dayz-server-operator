@@ -16,6 +16,7 @@ RUN sed -i /etc/apt/sources.list.d/debian.sources -e 's/^Components: main$/Compo
     && echo steam steam/license note '' | debconf-set-selections
 
 RUN apt-get update \
+    && apt-get -y dist-upgrade \
     && apt-get -y install --no-install-recommends ca-certificates steamcmd \
     && rm -rf /var/lib/apt/lists/*
 
