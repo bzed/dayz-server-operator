@@ -63,3 +63,76 @@ func TestNormalize(t *testing.T) {
 		t.Logf("broken xml: %v", err) // tolerated either way: the validation after the merge finds it
 	}
 }
+
+func TestWrapRootSingleBareElement(t *testing.T) {
+	t.Run("cfgeventspawns single bare event", func(t *testing.T) {
+		in := []byte(`<event name="VehicleHunterz_Old_Bike"><pos x="1" z="2" a="3"/></event>`)
+		out, err := Normalize("cfgeventspawns.xml", in, []string{NormWrapRoot})
+		require.NoError(t, err)
+		assert.Equal(t, "<eventposdef>\n<event name=\"VehicleHunterz_Old_Bike\"><pos x=\"1\" z=\"2\" a=\"3\"/></event>\n</eventposdef>\n", string(out))
+		assert.Contains(t, string(out), `<event name="VehicleHunterz_Old_Bike">`)
+		assert.Contains(t, string(out), `<pos x="1" z="2" a="3"/>`)
+
+		again, err := Normalize("cfgeventspawns.xml", out, []string{NormWrapRoot})
+		require.NoError(t, err)
+		assert.Equal(t, out, again)
+	})
+
+	t.Run("types single bare type", func(t *testing.T) {
+		out, err := Normalize("types.xml", []byte(`<type name="Bike"/>`), []string{NormWrapRoot})
+		require.NoError(t, err)
+		assert.Equal(t, "<types>\n<type name=\"Bike\"/>\n</types>\n", string(out))
+	})
+
+	t.Run("events single bare event", func(t *testing.T) {
+		out, err := Normalize("events.xml", []byte(`<event name="VehicleBike"/>`), []string{NormWrapRoot})
+		require.NoError(t, err)
+		assert.Equal(t, "<events>\n<event name=\"VehicleBike\"/>\n</events>\n", string(out))
+	})
+
+	t.Run("zombie_territories single bare territory", func(t *testing.T) {
+		out, err := Normalize("env/zombie_territories.xml", []byte(`<territory color="1"/>`), []string{NormWrapRoot})
+		require.NoError(t, err)
+		assert.Equal(t, "<territory-type>\n<territory color=\"1\"/>\n</territory-type>\n", string(out))
+	})
+
+	t.Run("single bare event with XML declaration", func(t *testing.T) {
+		in := []byte("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<event name=\"A\"><pos x=\"1\"/></event>")
+		out, err := Normalize("cfgeventspawns.xml", in, []string{NormWrapRoot})
+		require.NoError(t, err)
+		s := string(out)
+		assert.True(t, strings.HasPrefix(s, `<?xml version="1.0" encoding="UTF-8"?>`), "got:\n%s", s)
+		assert.Contains(t, s, "<eventposdef>\n<event name=\"A\">")
+		assert.True(t, strings.HasSuffix(s, "</eventposdef>\n"), "got:\n%s", s)
+	})
+
+	t.Run("eventposdef-root then wrap-root does not double wrap", func(t *testing.T) {
+		in := []byte(`<?xml version="1.0"?><events><event name="A"><pos x="1"/></event></events>`)
+		out, err := Normalize("cfgeventspawns.xml", in, []string{NormEventPosDefRoot, NormWrapRoot, NormXMLDecl})
+		require.NoError(t, err)
+		s := string(out)
+		assert.Contains(t, s, "<eventposdef><event")
+		assert.Equal(t, 1, strings.Count(s, "<eventposdef"))
+	})
+
+	t.Run("proper cfgeventspawns unchanged", func(t *testing.T) {
+		in := []byte(`<eventposdef><event name="A"/></eventposdef>`)
+		out, err := Normalize("cfgeventspawns.xml", in, []string{NormWrapRoot})
+		require.NoError(t, err)
+		assert.Equal(t, in, out)
+	})
+
+	t.Run("unknown filename single element unchanged", func(t *testing.T) {
+		in := []byte(`<foo/>`)
+		out, err := Normalize("custom.xml", in, []string{NormWrapRoot})
+		require.NoError(t, err)
+		assert.Equal(t, in, out)
+	})
+
+	t.Run("comment only unchanged", func(t *testing.T) {
+		in := []byte(`<!-- only a comment -->`)
+		out, err := Normalize("cfgeventspawns.xml", in, []string{NormWrapRoot})
+		require.NoError(t, err)
+		assert.Equal(t, in, out)
+	})
+}

@@ -16,7 +16,8 @@ import (
 const (
 	// NormEventPosDefRoot renames the root <events> of cfgeventspawns.xml to <eventposdef>.
 	NormEventPosDefRoot = "eventposdef-root"
-	// NormWrapRoot wraps a file that is a bare list of elements into the root element of its kind.
+	// NormWrapRoot wraps a file whose top-level elements are not enclosed in the root element
+	// of its kind (either multiple bare elements or a single non-root element).
 	NormWrapRoot = "wrap-root"
 	// NormXMLDecl adds the XML declaration when the file has none.
 	NormXMLDecl = "xml-decl"
@@ -52,6 +53,7 @@ var rootOf = map[string]string{
 	"messages.xml":                "messages",
 	"globals.xml":                 "variables",
 	"economy.xml":                 "economy",
+	"zombie_territories.xml":      "territory-type",
 }
 
 const xmlDecl = `<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>`
@@ -153,19 +155,25 @@ func renameRoot(file string, data []byte) []byte {
 
 func wrapRoot(file string, data []byte) ([]byte, error) {
 	decl, rest := body(data)
-	n, _, err := topLevel(rest)
+	n, first, err := topLevel(rest)
 	if err != nil {
 		return nil, err
 	}
-	if n <= 1 {
+	if n == 0 {
 		return data, nil
 	}
 	root, ok := rootOf[strings.ToLower(baseName(file))]
+	if n == 1 && (!ok || first == root) {
+		return data, nil
+	}
 	if !ok {
 		return nil, fmt.Errorf("no root element is known for this file name")
 	}
 	var b bytes.Buffer
-	b.Write(decl)
+	if len(decl) > 0 {
+		b.Write(decl)
+		b.WriteByte('\n')
+	}
 	b.WriteString("<" + root + ">\n")
 	b.Write(bytes.TrimSpace(rest))
 	b.WriteString("\n</" + root + ">\n")
