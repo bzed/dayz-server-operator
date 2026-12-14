@@ -15,7 +15,8 @@ Host
    :doc:`installation` for the other distributions and how well each is tested).
    dzo runs as the service user ``dayz``. All game servers run as **rootless
    podman containers** described by **quadlets** (systemd unit files for
-   containers) that dzo generates.
+   containers) that dzo generates. In the container appliance
+   (:doc:`container`) dzo starts them through the host's podman instead.
 
 Product
    A kind of server that Steam delivers, for example ``dayz-stable`` (Steam app
@@ -30,7 +31,8 @@ Generation
 
 Instance
    One DayZ server: its product, map, mods, ports, mission, schedules and data.
-   Every instance has its own btrfs subvolume.
+   On btrfs every instance has its own subvolume. Without btrfs it is a plain
+   directory and dzo takes no snapshots of it.
 
 Site repository
    A git repository with your configuration: shared mod integrations, overlays
@@ -55,7 +57,9 @@ How a start works
 #. Before the container starts, dzo **renders** the instance. If anything fails
    to validate, the start is aborted and the live mission stays untouched.
 #. The container starts ``DayZServer`` with the rendered command line. The server
-   files and each mod are mounted read-only from their generations.
+   files and each mod come from their generations as podman overlay mounts
+   (``:O``): the server can write to them, but the shared generation never
+   changes (see :doc:`faq`).
 #. A startup health check waits until the server answers Steam queries (the
    mission is loaded). Only then does systemd report the service as started.
 #. A liveness check keeps probing. A hung server is killed and restarted.
@@ -72,14 +76,22 @@ What runs on the host
      - one game server (container)
    * - ``dzo-restart-<name>.timer``
      - scheduled graceful restarts
+   * - ``dzo-backup-<name>.timer``
+     - scheduled snapshots of an instance (``backup.schedule``)
    * - ``dzo-update-check.timer``
-     - hourly check for mod updates and new server builds
+     - check for mod updates and new server builds (hourly, or ``updates.check_interval``)
    * - ``dzo-backup-prune.timer``
-     - daily snapshot retention and database backup
+     - daily snapshot retention
+   * - ``dzo-logs.timer``
+     - hourly rotation and archive of the profile logs
+   * - ``dzo-status.timer``
+     - writes the local status files (``dzo status --write``), every minute
+   * - ``dzo-image-refresh.timer``
+     - weekly rebuild of the container images (written by ``dzo setup``)
    * - ``dzo-exporter.service``
      - ``/metrics`` for Prometheus and ``/status`` for Icinga
    * - ``dzo-serve.service``
-     - the API and the endpoint of the dzo-admin mods (``dzo serve``); written when an instance runs dzo-admin
+     - the API, the endpoint of the dzo-admin mods, the logins and the ban database (``dzo serve``); written when an instance runs dzo-admin or ``serve.enabled`` is true. It also writes the regular database backups (``serve.db_backup_hours``)
    * - ``dzo-web.service``
      - optional web interface (``dzo web``), written once the web interface is set up (``web.api`` or ``web.token``)
 

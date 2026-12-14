@@ -59,19 +59,21 @@ Main metrics
    * - Metric
      - Meaning
    * - ``dzo_instance_up``
-     - server running and answering
+     - the container of the server runs
    * - ``dzo_instance_health{state}``
      - ``starting``, ``healthy`` or ``unhealthy``
    * - ``dzo_instance_players``
      - players online
    * - ``dzo_instance_restarts_total{reason}``
-     - restarts by ``crash``, ``health``, ``scheduled``, ``update``, ``manual``
+     - restarts; ``reason`` is always ``all`` (systemd's own counter)
    * - ``dzo_instance_last_render_success``
      - 0 when the last render failed
    * - ``dzo_instance_mission_drift_files``
      - managed mission files changed outside dzo
    * - ``dzo_instance_mods_pending_update``
      - mod updates waiting for a restart
+   * - ``dzo_updates_pending``
+     - mod updates found and not applied yet, on all instances
    * - ``dzo_backup_count{instance}``
      - complete snapshots
    * - ``dzo_backup_last_success_timestamp{instance,reason}``
@@ -80,10 +82,14 @@ Main metrics
      - size of the archive of rotated profile logs
    * - ``dzo_profile_unmatched_bytes{instance}``
      - large files in ``profiles/`` that no log rotation rule matches (a new mod log shows up here)
-   * - ``dzo_product_update_available``
-     - a new server build is available (manual upgrade needed)
+   * - ``dzo_product_build_info{product,buildid}``
+     - the server build that is downloaded for each product
    * - ``dzo_steam_session_valid``
-     - 0 when a Steam login is needed
+     - 0 when the Steam session is not valid
+   * - ``dzo_steam_auth_required``
+     - 1 when a person must log in to Steam again (``dzo steam login``)
+   * - ``dzo_jobs_failed_total{type}``
+     - failed operator jobs by type
    * - ``dzo_disk_free_bytes``, ``dzo_cache_bytes``
      - disk usage
 
@@ -95,26 +101,26 @@ monitoring plugins that follow the usual OK/WARNING/CRITICAL/UNKNOWN rules:
 
 .. code-block:: sh
 
-   # everything dzo knows about one instance, with players/uptime/restarts as perfdata
-   dzo check remote --url https://<game host>:9464/status --instance deerisle
+   # one instance: down, unhealthy, starting or a failed render;
+   # players, uptime, restarts and mission drift as perfdata
+   dzo check remote --url https://<game host>:9464/status/deerisle --instance deerisle
 
-   # global checks
-   dzo check remote --url https://<game host>:9464/status --updates
-   dzo check remote --url https://<game host>:9464/status --steam
-   dzo check remote --url https://<game host>:9464/status --disk
+   # the host: Steam login and session; pending updates, failed jobs and free disk as perfdata
+   dzo check remote --url https://<game host>:9464/status
 
    # the game server itself, independent of dzo
    dzo check a2s <game host>:8716
 
-Icinga 2 ``CheckCommand`` definitions and example services are shipped in
-``/usr/share/doc/dzo/examples/icinga2/``.
+With ``--instance``, ``--url`` must name the instance's own ``/status/<instance>``: dzo fetches the URL as
+it is. ``--timeout`` (default 10 s) limits the request. ``dzo check remote`` sends no bearer token and no
+client certificate. Give the Icinga host access through ``exporter.allow``.
 
 Discord
 -------
 
-Configure a default webhook and, optionally, named webhooks with event filters
-in ``/etc/dzo/config.yaml``. Each instance uses the default unless its
-``notify.discord`` lists other targets (``[]`` disables notifications).
+Configure one or more named webhooks in ``notify.discord`` of ``/etc/dzo/config.yaml``. The first
+one is the default. Each instance uses the default unless its ``notify.discord`` in
+``instance.yaml`` lists other webhooks by name (``[]`` disables notifications).
 
 Events include mod updates, available server builds, restarts, health changes,
 crash loops, failed renders, mission drift, Steam login required, and failed
@@ -130,7 +136,7 @@ the public channel; ``notify.discord`` stays for the operator.
 
 .. code-block:: sh
 
-   dzo notify test [--target admins]
+   dzo notify test --url https://discord.com/api/webhooks/<id>/<token> [--message "text"]
 
 Logs in Loki
 ------------
@@ -138,8 +144,8 @@ Logs in Loki
 dzo does not ship logs itself. It writes them to stable places that a log agent
 (Grafana Alloy, promtail, vector) can collect:
 
-* journald: ``dzo-<name>.service`` (server console) and ``dzo-*`` jobs, as
-  structured JSON with ``instance``, ``job`` and ``event`` fields.
+* journald: ``dzo-<name>.service`` (server console) and the ``dzo-*`` jobs, as
+  plain text lines.
 
 For the game's own logs we recommend the
 `dzo_logz <https://steamcommunity.com/sharedfiles/filedetails/?id=3818110406>`_
@@ -152,6 +158,3 @@ them for as long as you want. This is a setup you do yourself:
 
 dzo does not configure the mod, does not generate any agent or Loki
 configuration, and does not read these logs.
-
-If you configure an OTLP endpoint, dzo can also export operator jobs (update check, download,
-render, restart) as OpenTelemetry traces.

@@ -5,7 +5,7 @@ FAQ: things we found out the hard way
 =====================================
 
 These answers come from running dzo on a development host (Debian 13, podman 5.4.2, btrfs, DayZ
-Server 1.29 and 1.30 experimental). They explain why dzo does some things the way it does.
+Server 1.29, then 1.30 stable and experimental). They explain why dzo does some things the way it does.
 
 Containers and servers
 ----------------------
@@ -29,14 +29,17 @@ How long does a server take to start?
    a few minutes is generous, but a server with many mods needs more.
 
 Can I use the network mode ``publish``?
-   Not for RCon yet: RCon is not published, so dzo cannot reach it from the host. Use ``host``.
+   Yes. dzo publishes the game, query and RCon ports. The RCon port is published on the address of
+   ``rcon_bind`` (default ``127.0.0.1``), so dzo reaches it from the host.
 
 Can I run several instances on one host?
    Yes. With host networking each instance gets its own game, query and RCon ports from one range.
    The instances start and stop independently.
 
-Why is ``dzo`` required at ``/usr/bin/dzo``?
-   The generated units mount that binary into the container (the health check is ``dzo health``).
+Why does the container need the ``dzo`` binary?
+   The generated units mount it into the container: the health check is ``dzo health``. It is
+   ``binary`` in ``config.yaml`` (default ``/usr/bin/dzo``). In the container appliance dzo
+   mounts a copy below ``paths.data`` (see ``podman.mode`` in :doc:`configuration`).
 
 Why did a unit fail with an unknown ``ContainerStopTimeout``?
    There is no such quadlet key. The key is ``StopTimeout=`` (seconds). dzo sets systemd's
@@ -60,8 +63,9 @@ BattlEye and RCon
 
 RCon was reachable from the whole network. Is that fixed?
    Yes. A BattlEye server listens on every interface by default. Anyone who knows the password can
-   control the server. With host networking dzo writes ``RConIP 127.0.0.1`` into the BattlEye
-   config.
+   control the server. dzo binds RCon to ``rcon_bind``, by default ``127.0.0.1``. With host
+   networking it writes that address as ``RConIP`` into the BattlEye config. With ``publish`` it
+   publishes the RCon port on that host address only (see :doc:`configuration`).
 
 Why do RCon commands time out for about 40 seconds after a restart?
    After a restart of the game server the old connection reports "connection refused" within a
@@ -136,8 +140,10 @@ What did the legacy start get wrong that dzo does not?
    legacy one by design; compare it as data.
 
 Why was a mod's XML file rejected or not merged?
-   dzo cannot merge a mod file without a root element (a bare list of ``<event>``). It does not
-   normalise such files yet: it ignores ``normalize:`` with a warning, so fix or wrap the file.
+   dzo cannot merge a mod file without a root element (a bare list of ``<event>``). Add
+   ``normalize: [wrap-root]`` to the integration of the mod: dzo then wraps the file in the root
+   element of its kind before the merge. ``eventposdef-root`` and ``xml-decl`` repair two other
+   quirks (see :ref:`the merge <merge-details>`).
 
 Why does the order of two mods replacing one file matter?
    Where two mods replace the same file (``cfgweather.xml``), dzo goes by the order of the mod

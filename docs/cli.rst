@@ -25,8 +25,6 @@ Setup and Steam
      - interactive Steam login (password and Steam Guard)
    * - ``dzo steam status``
      - account, last login, session state
-   * - ``dzo steam reset-cache``
-     - wipe steamcmd's working directory
 
 ``--steamcmd <program>`` (``dzo mod add | update | refresh`` and ``dzo product install | update``)
 and ``dzo steam login --command <program>`` choose the program that runs Steam's commands. The default is ``steamcmd`` when the host has it, and ``/usr/libexec/dzo/steamcmd-container``
@@ -57,6 +55,13 @@ Products and updates
      - download a new server build (manual only)
    * - ``dzo update check [--apply]``
      - check mods (and apply per policy); report new server builds
+   * - ``dzo update status``
+     - pending updates and what the update engine decided last
+   * - ``dzo update gc [--min-age <d>]``
+     - remove generations of server builds and mods that no instance uses (default: older than 14 days)
+   * - ``dzo cache list | gc <store dir> [--keep N]``
+     - low-level: list the generations of one store, or remove all but the newest ``--keep`` (default 3); the
+       current one always stays
 
 Instances
 ---------
@@ -70,13 +75,17 @@ Instances
      - first render: subvolume, pristine mission, first live mission (fails if the instance exists)
    * - ``dzo instance apply <name> [--dry-run]``
      - (re)generate the units and timers
+   * - ``dzo units sync [--dry-run] [--deploy <name>|*]``
+     - write the quadlets and timers of every instance and of the host, and remove the ones that no longer apply.
+       It never starts or stops a game server. ``--deploy`` writes the new generations of instances with pending
+       updates now
    * - ``dzo instance clone <old> <new> [--force]``
      - copy an instance's data into a new instance of the site repository
    * - ``dzo instance remove <name> [--keep-snapshots] [--delete-logs] [--yes]``
      - stop, remove units and data
    * - ``dzo instance upgrade <name> --build <id> [--wipe] [--dry-run]``
      - switch to another installed server build (see :doc:`mods-and-updates`)
-   * - ``dzo instance mods <name> list | move <id> --before | --after <other>``
+   * - ``dzo instance mods list <name>``, ``dzo instance mods move <name> <id> --before | --after <other>``
      - the mod list and its order (add and remove: ``dzo mod add | remove``)
    * - ``dzo instance hook <name> <point>``
      - run the hook scripts of one hook point (the units use it, see :doc:`missions`)
@@ -84,6 +93,9 @@ Instances
      - ask the server to shut down over RCon and wait (the unit's ``ExecStop``)
    * - ``dzo instance ack-failure <name>``
      - allow starts again after a failed render or crash loop
+   * - ``dzo instance start | stop <name>``, ``dzo instance restart <name> [--graceful --rcon-addr <host:port>]``
+     - low-level: ``systemctl --user`` on the unit, without a countdown (use ``dzo start``, ``dzo stop`` and
+       ``dzo restart``)
    * - ``dzo start <name> | --all``
      - start one instance, or every instance one after another
    * - ``dzo stop <name> | --all [--graceful | --minutes N --lock N --kick N --text T] [--cancel]``
@@ -102,7 +114,7 @@ Instances
      - list the archived profile logs
    * - ``dzo logs crash-summary <name>``
      - after an unclean exit: tails of the newest logs to the journal and Discord (the unit runs it)
-   * - ``dzo shell <name> [command…]``
+   * - ``dzo shell <name> [-- command…]``
      - a debug container with the instance's mounts and no network (``--network host`` to reach its ports)
    * - ``dzo exec <name> <command…>``
      - a command in the running container
@@ -112,7 +124,7 @@ Instances
      - interactive console with the server's messages
    * - ``dzo rcon rotate <name> [--restart]``
      - a new RCon password (read at the next start)
-   * - ``dzo wipe <name> [--restart] [--yes]``
+   * - ``dzo wipe <name> [--restart] [--yes] [--no-snapshot]``
      - wipe the world (confirmation, destructive snapshot first)
 
 Mods
@@ -133,10 +145,11 @@ Mods
      - download the mods listed in ``instance.yaml`` that are missing, and new versions of the installed ones (to add a new mod to the list use ``dzo mod add``)
    * - ``dzo mod refresh <id>… | --all [--instance <name>] --force``
      - force a fresh download
-   * - ``dzo mod deps <pbo | config.bin | config.cpp>``
-     - show a mod's declared dependencies (diagnostics, does not affect the load order)
-   * - ``dzo integration check <modid>``
-     - fetch, normalise and validate a mod's integration files
+   * - ``dzo mod cfgpatches <pbo | config.bin | config.cpp>…``
+     - print the ``CfgPatches`` classes and ``requiredAddons`` of each file (diagnostics)
+   * - ``dzo mod deps <pbo | config.bin | config.cpp>… [--order] [--provides <class,…>]``
+     - check that every ``requiredAddons`` entry is provided; ``--order`` also prints a dependency-sorted
+       order (diagnostics, does not change the load order, which is the order of the ``mods`` list)
 
 Missions and config
 -------------------
@@ -154,8 +167,13 @@ Missions and config
      - restore managed files from file history
    * - ``dzo mission reinit <name> [--yes]``
      - recreate the live mission (confirmation and snapshot)
-   * - ``dzo config diff | apply <name>``
-     - serverDZ.cfg changes
+   * - ``dzo mission diff | apply <staging dir> <live dir> --manifest <file>``
+     - low-level: show or apply the plan of a staging tree onto a live mission (``dzo instance render`` does
+       both for an instance)
+   * - ``dzo servercfg show <serverDZ.cfg>``
+     - the effective keys of a ``serverDZ.cfg``
+   * - ``dzo servercfg diff <old.cfg> <new.cfg>``
+     - the differences of the effective keys of two ``serverDZ.cfg`` files
    * - ``dzo config validate``
      - load and validate config.yaml, and resolve the site's instances
    * - ``dzo config get <key>``
@@ -170,8 +188,14 @@ Backups
 .. list-table::
    :widths: 45 55
 
-   * - ``dzo backup create | list | diff | prune <name>``
-     - snapshots
+   * - ``dzo backup create <name> [--reason <reason>]``
+     - take a snapshot now
+   * - ``dzo backup list [<name>]``
+     - the snapshots of one instance or of every instance
+   * - ``dzo backup diff <name> <id> [<id2> | live]``
+     - the files that differ between two snapshots, or a snapshot and the live instance
+   * - ``dzo backup prune [<name>] [--dry-run] [--adopt-orphans | --delete-orphans]``
+     - apply the retention policy
    * - ``dzo backup pin | unpin <name> <id>``
      - protect a snapshot from pruning
    * - ``dzo restore <name> <id> [--path <path>]``
@@ -183,12 +207,14 @@ Monitoring and notifications
 .. list-table::
    :widths: 45 55
 
-   * - ``dzo check remote --url <status url> [--instance <name>] [--updates] [--steam] [--jobs] [--disk]``
+   * - ``dzo check remote --url <status url> [--instance <name>] [--timeout <d>]``
      - Icinga plugin
    * - ``dzo check a2s <host>:<query port>``
      - Icinga plugin, game server only
-   * - ``dzo notify test [--target <name>]``
-     - send a test notification
+   * - ``dzo notify test --url <Discord webhook URL> [--message <text>]``
+     - send a test message to a Discord webhook
+   * - ``dzo health startup | live --query <host:port>``
+     - the health probes of the container (the quadlet keys ``HealthStartupCmd`` and ``HealthCmd``)
 
 Web interface and API
 ---------------------
@@ -357,3 +383,7 @@ Migration and development
      - boot the unmodded server and record the baseline of this server build
    * - ``dzo gen-man <dir>``
      - write the man pages of every command (the Debian build runs it)
+   * - ``dzo servermods build [--out <dir>] [--lock <file> | --update-lock]``
+     - pack ``servermods/*/src/*`` into reproducible PBOs and write ``compat.yaml`` (``make servermods`` runs it)
+   * - ``dzo version``
+     - print the version of dzo

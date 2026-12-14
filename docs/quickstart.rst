@@ -6,7 +6,7 @@ Quick start: the first server
 
 This walk-through creates one vanilla Chernarus server. All commands run as the
 service user (``sudo -iu dayz``). It follows what has been run end to end on a
-development host; :doc:`cli` lists every command and says which ones are not built yet.
+development host; :doc:`cli` lists every command.
 
 1. Point dzo at your site repository
 ------------------------------------

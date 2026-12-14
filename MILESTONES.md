@@ -10,7 +10,7 @@ Work order for a coding agent. Design background is in
 
 ## Ground rules (apply to every milestone)
 
-- Read `README.md` ("What's here today", "Needs live verification") first.
+- Read `README.md` ("Status", "Needs live verification") first.
 - Minimal code, stdlib first, no new dependency without a reason (ponytail).
 - Every new file starts with the SPDX header (AGPL-3.0-or-later, Bernd Zeimetz).
 - Every feature ships with tests (`make test` race-clean, coverage gate >= 85 %),
@@ -81,8 +81,10 @@ Independent of M1-M3; can run in parallel.
   container, runs `dzo version` and `dzo setup --dry-run`.
 
 Status: done. Deviations: images are built with `podman build` (no `.build`
-quadlets), the "default presets" are example map presets, and the install
-commands do not run steamcmd through its image yet. Details in the README.
+quadlets), and the "default presets" are example map presets. steamcmd comes
+from the distribution's package where there is one (Debian, Ubuntu); elsewhere
+`/usr/libexec/dzo/steamcmd-container` runs it in the steamcmd image. Details in
+`docs/installation.rst`.
 
 ## M6: Servermods as submodules, `compat.yaml`  [D39, C14, C16]
 
@@ -114,7 +116,7 @@ submodule yet; adding one is a `.gitmodules` entry and a
 - Acceptance: green against the fake; document the manual procedure for the
   real server.
 
-Status: done, and also run against a real 1.29 server on a development machine.
+Status: done, and also run against real 1.29 and 1.30 servers on a development machine.
 Native mode only (no `--container`). `dzo instance render` now also writes the
 runtime files the boot needs (keys, `serverDZ.cfg`, BattlEye config).
 

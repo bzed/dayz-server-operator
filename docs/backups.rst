@@ -35,16 +35,16 @@ When snapshots are taken
      - before ``dzo instance upgrade`` switches to a new server build
      - on
    * - ``mod_update``
-     - before new mod versions are applied, including automatic updates
+     - before a restart deploys new mod versions, including automatic updates
      - on
    * - ``mission_update``
      - before a new pristine mission is applied
      - on
    * - ``config_change``
-     - before site repository changes are applied
+     - accepted in ``backup.before``, but dzo takes no snapshot of this reason yet
      - on
    * - ``render``
-     - before every start, including crash restarts
+     - before every render, so before every start, including crash restarts
      - off
    * - ``scheduled``
      - periodically while running (``backup.schedule``)
@@ -53,11 +53,20 @@ When snapshots are taken
      - ``dzo backup create <name>``
      - –
    * - ``destructive``
-     - before ``mission reinit``, ``wipe`` and restores
+     - before ``dzo mission reinit``, ``dzo wipe`` (unless ``--no-snapshot``) and
+       ``dzo instance upgrade`` with a wipe
+     - always
+   * - ``pre_restore``
+     - before ``dzo restore``
+     - always
+   * - ``replaced``
+     - the data a full restore moved aside
      - always
 
 If a snapshot fails, dzo does not apply the change, the server starts
-unchanged, and it alerts you.
+unchanged, and it alerts you. An instance that is not a btrfs subvolume gets no
+snapshot before a render, a server upgrade or a mod update: dzo prints a warning
+and goes on. ``dzo mission reinit`` and a wipe refuse to run without a snapshot.
 
 Retention
 ---------
@@ -138,8 +147,8 @@ Listing and comparing
    dzo backup list [<instance>]
    dzo backup diff <instance> <id> [<id2>|live]
 
-Snapshots are plain read-only directories, so you can also browse them directly
-or download files in the web interface.
+Snapshots are plain read-only directories, so you can also browse them directly.
+The web interface has no page for backups yet.
 
 Restoring
 ---------
@@ -164,9 +173,6 @@ world is below ``storage/<map>``):
 A restore takes a ``pre_restore`` snapshot first, so restoring the wrong snapshot
 can be undone. The data it replaces is kept as a snapshot of reason
 ``replaced``. If the restore fails, the instance is left as it was.
-
-What is not there yet: the snapshot before a server or mod update (those
-changes are not automated yet).
 
 The database
 ------------
@@ -200,5 +206,5 @@ Offsite copies
 
 Snapshots stay on the same filesystem, so they do not protect against disk
 loss. Add a ``post_backup`` hook that copies new snapshots elsewhere, for
-example with restic or borg. dzo ships example hooks in
-``/usr/share/doc/dzo/examples/backup-hooks/``.
+example with restic or borg. dzo ships no example hooks; the hook gets the
+snapshot in its stdin JSON as ``extra.snapshot``.

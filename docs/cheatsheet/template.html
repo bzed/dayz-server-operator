@@ -100,7 +100,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
         <h2>Install the package</h2>
         <p>Creates the <code>dayz</code> user and <code>/var/lib/dzo</code>. Put that directory on btrfs if you want snapshots. Everything else runs as <code>dayz</code>.</p>
         <ul class="rows">
-          <li class="c"><span class="cmd">sudo apt install ./dzo_<em>&lt;version&gt;</em>_amd64.deb</span><span class="what">install, or upgrade</span></li>
+          <li class="c"><span class="cmd">sudo apt install dzo</span><span class="what">from the dzo apt repository</span></li>
           <li><span class="cmd">sudo -iu dayz</span><span class="what">work as the service user</span></li>
         </ul>
       </div></div>
@@ -134,7 +134,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 <span class="k">ports:</span> {game: <span class="m">2302</span>, rcon: <span class="m">2303</span>, query: <span class="m">27016</span>}
 <span class="k">network:</span> host
 <span class="k">mods:</span> []
-<span class="k">restarts:</span> {schedule: ["*-*-* 00/4:00"]}   <span class="c"># every 4 h</span></pre>
+<span class="k">restarts:</span> {schedule: ["04:00", "16:00"]}   <span class="c"># twice a day</span></pre>
         <ul class="rows">
           <li class="c"><span class="cmd">dzo site pull</span><span class="what">fetch what you pushed</span></li>
         </ul>
@@ -217,7 +217,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
     <div class="task">
       <h2>Restart without annoying players</h2>
       <ul class="rows one">
-        <li class="c"><span class="cmd">dzo restart &lt;n&gt; --minutes 30 --lock 3</span><span class="what">announce every minute, lock 3 minutes before, kick, restart</span></li>
+        <li class="c"><span class="cmd">dzo restart &lt;n&gt; --minutes 30 --lock 3</span><span class="what">announce, lock 3 minutes before, kick, restart</span></li>
         <li class="c"><span class="cmd">dzo restart &lt;n&gt; --now</span><span class="what">no countdown</span></li>
         <li class="c"><span class="cmd">dzo restart &lt;n&gt; --cancel</span><span class="what">stop the countdown, unlock</span></li>
         <li class="c"><span class="cmd">dzo instance apply &lt;n&gt;</span><span class="what">after changing <code>restarts.schedule</code>: rewrite the timers</span></li>
@@ -228,7 +228,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
       <h2>Mods and updates</h2>
       <ul class="rows one">
         <li><span class="cmd">dzo instance mods list &lt;n&gt;</span><span class="what">the list; its order decides which mod wins a merge</span></li>
-        <li class="c"><span class="cmd">dzo instance mods move &lt;id&gt; --before &lt;other&gt;</span><span class="what">change that order</span></li>
+        <li class="c"><span class="cmd">dzo instance mods move &lt;n&gt; &lt;id&gt; --before &lt;other&gt;</span><span class="what">change that order</span></li>
         <li class="c"><span class="cmd">dzo mod remove &lt;id&gt; --instance &lt;n&gt;</span><span class="what">drop a mod from the list</span></li>
         <li class="c"><span class="cmd">dzo update check <em>[--apply]</em></span><span class="what">hourly by timer; <code>policy: auto</code> restarts for you</span></li>
         <li class="c"><span class="cmd">dzo mod refresh &lt;id&gt; --force</span><span class="what">download again after a broken download</span></li>
@@ -315,7 +315,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
     </div>
   </div>
 
-  <div class="foot"><span>Upgrading dzo itself: <code>apt install ./dzo_&lt;version&gt;_amd64.deb</code>. Running servers keep going until their next restart.</span><span>dzo cheat sheet, page 2 of 2</span></div>
+  <div class="foot"><span>Upgrading dzo itself: <code>sudo apt upgrade</code>. Running servers keep going until their next restart.</span><span>dzo cheat sheet, page 2 of 2</span></div>
 </section>
 </body>
 </html>

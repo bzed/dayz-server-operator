@@ -79,19 +79,26 @@ Words
 Building
 --------
 
-dzo is a single static Go binary built with the current upstream Go toolchain.
-The repository vendors the modules, so builds work offline.
+dzo is a single static Go binary built with the Go toolchain that ``go.mod``
+names. The Go modules are not vendored: the first build downloads them. Only the
+web files are vendored (see below).
 
 .. code-block:: sh
 
    make build      # static binary
    make servermods # pack the dzo-admin mod into dist/servermods/ (needs the submodules; see below)
    make vendor-web # re-download the vendored web files into internal/web/vendor and check their sums
-   make test       # tests with race detector and coverage gate
-   make lint       # includes reuse lint (licence headers)
+   make check      # everything CI checks; run it before every push
+   make test       # tests with coverage (make test-race: with the race detector)
+   make cover      # tests and the coverage gate
+   make lint       # golangci-lint
+   make reuse      # reuse lint (licence headers)
    make licenses   # dependency licences must be AGPL-compatible
    make docs       # this documentation (needs python3-sphinx)
    make deb        # Debian package
+
+``make check`` runs ``fmt-check``, ``vet``, ``lint``, ``reuse``, ``licenses``,
+``vulncheck``, ``test-race``, ``e2e``, ``fuzz`` and ``coverage-check``.
 
 The vendored web files
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -267,7 +274,7 @@ ports. ``dzo test boot --server <dir>`` takes the experimental install directory
 ``--server steam`` is the stable one. Each server build needs its own vanilla baseline
 (``dzo test boot --vanilla``).
 
-The 1.30 ``FindFile`` bug has a test of its own. ``make test-findfile`` (``scripts/test-findfile.sh``)
+The ``FindFile`` bug of the 1.30 experimental builds (fixed in DayZ 1.30 Update 2) has a test of its own. ``make test-findfile`` (``scripts/test-findfile.sh``)
 boots an experimental server with CF-Test (workshop item 1625463737, subscribed in the Steam
 client) and the servermod ``testmods/dzo-findfile-probe``. The probe waits five seconds after the
 mission started and writes two files into ``$profile:dzo_probe/``. It looks up files with
@@ -275,7 +282,7 @@ mission started and writes two files into ``$profile:dzo_probe/``. It looks up f
 (``*.xml``, ``db/*.xml``, ``*.c``). Each lookup logs a ``DZO-PROBE <name> OK|FAIL`` line and the run ends
 with ``DZO-PROBE RESULT OK|FAIL``; the script passes the lines to ``dzo test boot --expect``. ``control``
 lines show what the engine's own ``FindFile`` finds for the same patterns (nothing for ``$profile:`` on
-1.30, which is the bug). Like every boot test it needs a machine that does not run dzo instances, and
+the builds with the bug). Like every boot test it needs a machine that does not run dzo instances, and
 network access for the vanilla mission.
 
 The player actions of dzo-admin need a connected player, so they have their own test:
@@ -283,12 +290,12 @@ The player actions of dzo-admin need a connected player, so they have their own 
 the probe servermod ``testmods/dzo-client-probe``. It starts a local server with both (BattlEye
 off, no password, free ports), a real ``dzo serve`` and the DayZ client
 headless. The client runs under sway, through the ``dayz-dev`` skill's
-scripts (``DAYZ_DEV_SCRIPTS``).
-under sway, through the ``dayz-dev`` skill's scripts (``DAYZ_DEV_SCRIPTS``). With ``dzo player`` and ``dzo vehicle``,
+scripts (``DAYZ_DEV_SCRIPTS``). With ``dzo player`` and ``dzo vehicle``,
 it checks the players state, the messages in the three styles, and teleport (and its refusal in
 a vehicle). Further checks cover ``spawn_item`` into the inventory, the hands and the
-ground. They also cover an unknown class, a class watch rule on an item, and
-the crew of a car. It also follows the event
+ground. They also cover an unknown class, a class watch rule on an item,
+the crew of a car, and the refusal to delete a vehicle with a player inside. Flip and move must
+leave a motorbike, a truck and a boat upright and on the ground (a boat on the water). It also follows the event
 feed (``dzo events -f --json``) for the whole run. It checks the feed for the client's join and
 leave, and for the kill of the player as a death. The probe has a marker file that makes the
 game events happen without a player. It checks for a rifle shot, a death without a killer,
@@ -316,11 +323,17 @@ again. The flag of the ``base`` trigger must come back: the Flags layer must hol
 and name. The run prints whether the id of the flag changed across the restart, which makes dzo
 move the record to the new id, or stayed. This option needs the client run, because only the real
 player makes a record.
+
 Stashes need a real dig. The probe mod logs what the player has and, on a marker file, seats the
 player in a new car. It is a test
 aid and never part of a release. It needs
 the Steam DayZ Server tool, the client of the same build, a logged-in Steam and one game at a
 time. On a machine that runs dzo instances, run it elsewhere.
+
+``--no-client`` runs only the checks that need no player and starts no game client, so it can run
+while a DayZ client is open. ``--old-mod`` runs the dzo-admin that ``main`` pins with the current
+dzo, as on a host whose instances did not restart yet. It checks that the notification of the
+restart countdown still arrives.
 
 ``--expansion`` loads DayZ Expansion (CF, Dabs Framework, Expansion Licensed and the bundle) on the
 server and the client. It also checks the Expansion notification types of dzo-admin. It also
@@ -329,7 +342,10 @@ GUID owner, two vehicles) into the mission storage. The probe servermod
 ``testmods/dzo-garage-probe`` makes their entity-storage files at mission start. So without a
 player the whole flow runs: the stored vehicles are listed. A retrieve places the car standing
 on the ground at its new place. A spawn point move keeps the height of the ground there. A
-restore spawns a vehicle exactly at that height, without snapping it to the surface.
+restore spawns a vehicle exactly at that height, without snapping it to the surface. Flip and
+move must leave each Expansion helicopter upright and above the ground. Last, it checks the
+Expansion groups, AI factions and territory owner of the client's player (the probe makes two
+groups and a territory). With the client stopped, dzo must still remember the player's last faction.
 ``--bike-view`` loads the client mod
 ``testmods/dzo-client-view`` instead. That mod logs where the *client* sees every vehicle around
 the player (``DZO-VIEW`` lines in the client's own script log). The server's vehicle list only
@@ -433,8 +449,10 @@ Fuzzing
 ~~~~~~~
 
 The parsers of untrusted input have native Go fuzz targets: BattlEye packets
-and events, the A2S info response and ``serverDZ.cfg``. A further target
-covers the quantity of the spawn commands. Their seeds run in every ``go test``.
+and events, the A2S info response and ``serverDZ.cfg``. Further targets
+cover the quantity of the spawn commands and the login input: the client
+address behind proxies, and the claimed Steam ID and the signed field list of
+Steam's OpenID answer (``internal/auth``). The list is ``FUZZ_TARGETS`` in the ``Makefile``. Their seeds run in every ``go test``.
 ``make fuzz`` fuzzes each target for ``FUZZTIME`` (default 10 s); CI runs the same in
 the ``fuzz`` job
 and uploads the crashing input on failure. To fuzz one target longer::
@@ -463,7 +481,7 @@ units need not exist, and it starts no container. So the script runs anywhere
 podman is installed, as root or not.
 
 CI runs it in the ``quadlet-check`` job and, against the installed package's
-podman, in every ``package-install`` job. ``debian:trixie`` (podman 5.4, the
+podman, in every ``package-install``, ``rpm-install`` and ``arch-install`` job. ``debian:trixie`` (podman 5.4, the
 version dzo requires) and ``registry.fedoraproject.org/fedora:44`` fail the
 build. ``quay.io/centos/centos:stream10`` and ``archlinux:latest`` carry podman 6
 and are allowed to fail. So a key that the next podman drops shows up in the log
@@ -569,7 +587,7 @@ without a browser. The script sets:
 
 ``DZO_LIVE_PLAYER``
    the client's player name, ``dzotester``; empty with ``--no-client``, which
-   skips ``TestLivePlayer``
+   skips ``TestLivePlayer`` and ``TestLivePlayerMapFocus``
 
 ``DZO_LIVE_BASE_BUILDER``
    the name of the player who built the flag of the probe's ``base`` trigger. The
@@ -756,8 +774,10 @@ and Arch. Run it
    On the RHEL 10 family the kernel has no btrfs, so the step does not apply.
    Note that in the release notes instead of skipping it silently (the
    distribution's own backup is the answer there).
-7. **The web interface**: ``dzo instance apply <instance>`` starts ``dzo-serve``
-   and ``dzo-web``; log in, and check the player list and the map with the client
+7. **The web interface**: set ``serve.web_url``, make the web token and the
+   first admin (:ref:`web-login` and the quick start), then ``dzo units sync``
+   starts ``dzo-serve`` and ``dzo-web``. Sign in through Steam with a second
+   factor, and check the player list and the map with the client
    from step 4 still connected (:doc:`web`).
 8. **An upgrade with a server running.** With the server from step 4 up, install
    the next build the repository serves (``apt upgrade``, ``dnf upgrade dzo``,
@@ -825,5 +845,5 @@ Contributing
 
   Files that cannot carry comments (images, test fixtures) get a
   ``<file>.license`` file next to them or an entry in ``REUSE.toml``.
-  ``make lint`` runs ``reuse lint`` and fails on files without licence
+  ``make reuse`` runs ``reuse lint`` and fails on files without licence
   information.

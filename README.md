@@ -52,14 +52,23 @@ differs.
   upgrades, mod updates and wipes, prunes old ones by a retention policy, and
   restores the whole instance or a single path.
 - **Monitoring and notifications.** Prometheus `/metrics`, an Icinga/Nagios
-  check, and Discord notifications for restarts, failed renders and failed
-  downloads.
+  check, Discord notifications for restarts, failed renders and failed
+  downloads, and an optional Discord kill feed.
 - **An admin API, a web interface and a live map.** See who is online, send a
-  message, teleport a player, give an item, repair or delete a vehicle, and
-  watch players and vehicles on the map. The in-game part is the `dzo-admin`
-  servermod, which only connects out to `dzo`.
-- **A built-in BattlEye RCon client.** Used for the graceful restart, `dzo rcon`
-  and the player events.
+  message, teleport, heal or kick a player, give an item, and spawn, repair,
+  flip, move or delete a vehicle. Watch players, vehicles and bases on the map.
+  See who built a base, charge its flag, edit its members or destroy it, and
+  manage DayZ Expansion groups, factions and territories. The in-game part is
+  the `dzo-admin` servermod, which only connects out to `dzo`.
+- **Logins, roles and bans.** People sign in through Steam or with a password,
+  always with a second factor (authenticator app or passkey). Roles and
+  instance grants limit what each person can do. Bans by Steam ID, BattlEye GUID
+  or IP address, with evidence, a player history and GeoIP lookups, live in a
+  SQLite database and are enforced over RCon.
+- **Server messages.** A welcome message and repeating messages, sent by `dzo`
+  through `dzo-admin` or RCon, because `messages.xml` sends nothing on DayZ 1.30.
+- **A built-in BattlEye RCon client.** Used for the graceful restart, `dzo rcon`,
+  bans and the player events.
 
 The full documentation, including the quick start, the configuration reference
 and the operations guide, is at
@@ -74,7 +83,7 @@ and the level below is what was actually tested, not what can work:
 | Level | Distributions | Tested by |
 |---|---|---|
 | **Reference** | Debian 13 (trixie) | everything: the blocking CI jobs, the browser e2e suite, `make test-client` against a real DayZ client, and the author's servers |
-| **Supported** | Ubuntu 26.04 LTS, Fedora 43 and 44, the RHEL 10 family | a blocking CI install per distribution (`package-install`, `rpm-install`), podman's own generator over the rendered quadlets (`quadlet-check`), and the [manual release checklist](docs/development.rst) on a VM, once per dzo release line |
+| **Supported** | Ubuntu 26.04 LTS, Fedora 43 and 44, the RHEL 10 family | a CI install per distribution (`package-install`, `rpm-install`; blocking for Fedora and the RHEL 10 family, not for Ubuntu), podman's own generator over the rendered quadlets (`quadlet-check`), and the [manual release checklist](docs/development.rst) on a VM, once per dzo release line |
 | **Best effort** | Arch Linux, Ubuntu interim releases, Debian testing | CI smoke in a container only, and those jobs do not block a merge |
 
 The CI jobs install the package, run `dzo version` and `dzo setup --dry-run` as
@@ -185,9 +194,10 @@ $ dzo mod update chernarus                       # new mod versions, applied at 
 $ dzo backup create chernarus && dzo backup list chernarus
 $ dzo restore chernarus <snapshot>               # or one path of it
 
-$ dzo token create web --role operator --delegate > /var/lib/dzo/secrets/web.token
-$ dzo instance apply chernarus                   # starts dzo-serve (API, dzo-admin endpoint) and dzo-web:
-                                                 # http://127.0.0.1:8081 (to try them by hand: dzo serve, dzo web)
+$ dzo token create web --role admin --web > /var/lib/dzo/secrets/web.token
+$ dzo user grant <your Steam64 ID> --role admin --username <name>   # the first admin
+$ dzo units sync                                 # starts dzo-serve (API, dzo-admin endpoint) and dzo-web:
+                                                 # http://127.0.0.1:8081, logins need serve.web_url
 $ dzo player list chernarus
 $ dzo player msg chernarus all "restart in 5 minutes"
 $ dzo rcon exec --instance chernarus players
@@ -224,11 +234,18 @@ a user systemd and btrfs.
   (`scripts/test-client.sh`, a headless DayZ client against a local server and
   `dzo serve`). It tests the player list, messages in all three styles, and
   teleport (and its refusal in a vehicle). It also tests spawning an item into
-  the inventory, the hands and the ground, and an unknown class. The remaining
-  tests cover the crew of a vehicle, class watch rules on items, and vehicle
-  repair and delete.
+  the inventory, the hands and the ground, and an unknown class. Further tests
+  cover the crew of a vehicle, class watch rules on items, vehicle repair and
+  delete (and the refusal to delete a vehicle with a player inside), flip and
+  move of motorbikes, trucks, helicopters and boats, and the vehicle kinds of the
+  DayZBicycle mods. For bases it tests territory flags, the builder of a flag and
+  the last work on a rebuilt house, also after a server restart. With DayZ
+  Expansion it tests the notification types, the virtual garage, and the groups,
+  factions and territory owner of a player.
 - **The web interface and the map** against a live server with a player, with the
-  built-in htmx 2.0.4 and Leaflet 1.7.1 (Debian trixie's versions).
+  built-in htmx 2.0.4 and Leaflet 1.7.1 (Debian trixie's versions). The browser
+  end-to-end suite (`make e2e`) clicks through the pages, the forms, the map and
+  the logins (password with TOTP, Steam, passkey) against fake backends.
 - **The Central Economy mission** is fetched from Bohemia's repository by branch or
   by bare commit id, rendered, applied in place, and booted by `dzo test boot`
   (also with CF-Test on the experimental server).
@@ -244,11 +261,12 @@ a user systemd and btrfs.
 
 ### Not built yet
 
-- Web users with passwords and TOTP (the web interface expects an
-  authenticating reverse proxy today).
-- The player and ban database, and the database backup that goes with it.
-- One-off restart timers and scheduled broadcasts.
-- A web page for backups.
+- Single sign-on (the web interface has its own logins: Steam or a password,
+  plus a second factor).
+- One-off restarts at a set time and broadcasts scheduled for a set time
+  (restart schedules and repeating server messages exist).
+- A web page for backups, and editors for the server configuration in the web
+  interface.
 - Downloading map tiles from the client depot automatically (you point `dzo` at
   the client's world PBO).
 - Golden-master tests for maps whose mission is not Bohemia's (three branches were compared as data
@@ -298,25 +316,31 @@ Things that nobody has checked yet, roughly in the order in which they bite:
   server only reads it with `enableCfgGameplayFile = 1`) and Windows. It has
   passed on 1.30, on a good instance. It fails on a mission script error, an
   XML file that does not parse, and a missing `<ce folder>`.
-- **The web interface's buttons in a browser.** The pages, the map and the API
-  actions behind the buttons work; the htmx forms were not clicked.
-- **Other podman versions** than 5.4.2 and 5.8 for the quadlet keys
+- **Other podman versions** than 5.4.2 for the quadlet keys
   (`HealthStartup*`, `HealthOnFailure=kill`, `Notify=healthy`, `StopTimeout`,
-  `Volume=…:O`), which were tested on 5.4.2 only.
+  `Volume=…:O`). The images also build on podman 5.8, but the keys were tested
+  on 5.4.2 only.
 
 ## Developing
 
 ```console
-$ make lint      # gofmt, go vet, golangci-lint
+$ make check     # everything CI checks; run it before every push
+$ make fmt       # gofmt (golangci-lint fmt also applies goimports)
+$ make lint      # golangci-lint (v2.14.0, the version CI pins)
 $ make reuse     # SPDX/REUSE licence header check
 $ make test      # unit tests
 $ make cover     # tests + the 85% coverage gate
 $ make licenses  # dependency licence allow-list check
+$ make e2e       # browser end-to-end tests (needs Chrome or Chromium; make e2e-container runs them in podman)
 ```
 
-`.github/workflows/ci.yml` runs all of the above on every push, plus
-cross-compiled binary and `.deb` builds, and uploads coverage and JUnit test
-results to Codecov. Tests that need a real DayZ server and client
+`make check` runs the formatting check, vet, lint, the licence checks,
+govulncheck, the tests with the race detector, the browser tests, a short fuzz
+run and the coverage gate. `.github/workflows/ci.yml` runs the same steps on
+every push. It also builds the static binary and the `.deb`, `.rpm` and Arch
+packages, installs them in the containers of each distribution, and uploads
+coverage and JUnit test results to Codecov. [`AGENTS.md`](AGENTS.md) has the
+rules for contributors. Tests that need a real DayZ server and client
 (`make test-findfile`, `make test-client`) run on a development machine only; see
 the [development guide](docs/development.rst) and the
 [testing strategy](IMPLEMENTATION_PLAN.md#c15-testing-strategy-and-ci-d20-d21).
@@ -341,16 +365,30 @@ The full design, with decisions, legacy analysis and the phased roadmap, is in
 | `internal/cache` | The immutable, generation-based download cache with atomic activation and safe garbage collection |
 | `internal/steam` | The steamcmd login state machine (pty-driven) and a non-interactive mode for scheduled jobs |
 | `internal/product` | Update scheduling, the Steam Web API freshness client, the steamcmd job runner and the install flow for server builds, workshop mods and local servermods |
+| `internal/updates` | The update engine (`dzo update check`, hourly): refreshes the mods, finds pending updates and applies them by each instance's policy |
+| `internal/units` | `dzo units sync`: writes the quadlets, timers and services dzo generates and removes the ones that no longer apply |
+| `internal/supervise` | Runs an instance's game container through podman when the unit starts a supervisor (`podman.mode: remote`, the container appliance) |
+| `internal/integrate` | Turns the mod integrations and overlays of an instance into what the render merges |
+| `internal/safefs` | Reads and writes files in trees the game container can change, refusing links, FIFOs and oversized files |
+| `internal/logs` | Rotates and archives the profile logs and writes the crash summary |
+| `internal/legacy` | `dzo legacy`: converts the legacy dayzdockerserver repositories into a site configuration |
 | `internal/moddeps` | Reads `CfgPatches` and `requiredAddons` from a PBO or a `config.cpp` (diagnostics) |
 | `internal/battleye` | The native BattlEye RCon client: login, commands, multi-packet answers, the event stream |
 | `internal/a2s` | The Valve A2S server-query client |
 | `internal/health` | `dzo health startup` and `live`: process, A2S and optional RCon probes |
 | `internal/hooks` | Runs the extension-point scripts (`pre_start`, `post_stop`, …) with a `DZO_*` environment |
 | `internal/notify` | Discord notifications, per-event templates and event coalescing |
+| `internal/killfeed` | The optional Discord kill feed: a filter, a delay for PvP servers, batches under Discord's limit |
+| `internal/broadcast` | The welcome and the repeating server messages, through `dzo-admin` or RCon |
 | `internal/monitor`, `internal/exporter` | Prometheus `/metrics`, JSON `/status`, Icinga/Nagios checks, served over HTTP or TLS with mutual TLS, a bearer token or an IP allow-list |
+| `internal/tlsfiles` | TLS certificates and CA pools from files, reloaded when a renewed certificate arrives |
 | `internal/btrfs`, `internal/backup` | Snapshots by ioctl as the unprivileged user; the snapshot index, retention policy and full or partial restore |
 | `internal/admin`, `internal/api`, `internal/apiclient`, `internal/serve` | The operator side of `dzo-admin` (protocol, hub, audit log, spawn limits), the `/api/v1` JSON API with scoped tokens, its Go client, and `dzo serve` |
-| `internal/web`, `internal/maptiles` | The web interface (server-rendered pages, htmx, a Leaflet map) and the map tiles built from the game's world PBOs |
+| `internal/auth` | The primitives of web logins: password hashing, TOTP, recovery codes, Steam OpenID, the client address behind proxies |
+| `internal/moderation` | Bans, ban evidence and player sightings in SQLite; renders `bans.txt` and enforces bans over RCon |
+| `internal/presence`, `internal/vehicles`, `internal/structures`, `internal/factions` | The records dzo keeps from what `dzo-admin` reports: the player history, who drove a vehicle last, who built a base, a player's last Expansion faction |
+| `internal/lookups`, `internal/steamweb`, `internal/geoip` | What BattlEye's master server, Steam and the GeoIP databases say about a player, for the player pages |
+| `internal/web`, `internal/maptiles` | The web interface (server-rendered pages, htmx, a Leaflet map, logins) and the map tiles built from the game's world PBOs |
 | `internal/servermods` | `make servermods`: packs `servermods/*/src/*` into reproducible PBOs with [WoozyMasta/pbo](https://github.com/WoozyMasta/pbo) (MIT) and writes `compat.yaml` |
 | `internal/boottest` | `dzo test boot`: boots a real DayZServer from a disposable tree and checks the logs |
 | `internal/setup` | `dzo setup`: data directories, the two container images (`images/`), the Steam login hand-off, the site clone and the weekly image refresh timer |

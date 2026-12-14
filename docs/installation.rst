@@ -26,7 +26,8 @@ tested at:
    * - **Supported**
      - Ubuntu 26.04 LTS, Fedora 43 and 44, the RHEL 10 family (RHEL 10, CentOS
        Stream 10, AlmaLinux 10, Rocky Linux 10)
-     - A blocking CI install per distribution, plus the :ref:`release checklist
+     - A CI install per distribution (blocking for Fedora and the RHEL 10 family; the Ubuntu
+       26.04 job does not block a merge), plus the :ref:`release checklist
        for other distributions <release-checklist-other-distributions>` on a VM,
        once per dzo release line and when a distribution release is added. A
        failure there is a release blocker.
@@ -281,8 +282,9 @@ Install the package
 dzo is shipped as a Debian package, ``dzo``, from the repository above or as a
 ``.deb`` file from the CI artifacts. It also ships as an rpm for Fedora and the
 RHEL 10 family, and as a package for Arch Linux (see below). It pulls in
-``podman``, ``passt``, ``git``, ``uidmap``, ``geoip-database`` and
-``steamcmd:i386`` (prepare apt as described above first). The web interface's
+``podman`` (5.4 or newer), ``systemd`` (257 or newer), ``git``, ``patch``,
+``uidmap``, ``passt``, ``geoip-database`` and ``steamcmd:i386`` (prepare apt as
+described above first). ``btrfs-progs`` and ``geoipupdate`` are recommended. The web interface's
 htmx, Leaflet, Fork Awesome and country flags are compiled in, so it needs no
 Debian package for them. The commands that download
 servers and mods run the ``steamcmd`` they find in the ``PATH``, and
