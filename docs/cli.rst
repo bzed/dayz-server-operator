@@ -296,7 +296,8 @@ installation (default: the local ``serve.listen``). They need the
    * - ``dzo player kick <instance> <steamid> <reason...>``
      - kick a player; the reason (at most 64 bytes) is shown to them
    * - ``dzo player heal <instance> <steamid>``, ``dzo player fixgear <instance> <steamid>``
-     - heal a player; repair everything they carry and wear
+     - heal a player (health, blood, shock, bones, bleeding, diseases, food and water); repair everything they
+       carry and wear
    * - ``dzo player kill <instance> <steamid> --yes``
      - kill a player (needs ``--yes``: it cannot be undone)
    * - ``dzo player tp <instance> <steamid> (--x <x> --z <z> | --to <steamid>)``

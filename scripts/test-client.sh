@@ -1599,11 +1599,16 @@ verdict "probe: the player is hurt (hp $(pfield hp))" $s
 s=1
 [ "$(pfield gear)" -le 15 ] 2>/dev/null && s=0
 verdict "probe: the gear is worn out (worst item at $(pfield gear)%)" $s
+s=1
+waitpf energy -lt 100 && waitpf water -lt 100 && s=0
+verdict "probe: the player has no food and no water (energy $(pfield energy), water $(pfield water))" $s
 s=0
 dzo player heal t1 "$id" | grep -q ok || s=1
 waitpf hp -gt 90 || s=1
 waitpf blood -gt 4000 || s=1
-verdict "player heal restores health (hp $(pfield hp), blood $(pfield blood))" $s
+waitpf energy -gt 4000 || s=1
+waitpf water -gt 4000 || s=1
+verdict "player heal restores health and fills food and water (hp $(pfield hp), blood $(pfield blood), energy $(pfield energy), water $(pfield water))" $s
 s=0
 dzo player fixgear t1 "$id" | grep -q ok || s=1
 waitpf gear -eq 100 || s=1

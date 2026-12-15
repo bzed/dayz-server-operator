@@ -4,8 +4,8 @@
 // Test aid for scripts/test-client.sh, never for production. Every 3 s it logs what each connected
 // player has, as one line
 //   DZO-PROBE player <name> items=<count> chemlight=<count> hands=<type> kit=<Type:Part+Part; of the items that carry attachments> transport=<0|1> crew=<vehicle>/<seat0>
-// followed by hp=<health> blood=<blood> gear=<health of the worst item in percent> alive=<0|1>, a file
-// $profile:dzo_probe/hurt injures the first player (health, blood, every item they carry), a file $profile:dzo_probe/board puts the first player into the driver seat of a new Offroad_02,
+// followed by hp=<health> blood=<blood> gear=<health of the worst item in percent> energy=<energy> water=<water> alive=<0|1>, a file
+// $profile:dzo_probe/hurt injures the first player (health, blood, every item they carry, and it empties food and water), a file $profile:dzo_probe/board puts the first player into the driver seat of a new Offroad_02,
 // so dzo-admin's vehicle crew can be checked, a file $profile:dzo_probe/boardat does the same in the radius of
 // the base the "destroyflag" trigger makes, and a file $profile:dzo_probe/base builds a flag kit with the
 // first player as its builder, so the bases list names them. The player is the only thing the probe touches.
@@ -230,6 +230,11 @@ modded class MissionServer
 					if (hurt.GetMaxHealth("", "") > 0)
 						hurt.SetHealth("", "", hurt.GetMaxHealth("", "") * 0.1);
 				}
+				// Starving and parched, so a heal has to fill food and water again.
+				if (p.GetStatEnergy())
+					p.GetStatEnergy().Set(0);
+				if (p.GetStatWater())
+					p.GetStatWater().Set(0);
 			}
 			int worst = 100;
 			foreach (EntityAI gear : items)
@@ -240,6 +245,13 @@ modded class MissionServer
 			int alive = 0;
 			if (p.IsAlive())
 				alive = 1;
+			// Food and water, for the heal check: the maximum of both is 5000.
+			float energy = 0;
+			if (p.GetStatEnergy())
+				energy = p.GetStatEnergy().Get();
+			float water = 0;
+			if (p.GetStatWater())
+				water = p.GetStatWater().Get();
 			int light = 0;
 			foreach (EntityAI e : items)
 			{
@@ -271,7 +283,7 @@ modded class MissionServer
 					driver = h.GetIdentity().GetName();
 				crew = t.GetType() + "/" + driver;
 			}
-			Print("DZO-PROBE player " + p.GetIdentity().GetName() + " items=" + items.Count() + " chemlight=" + light + " hands=" + hands + " kit=" + kit + " transport=" + p.IsInTransport() + " crew=" + crew + " hp=" + Math.Round(p.GetHealth("", "Health")) + " blood=" + Math.Round(p.GetHealth("", "Blood")) + " gear=" + worst + " alive=" + alive);
+			Print("DZO-PROBE player " + p.GetIdentity().GetName() + " items=" + items.Count() + " chemlight=" + light + " hands=" + hands + " kit=" + kit + " transport=" + p.IsInTransport() + " crew=" + crew + " hp=" + Math.Round(p.GetHealth("", "Health")) + " blood=" + Math.Round(p.GetHealth("", "Blood")) + " gear=" + worst + " energy=" + Math.Round(energy) + " water=" + Math.Round(water) + " alive=" + alive);
 		}
 	}
 

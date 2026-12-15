@@ -453,7 +453,7 @@ func (c *Client) playerAction(ctx context.Context, name, steamID, what string) (
 	return c.action(ctx, http.MethodPost, inst(name)+"/players/"+url.PathEscape(steamID)+"/"+what, nil)
 }
 
-// Heal restores a player's health, blood, shock and bones and cures them.
+// Heal restores a player's health, blood, shock and bones, cures them and fills their food and water.
 func (c *Client) Heal(ctx context.Context, name, steamID string) (api.ActionResult, error) {
 	return c.playerAction(ctx, name, steamID, "heal")
 }
