@@ -4,8 +4,13 @@
 // Test aid for scripts/test-client.sh, never for production. Every 3 s it logs what each connected
 // player has, as one line
 //   DZO-PROBE player <name> items=<count> chemlight=<count> hands=<type> kit=<Type:Part+Part; of the items that carry attachments> transport=<0|1> crew=<vehicle>/<seat0>
-// followed by hp=<health> blood=<blood> gear=<health of the worst item in percent> alive=<0|1>, a file
-// $profile:dzo_probe/hurt injures the first player (health, blood, every item they carry), a file $profile:dzo_probe/board puts the first player into the driver seat of a new Offroad_02,
+// followed by hp=<health> blood=<blood> gear=<health of the worst item in percent> energy=<energy> water=<water>
+// bleed=<bleeding sources> sick=<0|1> heat=<0|1> arrows=<stuck bolts> bolt=<0|1|2|3, 1 stuck, 2 on the ground next to the player, 3 loose elsewhere>
+// alive=<0|1>; every number is non-negative, a file
+// $profile:dzo_probe/hurt injures the first player (health, blood, every item they carry, it empties food and
+// water, it starts one bleeding source, an influenza and a heatstroke), a file $profile:dzo_probe/bolt sticks a
+// hunting bolt into the first player without a bleeding source, a file $profile:dzo_probe/board puts the first
+// player into the driver seat of a new Offroad_02,
 // so dzo-admin's vehicle crew can be checked, a file $profile:dzo_probe/boardat does the same in the radius of
 // the base the "destroyflag" trigger makes, and a file $profile:dzo_probe/base builds a flag kit with the
 // first player as its builder, so the bases list names them. The player is the only thing the probe touches.
@@ -25,6 +30,9 @@ modded class MissionServer
 	// The house and the bunker of the "destroyhouse" trigger, for the check after the destroy.
 	protected EntityAI m_DestroyHouse;
 	protected EntityAI m_DestroyBunker;
+	// The bolt of the last "bolt" trigger: the player line reports whether it is still stuck (it has a parent)
+	// or lies on the ground.
+	protected EntityAI m_Bolt;
 
 	override void OnInit()
 	{
@@ -230,6 +238,32 @@ modded class MissionServer
 					if (hurt.GetMaxHealth("", "") > 0)
 						hurt.SetHealth("", "", hurt.GetMaxHealth("", "") * 0.1);
 				}
+				// Starving and parched, so a heal has to fill food and water again.
+				if (p.GetStatEnergy())
+					p.GetStatEnergy().Set(0);
+				if (p.GetStatWater())
+					p.GetStatWater().Set(0);
+				// A wound that bleeds, so a heal has to stop the bleeding again. "LeftArm" is one of the zones
+				// BleedingSourcesManagerBase registers.
+				BleedingSourcesManagerServer bleeding = p.GetBleedingManagerServer();
+				if (bleeding)
+					bleeding.AttemptAddBleedingSourceBySelection("LeftArm");
+				// An influenza above its activation threshold (InfluenzaMdfr.AGENT_THRESHOLD_ACTIVATE is 600 of
+				// a maximum 1200), so a heal has to remove the agents.
+				p.InsertAgent(eAgents.INFLUENZA, 700);
+				// A thermal bias of 0.5: heatstroke stage 1 and 2 (the stages activate above 0, 0.4, 0.6 and
+				// 0.85, and stage 4 makes the player unconscious).
+				ThermalBiasHandler bias = p.GetThermalBiasHandler();
+				if (bias)
+					bias.Set(0.5);
+			}
+			// A bolt stuck in the player, for the heal. It brings no bleeding source of its own: vanilla drops
+			// the bolts only when the last bleeding source goes, so this one stays stuck until the heal drops
+			// it.
+			if (FileExist("$profile:dzo_probe/bolt"))
+			{
+				DeleteFile("$profile:dzo_probe/bolt");
+				DZOProbeBolt(p);
 			}
 			int worst = 100;
 			foreach (EntityAI gear : items)
@@ -240,6 +274,40 @@ modded class MissionServer
 			int alive = 0;
 			if (p.IsAlive())
 				alive = 1;
+			// Food and water, for the heal check: the maximum of both is 5000.
+			float energy = 0;
+			if (p.GetStatEnergy())
+				energy = p.GetStatEnergy().Get();
+			float water = 0;
+			if (p.GetStatWater())
+				water = p.GetStatWater().Get();
+			// What a heal has to clear, all of it as a non-negative number: the bleeding sources, any agent in
+			// the pool (every disease except heatstroke activates from one), a heatstroke stage 1 to 4, and the
+			// bolts of the arrow manager.
+			int bleed = p.GetBleedingSourceCount();
+			int sick = 0;
+			if (p.GetAgents() != 0)
+				sick = 1;
+			int heat = 0;
+			ModifiersManager modifiers = p.GetModifiersManager();
+			if (modifiers && (modifiers.IsModifierActive(eModifiers.MDF_HEAT_STROKE1) || modifiers.IsModifierActive(eModifiers.MDF_HEAT_STROKE2) || modifiers.IsModifierActive(eModifiers.MDF_HEAT_STROKE3) || modifiers.IsModifierActive(eModifiers.MDF_HEAT_STROKE4)))
+				heat = 1;
+			int arrows = 0;
+			ArrowManagerBase arrowManager = p.GetArrowManager();
+			if (arrowManager)
+				arrows = arrowManager.GetArrowsCount();
+			// The probe's own bolt: 0 without one, 1 while it is stuck in the player, 2 once it lies on the
+			// ground next to the player (within 5 m), 3 when it is loose but somewhere else.
+			int bolt = 0;
+			if (m_Bolt)
+			{
+				if (m_Bolt.GetParent())
+					bolt = 1;
+				else if (vector.Distance(m_Bolt.GetPosition(), p.GetPosition()) < 5)
+					bolt = 2;
+				else
+					bolt = 3;
+			}
 			int light = 0;
 			foreach (EntityAI e : items)
 			{
@@ -271,7 +339,7 @@ modded class MissionServer
 					driver = h.GetIdentity().GetName();
 				crew = t.GetType() + "/" + driver;
 			}
-			Print("DZO-PROBE player " + p.GetIdentity().GetName() + " items=" + items.Count() + " chemlight=" + light + " hands=" + hands + " kit=" + kit + " transport=" + p.IsInTransport() + " crew=" + crew + " hp=" + Math.Round(p.GetHealth("", "Health")) + " blood=" + Math.Round(p.GetHealth("", "Blood")) + " gear=" + worst + " alive=" + alive);
+			Print("DZO-PROBE player " + p.GetIdentity().GetName() + " items=" + items.Count() + " chemlight=" + light + " hands=" + hands + " kit=" + kit + " transport=" + p.IsInTransport() + " crew=" + crew + " hp=" + Math.Round(p.GetHealth("", "Health")) + " blood=" + Math.Round(p.GetHealth("", "Blood")) + " gear=" + worst + " energy=" + Math.Round(energy) + " water=" + Math.Round(water) + " bleed=" + bleed + " sick=" + sick + " heat=" + heat + " arrows=" + arrows + " bolt=" + bolt + " alive=" + alive);
 		}
 	}
 
@@ -850,5 +918,32 @@ modded class MissionServer
 		}
 		// The parts go up in the order the parts ask for (see DZOProbeFeed.BuildKit).
 		Print("DZO-PROBE base: " + flag + " " + p.GetIdentity().GetName() + " parts " + DZOProbeFeed.BuildKit(cons, p));
+	}
+
+	// A hunting bolt stuck in the player, the way the bolt that hit them is: in the hierarchy (AddChild), which
+	// registers it with the player's arrow manager (Bolt_Base.EEParentedTo). It brings no bleeding source of its
+	// own, so vanilla keeps it stuck until the heal drops it (ArrowManagerBase.DropAllArrows).
+	void DZOProbeBolt(PlayerBase p)
+	{
+		if (m_Bolt)
+			m_Bolt.DeleteSafe();
+		m_Bolt = EntityAI.Cast(GetGame().CreateObjectEx("Ammo_HuntingBolt", p.GetPosition(), ECE_PLACE_ON_SURFACE));
+		if (!m_Bolt)
+		{
+			Print("DZO-PROBE bolt: no bolt");
+			return;
+		}
+		// One bolt, not the full count of the magazine.
+		Magazine stack = Magazine.Cast(m_Bolt);
+		if (stack)
+			stack.ServerSetAmmoCount(1);
+		// AddChild takes the child's transform as relative to the parent (PlayerBase does the same conversion
+		// for a bolt that hits): one metre above the player's origin, not the world position it was made at.
+		vector rel[4];
+		Math3D.MatrixIdentity4(rel);
+		rel[3] = "0 1 0";
+		m_Bolt.SetTransform(rel);
+		p.AddChild(m_Bolt, -1);
+		Print("DZO-PROBE bolt: " + m_Bolt + " stuck in " + p.GetIdentity().GetName());
 	}
 }
