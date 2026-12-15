@@ -1,3 +1,35 @@
+dayz-server-operator (0.11.2-1) trixie; urgency=medium
+
+  * Player heal: the heal action (dzo player heal, the API and the web
+    Heal button) now also fills food and water, stops every bleeding,
+    cures heatstroke and every agent sickness, and drops bolts stuck in
+    the player to the ground next to them. Health, shock and blood were
+    already filled. The stomach contents stay as they are. This needs
+    dzo-admin 0.11.2.
+  * Vehicles: flip, move and spawn put a vehicle by its collision box and
+    at rest. Boats keep their floating lift. A freshly spawned
+    vehicle has its network id until it has a persistent one. This needs
+    dzo-admin 0.11.1.
+  * Player map: the position of an online player and a new map button
+    open the map of the instance on that player. The global player list
+    and the player page name the instances a player is online on, with a
+    link to the map there.
+  * Web: the fields of the ban page fit a phone screen.
+  * Missions: wrap-root also wraps a file with a single element that is
+    not the root element of its kind. After the merge, known mission XML
+    files must have the expected root element and direct child elements,
+    or the render stops before dzo touches the live mission.
+  * Images: the weekly image refresh pulls the base image and skips the
+    layer cache (podman build --pull=always --no-cache), and the images
+    run apt-get dist-upgrade, so Debian security updates get installed.
+    A registry that cannot be reached fails the build; the old images
+    stay in use.
+  * dzo-admin 0.11.1 and 0.11.2 change the packaged PBO.
+  * Documentation: the README and the documentation match the code
+    again.
+
+ -- Bernd Zeimetz <bernd@bzed.de>  Tue, 15 Dec 2026 08:53:02 +0100
+
 dayz-server-operator (0.11.1-1) trixie; urgency=medium
 
   * Bicycles: the DayZBicycle mod (and ArmA Bikes, which builds on it)
