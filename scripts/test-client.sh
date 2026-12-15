@@ -1633,7 +1633,7 @@ s=0
 dzo player heal t1 "$id" | grep -q ok || s=1
 waitpf arrows -eq 0 || s=1
 waitpf bolt -eq 2 || s=1
-verdict "player heal drops a stuck bolt to the ground (arrows $(pfield arrows), bolt $(pfield bolt))" $s
+verdict "player heal drops a stuck bolt to the ground next to the player (arrows $(pfield arrows), bolt $(pfield bolt))" $s
 s=0
 dzo player fixgear t1 "$id" | grep -q ok || s=1
 waitpf gear -eq 100 || s=1

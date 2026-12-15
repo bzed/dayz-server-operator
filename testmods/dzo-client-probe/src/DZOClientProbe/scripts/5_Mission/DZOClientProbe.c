@@ -5,7 +5,7 @@
 // player has, as one line
 //   DZO-PROBE player <name> items=<count> chemlight=<count> hands=<type> kit=<Type:Part+Part; of the items that carry attachments> transport=<0|1> crew=<vehicle>/<seat0>
 // followed by hp=<health> blood=<blood> gear=<health of the worst item in percent> energy=<energy> water=<water>
-// bleed=<bleeding sources> sick=<0|1> heat=<0|1> arrows=<stuck bolts> bolt=<0|1|2, 1 stuck and 2 on the ground>
+// bleed=<bleeding sources> sick=<0|1> heat=<0|1> arrows=<stuck bolts> bolt=<0|1|2|3, 1 stuck, 2 on the ground next to the player, 3 loose elsewhere>
 // alive=<0|1>; every number is non-negative, a file
 // $profile:dzo_probe/hurt injures the first player (health, blood, every item they carry, it empties food and
 // water, it starts one bleeding source, an influenza and a heatstroke), a file $profile:dzo_probe/bolt sticks a
@@ -297,13 +297,16 @@ modded class MissionServer
 			if (arrowManager)
 				arrows = arrowManager.GetArrowsCount();
 			// The probe's own bolt: 0 without one, 1 while it is stuck in the player, 2 once it lies on the
-			// ground.
+			// ground next to the player (within 5 m), 3 when it is loose but somewhere else.
 			int bolt = 0;
 			if (m_Bolt)
 			{
-				bolt = 2;
 				if (m_Bolt.GetParent())
 					bolt = 1;
+				else if (vector.Distance(m_Bolt.GetPosition(), p.GetPosition()) < 5)
+					bolt = 2;
+				else
+					bolt = 3;
 			}
 			int light = 0;
 			foreach (EntityAI e : items)
@@ -934,6 +937,12 @@ modded class MissionServer
 		Magazine stack = Magazine.Cast(m_Bolt);
 		if (stack)
 			stack.ServerSetAmmoCount(1);
+		// AddChild takes the child's transform as relative to the parent (PlayerBase does the same conversion
+		// for a bolt that hits): one metre above the player's origin, not the world position it was made at.
+		vector rel[4];
+		Math3D.MatrixIdentity4(rel);
+		rel[3] = "0 1 0";
+		m_Bolt.SetTransform(rel);
 		p.AddChild(m_Bolt, -1);
 		Print("DZO-PROBE bolt: " + m_Bolt + " stuck in " + p.GetIdentity().GetName());
 	}
