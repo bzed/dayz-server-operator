@@ -1602,6 +1602,15 @@ verdict "probe: the gear is worn out (worst item at $(pfield gear)%)" $s
 s=1
 waitpf energy -lt 100 && waitpf water -lt 100 && s=0
 verdict "probe: the player has no food and no water (energy $(pfield energy), water $(pfield water))" $s
+s=1
+waitpf bleed -gt 0 && s=0
+verdict "probe: the player is bleeding (bleed $(pfield bleed))" $s
+s=1
+waitpf sick -eq 1 && s=0
+verdict "probe: the player is sick (sick $(pfield sick))" $s
+s=1
+waitpf heat -eq 1 && s=0
+verdict "probe: the player has a heatstroke (heat $(pfield heat))" $s
 s=0
 dzo player heal t1 "$id" | grep -q ok || s=1
 waitpf hp -gt 90 || s=1
@@ -1609,6 +1618,22 @@ waitpf blood -gt 4000 || s=1
 waitpf energy -gt 4000 || s=1
 waitpf water -gt 4000 || s=1
 verdict "player heal restores health and fills food and water (hp $(pfield hp), blood $(pfield blood), energy $(pfield energy), water $(pfield water))" $s
+s=0
+waitpf bleed -eq 0 || s=1
+waitpf sick -eq 0 || s=1
+waitpf heat -eq 0 || s=1
+verdict "player heal stops the bleeding, cures the disease and the heatstroke (bleed $(pfield bleed), sick $(pfield sick), heat $(pfield heat))" $s
+# A bolt stuck in the player, without a bleeding source: vanilla drops the bolts only when the last bleeding
+# source goes, so this one stays until the heal drops it.
+touch "$tree/profiles/dzo_probe/bolt"
+s=1
+waitpf arrows -eq 1 && waitpf bolt -eq 1 && s=0
+verdict "probe: a bolt is stuck in the player (arrows $(pfield arrows), bolt $(pfield bolt))" $s
+s=0
+dzo player heal t1 "$id" | grep -q ok || s=1
+waitpf arrows -eq 0 || s=1
+waitpf bolt -eq 2 || s=1
+verdict "player heal drops a stuck bolt to the ground (arrows $(pfield arrows), bolt $(pfield bolt))" $s
 s=0
 dzo player fixgear t1 "$id" | grep -q ok || s=1
 waitpf gear -eq 100 || s=1

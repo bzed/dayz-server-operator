@@ -166,7 +166,7 @@ func newPlayerCmd() *cobra.Command {
 		}
 		return c
 	}
-	heal := simple("heal", "Heal a player: health, blood, shock, bones, bleeding, diseases, food and water", (*apiclient.Client).Heal, false)
+	heal := simple("heal", "Heal a player: health, blood, shock, bones, bleeding, diseases, heatstroke, food and water; a stuck bolt falls to the ground", (*apiclient.Client).Heal, false)
 	fixgear := simple("fixgear", "Repair everything a player carries and wears", (*apiclient.Client).FixGear, false)
 	kill := simple("kill", "Kill a player", (*apiclient.Client).Kill, true)
 

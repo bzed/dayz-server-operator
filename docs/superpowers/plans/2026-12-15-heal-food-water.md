@@ -76,3 +76,78 @@ The only check against the game is `scripts/test-client.sh` with the probe mod
 - `make check` in the dzo repository must pass. `make docs` must pass.
 - Not by the implementer: building and signing the PBO and `make test-client` (needs DayZ; run after the
   review). Do not push, do not open pull requests.
+
+## Part 2: heatstroke, bolts, bleeding (2026-12-15)
+
+Checked against the vanilla 1.30 scripts:
+
+- **Diseases.** Every disease modifier except heatstroke activates from an agent (`GetSingleAgentCount`):
+  cold, influenza, pneumonia, cholera, salmonella, poisoning, brain, wound infection, contamination 1-3,
+  heavy metal, irritated eyes, silicosis. `m_AgentPool.RemoveAllAgents()` plus
+  `GetModifiersManager().ResetAll()` cures them. Broken legs and arms go with the modifiers
+  (`BrokenLegsMdfr` sets `NO_BROKEN_LEGS` on deactivate) and the zone health. No change.
+- **Heatstroke is not cured.** `HeatStrokePhase1..4Mdfr` activate on `GetThermalBiasHandler().Get() > 0`
+  (stage thresholds 0, 0.4, 0.6, 0.85). `DZOAdminHeal()` saves the thermal bias and puts it back after
+  `ResetAllStats()` (copied from the Cupid's bolt code), so the heatstroke comes back on the next modifier
+  tick. Fix: stop saving and restoring the thermal bias. `ResetAllStats()` sets it to its initial `0.0`
+  (`PlayerStatsPCO`, `THERMAL_BIAS` range -1..1, init 0). Keep heat buffer and heat comfort (the environment).
+- **Bleeding.** `m_BleedingManagerServer.RemoveAllSources()` already removes every source and clears the
+  bleeding bits. Note: `BleedingSourcesManagerServer.RemoveBleedingSource()` can insert `WOUND_AGENT`
+  (infection chance), so `RemoveAllAgents()` must stay *after* `RemoveAllSources()`; it does now. Add a
+  comment that says so. Verify with a test (below).
+- **Bolts.** `ArrowManagerBase.DropAllArrows()` unparents every stuck bolt and places it on the surface
+  where it is. Vanilla calls it from `PlayerBase.OnBleedingSourceRemoved()` only when the last bleeding
+  source goes, so a bolt in a player who does not bleed (bandaged) stays stuck. Fix: after
+  `RemoveAllSources()`, `ArrowManagerBase arrows = GetArrowManager(); if (arrows) arrows.DropAllArrows();`.
+  Do not use `ClearArrows()` (it deletes them). The bolts stay on the ground as normal items.
+
+### Mod changes (`Players.c`)
+
+1. Remove the `thermalBias` save and restore. Comment: heal cures heatstroke, the bias starts again at 0.
+2. Drop all bolts after removing the bleeding sources.
+3. Comment the order: `RemoveAllAgents()` after `RemoveAllSources()`, because removing a source can infect.
+4. Rewrite the comment above `DZOAdminHeal()`. The version stays `0.11.2` (not released); extend the README
+   0.11.2 paragraph (heatstroke cured, bolts fall to the ground, bleeding stops).
+
+### Probe and live test (write first)
+
+Probe (`DZOClientProbe.c`), all server side, null-check every manager:
+
+- `hurt` also: adds one bleeding source (look up a valid selection name in the `RegisterBleedingZoneEx`
+  calls of the vanilla `BleedingSourcesManagerBase` and its subclasses, then
+  `p.GetBleedingManagerServer().AttemptAddBleedingSourceBySelection(<name>)`); inserts an agent
+  (`p.InsertAgent(eAgents.INFLUENZA, <amount above the activation threshold>)`, check the signature);
+  sets `p.GetThermalBiasHandler().Set(0.5)` (heatstroke stage 2; not 0.85 or more, stage 4 makes the
+  player unconscious).
+- New trigger file `$profile:dzo_probe/bolt`: creates an `Ammo_HuntingBolt` at the player, sets its
+  quantity to 1, and sticks it into the player with `p.AddChild(bolt, -1)` (`Bolt_Base.EEParentedTo`
+  registers it with the arrow manager). No bleeding source. The probe keeps a reference to the bolt.
+- New fields on the player line, after `water=` and before `alive=`:
+  `bleed=<GetBleedingSourceCount()> sick=<0|1: any agent count > 0; find the PlayerBase or PlayerAgentPool
+  call that gives the agents> heat=<0|1: any of MDF_HEAT_STROKE1..4 active>
+  arrows=<GetArrowManager().GetArrowsCount()> bolt=<0: no probe bolt, 1: stuck (has a parent), 2: on the
+  ground (exists, no parent)>`. All values are non-negative integers (`pfield` reads `[0-9]*`). Do not add
+  the raw thermal bias: it can go negative. Update the header comment.
+
+`scripts/test-client.sh`, the heal block:
+
+- After `hurt`: verdicts that `bleed -gt 0`, `sick -eq 1`, `heat -eq 1` (use `waitpf`; the modifiers tick
+  every few seconds).
+- After the heal: `bleed -eq 0`, `sick -eq 0`, `heat -eq 0` in addition to the existing checks, with the
+  values in the verdict text.
+- Then, before fix gear: `touch "$tree/profiles/dzo_probe/bolt"`, verdict `arrows -eq 1` and `bolt -eq 1`,
+  `dzo player heal`, verdict `arrows -eq 0` and `bolt -eq 2` ("player heal drops a stuck bolt to the
+  ground"). This path has no bleeding source, so it proves the explicit `DropAllArrows()`.
+
+### Docs
+
+Name heatstroke, all diseases, bleeding and stuck bolts (they fall to the ground) wherever heal's effect is
+listed: `docs/admin-map.rst`, `docs/cli.rst`, `docs/api.rst`, the CLI help in `cmd/dzo/player.go`, the web
+tooltip in `internal/web/templates/fragments.html`, the API client comment, the mod README. Keep the lists
+short.
+
+### Commits
+
+New commits on the existing `fix/heal-food-water` branches (do not amend): mod
+`mod: heal cures heatstroke and drops stuck bolts`, dzo `fix: heal cures heatstroke and drops stuck bolts`
+(probe, test-client.sh, docs, this plan, the submodule pointer).

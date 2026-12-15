@@ -364,7 +364,8 @@ Acting
        the address itself; ``{}`` without databases or address
    * - ``POST /instances/<i>/players/<steamid>/heal``, ``.../fixgear``, ``.../kill``
      - ``operator``
-     - heal the player (food and water are filled too), repair everything they carry and wear, or kill them (no body). Each fails for a player who is not online, and heal and fix gear for a dead one
+     - heal the player (the diseases and the heatstroke are cured, the bleeding stops, food and water are filled,
+       and a bolt that is stuck in them falls to the ground), repair everything they carry and wear, or kill them (no body). Each fails for a player who is not online, and heal and fix gear for a dead one
    * - ``POST /instances/<i>/players/<steamid>/teleport`` ``{"x", "z", "y"?}`` or ``{"to_steam_id"}``
      - ``operator``
      - teleport; without ``y`` the player lands on the surface

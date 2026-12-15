@@ -264,7 +264,7 @@
   </div>{{end}}
   {{if .Can.Help}}<div class="grp"><span class="gname">Help</span>
     <span>
-      {{if .Can.Heal}}<button hx-post="{{$base}}/heal" hx-target="#panel-flash" title="Health, blood, shock, bones, bleeding, diseases, food and water"><i class="fa fa-medkit" aria-hidden="true"></i>Heal</button>{{end}}
+      {{if .Can.Heal}}<button hx-post="{{$base}}/heal" hx-target="#panel-flash" title="Health, blood, shock, bones, bleeding, diseases, heatstroke, food and water; a stuck bolt falls to the ground"><i class="fa fa-medkit" aria-hidden="true"></i>Heal</button>{{end}}
       {{if .Can.FixGear}}<button hx-post="{{$base}}/fixgear" hx-target="#panel-flash" title="Repair everything the player carries and wears"><i class="fa fa-wrench" aria-hidden="true"></i>Fix gear</button>{{end}}
     </span>
   </div>{{end}}
