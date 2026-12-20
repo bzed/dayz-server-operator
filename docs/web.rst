@@ -311,6 +311,12 @@ Instance
    actions open directly under the player or vehicle they apply to. An open panel stays while the list
    refreshes: the refresh waits for it, and one that was already on its way is dropped. The same applies
    while a panel loads.
+
+   The address of the page can name one vehicle: ``#vehicle-<id>`` opens the list at that vehicle. The
+   page scrolls to the row, highlights it for a few seconds and opens its actions. The vehicle menu of
+   the map has this link (see :doc:`admin-map`). When the list does not report the vehicle, the page
+   shows the note ``This vehicle is no longer reported.``
+
    The vehicle list also shows who drove each vehicle last. The name
    links to that player, and the Steam ID is in the tooltip. It shows the
    time as "3d 0h ago" with the exact time (UTC) in the tooltip. Only the driver's

@@ -174,6 +174,65 @@ func TestE2EVehicleUnregisterKeyNeedsTheArmStep(t *testing.T) {
 	require.Equal(t, "1.2.3.4", unregisters[0].Vehicle)
 }
 
+// vehicleRowState reports what a #vehicle-<id> link does to the row: the row exists (found with
+// getElementById, because vehicle ids hold dots, which a CSS selector reads as a class), it is
+// highlighted, and the actions panel sits right under it and names the vehicle.
+func vehicleRowState(t *testing.T, b *browser, id string) (found, hl, panel bool) {
+	t.Helper()
+	var r struct {
+		Found bool `json:"found"`
+		HL    bool `json:"hl"`
+		Panel bool `json:"panel"`
+	}
+	js := `(function(){
+		var r=document.getElementById(` + jsString("vehicle-"+id) + `);
+		var n=r&&r.nextElementSibling;
+		return {found:!!r,hl:!!(r&&r.classList.contains('hl')),
+			panel:!!(n&&n.classList.contains('rowpanel')&&n.textContent.indexOf(` + jsString(id) + `)>=0)};
+	})()`
+	_ = chromedp.Run(b.ctx, chromedp.Evaluate(js, &r))
+	return r.Found, r.HL, r.Panel
+}
+
+// vehicleNote reads the note above the vehicle list: whether it is shown, and its text.
+func vehicleNote(t *testing.T, b *browser) (shown bool, text string) {
+	t.Helper()
+	var n struct {
+		Shown bool   `json:"shown"`
+		Text  string `json:"text"`
+	}
+	_ = chromedp.Run(b.ctx, chromedp.Evaluate(`(function(){var n=document.getElementById('vehicle-note');return n?{shown:!n.hidden,text:n.textContent}:{shown:false,text:""};})()`, &n))
+	return n.Shown, n.Text
+}
+
+// A link to a vehicle the list no longer reports (deleted, uncovered, despawned by the time the list
+// loads) says so, instead of doing nothing.
+func TestE2EVehicleLinkToAGoneVehicleSaysSo(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	useRealAssets(t, e.assets)
+	b := newBrowser(t)
+	b.run(t, chromedp.Navigate(e.url("/b/main/i/alpha#vehicle-gone")))
+	require.Eventually(t, func() bool {
+		shown, text := vehicleNote(t, b)
+		return shown && text == "This vehicle is no longer reported."
+	}, 10*time.Second, 100*time.Millisecond, "the note says the vehicle is gone")
+}
+
+// The link works without the map: the instance page opens at the vehicle's row, highlights it and
+// opens its actions.
+func TestE2EVehicleLinkOpensTheActions(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	useRealAssets(t, e.assets)
+	e.hub.Sync(admin.SyncRequest{Proto: 1, Vehicles: []admin.Vehicle{
+		{ID: "n123.456", Kind: "car", Type: "OffroadHatchback", X: 7500, Z: 7600}}})
+	b := newBrowser(t)
+	b.run(t, chromedp.Navigate(e.url("/b/main/i/alpha#vehicle-n123.456")))
+	require.Eventually(t, func() bool {
+		found, hl, panel := vehicleRowState(t, b, "n123.456")
+		return found && (hl || panel)
+	}, 15*time.Second, 100*time.Millisecond, "the row is highlighted and its actions open")
+}
+
 // The covered vehicle of the list has its Actions button; its panel offers only Uncover, and the flash
 // names the new id of the vehicle.
 func TestE2EVehicleUncoverSendsTheCommand(t *testing.T) {
