@@ -118,6 +118,8 @@ type Vehicle struct {
 	Occupants   []string `json:"occupants"`
 	Owner       string   `json:"owner,omitempty"`        // DayZ Expansion: the name on the key chain
 	Covered     Flag     `json:"covered,omitempty"`      // DayZ Expansion: stored under a cover; only class and place are known
+	Locked      Flag     `json:"locked,omitempty"`       // DayZ Expansion (feature vehicle_keys): the vehicle is locked
+	Keyed       Flag     `json:"keyed,omitempty"`        // DayZ Expansion (feature vehicle_keys): a key is paired with it
 	Stored      Flag     `json:"stored,omitempty"`       // DayZ Expansion: stored in the virtual garage, not in the world
 	StoredBy    string   `json:"stored_by,omitempty"`    // DayZ Expansion: the BI GUID (the hashed Steam ID, PlayerIdentity.GetId()) of the player whose garage holds it
 	TerritoryID int      `json:"territory_id,omitempty"` // DayZ Expansion: the territory of the garage (0 = none)
@@ -152,6 +154,11 @@ const FeatureDriver = "driver"
 
 // FeatureGarage is the hello feature of a mod that reports the vehicles stored in the Expansion virtual garage.
 const FeatureGarage = "garage"
+
+// FeatureVehicleKeys is the hello feature of a mod that reports the Expansion locks and keys of a
+// vehicle and runs uncover, unlock and unregister-key on it. It is present only when DayZ Expansion
+// Vehicles is loaded.
+const FeatureVehicleKeys = "vehicle_keys"
 
 // FeatureBuilders is the hello feature of a mod that sends the object ID (see FeedEvent.OID) of the builds
 // and repairs it reports: without it, a build or a repair names no object and dzo records no builder.
@@ -282,6 +289,9 @@ const (
 	KindVehicleFlip           = "vehicle_flip"
 	KindVehicleMove           = "vehicle_move"
 	KindVehicleDelete         = "vehicle_delete"
+	KindVehicleUncover        = "vehicle_uncover"
+	KindVehicleUnlock         = "vehicle_unlock"
+	KindVehicleUnregisterKey  = "vehicle_unregister_key"
 	KindStoredVehicleRetrieve = "storedvehicle_retrieve"
 	KindStoredVehicleMove     = "storedvehicle_move"
 	KindFlagRaise             = "flag_raise"
