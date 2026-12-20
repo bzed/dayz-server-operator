@@ -330,6 +330,9 @@ section.evidence pre { white-space: pre-wrap; overflow-wrap: anywhere; backgroun
 .vpanel .grp { display: grid; grid-template-columns: 5.5rem minmax(0, 1fr); align-items: center; gap: .25rem .75rem; padding: .4rem 0; border-top: 1px solid var(--line); }
 .vpanel .gname { font: 600 1.05rem/1.2 var(--display); color: var(--muted); }
 .vpanel .grp .keystate { margin: 0 0 .3rem; }
+/* An open arm box makes the group tall: the label stays with the first line instead of the middle. */
+.vpanel .grp.keys { align-items: start; }
+.vpanel .grp.keys .gname { padding-top: .1rem; }
 .vpanel .grp .fa { margin-right: .4em; }
 @media (max-width: 700px) { .vpanel .grp { grid-template-columns: 1fr; } }
 .arm { display: inline-block; vertical-align: top; }
