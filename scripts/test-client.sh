@@ -245,6 +245,27 @@ keys_tests() {
 	unset -f kat
 }
 
+# nokeys_tests: without Expansion the mod has no locks, keys or covers. Its hello does not list vehicle_keys, and
+# dzo refuses uncover, unlock and unregister-key with 409 before it sends the mod a command it cannot run.
+nokeys_tests() {
+	local s tok code car r
+	tok=$(cat "$work/api.token")
+	s=1
+	curl -s -H "Authorization: Bearer $tok" "http://127.0.0.1:$api/api/v1/instances/t1" | jq -e '.hello.mod_version != null and ((.hello.features // []) | index("vehicle_keys") == null)' >/dev/null && s=0
+	verdict "no expansion: the mod does not report vehicle_keys" $s
+	# Any vehicle of the list will do: the feature check comes before the mod is asked.
+	car=$(curl -s -H "Authorization: Bearer $tok" "http://127.0.0.1:$api/api/v1/instances/t1/vehicles" | jq -r '[.[] | select((.stored // false) | not)][0].id // "n1.1"')
+	s=0
+	for r in uncover unlock unregister-key; do
+		code=$(curl -s -o "$work/nokeys.out" -w '%{http_code}' -X POST -H "Authorization: Bearer $tok" "http://127.0.0.1:$api/api/v1/instances/t1/vehicles/$car/$r")
+		if [ "$code" != 409 ] || ! grep -q 'does not report vehicle keys' "$work/nokeys.out"; then
+			echo "$r $car: $code $(cat "$work/nokeys.out")" >&2
+			s=1
+		fi
+	done
+	verdict "no expansion: uncover, unlock and unregister-key are refused with 409 ($car)" $s
+}
+
 # affiliation_tests: the Expansion groups, AI factions and territory owners of the players (needs --expansion and
 # the client player online; $id is their Steam ID). The probe makes two groups without an online owner
 # ("groups") and a territory owned by the probe's GUID ("territory"); dzo then moves the client player through
@@ -1089,6 +1110,8 @@ fi
 if [ "$expansion" = 1 ]; then
 	garage_tests
 	keys_tests
+else
+	nokeys_tests
 fi
 # Stashes are not driven here: a dig action run by hand does not move the item, only a player's does.
 web_tests
