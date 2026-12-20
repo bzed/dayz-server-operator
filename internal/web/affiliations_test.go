@@ -148,7 +148,7 @@ func TestActGroupPostsTheChoice(t *testing.T) {
 	affSync(t, e, allAffFeatures)
 	code, body := e.post("/b/main/i/alpha/players/"+affAlice+"/group", url.Values{"group_id": {"-1"}, "expect": {"7"}}, nil)
 	require.Equal(t, 200, code, body)
-	require.Contains(t, body, "done")
+	require.Contains(t, body, `role="status">ok</`, "the flash shows the message of the mod")
 	require.Eventually(t, func() bool { return e.commandsOf(admin.KindPlayerGroupSet) == 1 }, 10*time.Second, 20*time.Millisecond)
 	cmd := e.commands()[0]
 	require.Equal(t, -1, cmd.GroupID)

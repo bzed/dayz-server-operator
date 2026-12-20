@@ -177,6 +177,7 @@ func playerMapLink(backend, instance, steamID, name string) string {
 type vehiclesView struct {
 	listView[admin.Vehicle]
 	Stored []admin.Vehicle
+	Keys   bool // the mod reports the Expansion locks and keys (feature vehicle_keys): a locked vehicle is marked
 }
 
 func (s *Server) vehiclesFragment(w http.ResponseWriter, r *http.Request) {
@@ -185,6 +186,9 @@ func (s *Server) vehiclesFragment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v := vehiclesView{listView: listView[admin.Vehicle]{Backend: b.Name, Instance: inst, Now: s.now()}}
+	if st, err := c.Status(r.Context(), inst); err == nil {
+		v.Keys = st.Hello.Has(admin.FeatureVehicleKeys)
+	}
 	all, err := c.Vehicles(r.Context(), inst)
 	if err != nil {
 		v.Err = err.Error()
@@ -300,6 +304,7 @@ type vpanelView struct {
 	Backend, Instance string
 	Vehicle           admin.Vehicle
 	Can               can
+	Keys              bool // the mod reports the Expansion locks and keys (feature vehicle_keys)
 	Err               string
 }
 
@@ -310,6 +315,9 @@ func (s *Server) vehiclePanel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v := vpanelView{Backend: b.Name, Instance: inst, Can: canOn(r, inst)}
+	if st, err := c.Status(r.Context(), inst); err == nil {
+		v.Keys = st.Hello.Has(admin.FeatureVehicleKeys)
+	}
 	vehicles, err := c.Vehicles(r.Context(), inst)
 	if err != nil {
 		v.Err = err.Error()
@@ -520,7 +528,11 @@ func (s *Server) act(f actFn) http.HandlerFunc {
 		case !res.OK:
 			s.render(w, "flash", flash{Text: "the game server refused: " + res.Message})
 		default:
-			s.render(w, "flash", flash{OK: true, Text: "done"})
+			text := res.Message // the mod says what it did (uncover names the new id of the vehicle); else the plain "done"
+			if text == "" {
+				text = "done"
+			}
+			s.render(w, "flash", flash{OK: true, Text: text})
 		}
 	}
 }
@@ -592,6 +604,21 @@ func actRepair(r *http.Request, c *apiclient.Client, inst string) (api.ActionRes
 
 func actFlip(r *http.Request, c *apiclient.Client, inst string) (api.ActionResult, error) {
 	return c.Flip(r.Context(), inst, r.PathValue("id"))
+}
+
+// The three actions of an Expansion vehicle with a lock, a key or a cover (feature vehicle_keys): uncover
+// takes the cover off (the vehicle gets a new id), unlock opens it for everyone, unregister-key unpairs the
+// key and removes the lock.
+func actUncover(r *http.Request, c *apiclient.Client, inst string) (api.ActionResult, error) {
+	return c.Uncover(r.Context(), inst, r.PathValue("id"))
+}
+
+func actUnlock(r *http.Request, c *apiclient.Client, inst string) (api.ActionResult, error) {
+	return c.Unlock(r.Context(), inst, r.PathValue("id"))
+}
+
+func actUnregisterKey(r *http.Request, c *apiclient.Client, inst string) (api.ActionResult, error) {
+	return c.UnregisterKey(r.Context(), inst, r.PathValue("id"))
 }
 
 func actMoveVehicle(r *http.Request, c *apiclient.Client, inst string) (api.ActionResult, error) {

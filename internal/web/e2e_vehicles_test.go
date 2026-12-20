@@ -6,6 +6,7 @@
 package web
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -91,4 +92,115 @@ func TestE2EVehicleWithCrewCannotBeDeleted(t *testing.T) {
 	require.Zero(t, b.count(vehiclePanel+` button[hx-post$="/delete"]`), "no Delete button that posts")
 	require.True(t, b.disabled(vehiclePanel+` button.danger`), "the Delete button is disabled")
 	require.Contains(t, b.textOf(vehiclePanel+` strong.warn`), "1 player inside")
+}
+
+// armOpen reports whether the details element of the arm at sel is open.
+func (b *browser) armOpen(sel string) bool {
+	var open bool
+	_ = chromedp.Run(b.ctx, chromedp.Evaluate(`(document.querySelector(`+jsString(sel)+`)||{}).open === true`, &open))
+	return open
+}
+
+// noCommandOf checks for a short time that no command of a kind went to the mod: the arm step must not send
+// anything before its danger button.
+func noCommandOf(t *testing.T, e *env, kind string) {
+	t.Helper()
+	require.Never(t, func() bool { return e.commandsOf(kind) > 0 }, 300*time.Millisecond, 20*time.Millisecond,
+		"the arm step sends a %s command before its danger button", kind)
+}
+
+// The unlock of a locked vehicle is not one click: "Unlock…" opens a box that names the owner and the
+// consequence, and only "Unlock now" sends the command. "Keep locked" closes the box and sends nothing.
+func TestE2EVehicleUnlockNeedsTheArmStep(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	useRealAssets(t, e.assets)
+	e.hub.Sync(admin.SyncRequest{Proto: 1, Hello: true, Features: []string{admin.FeatureVehicleKeys}, Vehicles: []admin.Vehicle{
+		{ID: "1.2.3.4", Kind: "car", Type: "OffroadHatchback", Owner: "Bob", Locked: admin.Flag(true), Keyed: admin.Flag(true)}}})
+	defer e.answerCommands(true, "done")()
+	b := newBrowser(t)
+	b.openVehiclePanel(t, e)
+	arm := vehiclePanel + ` details.arm:not(.final)`
+
+	// "Unlock…" opens the box; the open box names the owner, and no command goes out.
+	b.clickUntil(t, arm+` summary`, func() bool { return b.armOpen(arm) })
+	require.Contains(t, b.textOf(arm), "Bob", "the open box names the owner")
+	noCommandOf(t, e, admin.KindVehicleUnlock)
+
+	// "Keep locked" closes the box; still no command.
+	b.clickUntil(t, arm+` button[data-disarm]`, func() bool { return !b.armOpen(arm) })
+	noCommandOf(t, e, admin.KindVehicleUnlock)
+
+	// Opening it again and clicking "Unlock now" sends exactly one command, for this vehicle.
+	b.clickUntil(t, arm+` summary`, func() bool { return b.armOpen(arm) })
+	b.clickUntil(t, arm+` button[hx-post$="/unlock"]`, func() bool { return e.commandsOf(admin.KindVehicleUnlock) == 1 })
+	require.Eventually(t, func() bool { return b.textOf("#panel-flash") != "" }, 10*time.Second, 50*time.Millisecond, "the result shows in the panel")
+	var unlocks []admin.Command
+	for _, c := range e.commands() {
+		if c.Kind == admin.KindVehicleUnlock {
+			unlocks = append(unlocks, c)
+		}
+	}
+	require.Len(t, unlocks, 1, "exactly one unlock command: %+v", e.commands())
+	require.Equal(t, "1.2.3.4", unlocks[0].Vehicle)
+}
+
+// The unregister of the key needs the arm step too, and its box says that it cannot be undone.
+func TestE2EVehicleUnregisterKeyNeedsTheArmStep(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	useRealAssets(t, e.assets)
+	e.hub.Sync(admin.SyncRequest{Proto: 1, Hello: true, Features: []string{admin.FeatureVehicleKeys}, Vehicles: []admin.Vehicle{
+		{ID: "1.2.3.4", Kind: "car", Type: "OffroadHatchback", Owner: "Bob", Locked: admin.Flag(true), Keyed: admin.Flag(true)}}})
+	defer e.answerCommands(true, "done")()
+	b := newBrowser(t)
+	b.openVehiclePanel(t, e)
+	arm := vehiclePanel + ` details.arm.final`
+
+	b.clickUntil(t, arm+` summary`, func() bool { return b.armOpen(arm) })
+	require.Contains(t, b.textOf(arm), "This cannot be undone.", "the box says what it takes away")
+	noCommandOf(t, e, admin.KindVehicleUnregisterKey)
+
+	b.clickUntil(t, arm+` button[data-disarm]`, func() bool { return !b.armOpen(arm) })
+	noCommandOf(t, e, admin.KindVehicleUnregisterKey)
+
+	b.clickUntil(t, arm+` summary`, func() bool { return b.armOpen(arm) })
+	b.clickUntil(t, arm+` button[hx-post$="/unregister-key"]`, func() bool { return e.commandsOf(admin.KindVehicleUnregisterKey) == 1 })
+	var unregisters []admin.Command
+	for _, c := range e.commands() {
+		if c.Kind == admin.KindVehicleUnregisterKey {
+			unregisters = append(unregisters, c)
+		}
+	}
+	require.Len(t, unregisters, 1, "exactly one unregister command: %+v", e.commands())
+	require.Equal(t, "1.2.3.4", unregisters[0].Vehicle)
+}
+
+// The covered vehicle of the list has its Actions button; its panel offers only Uncover, and the flash
+// names the new id of the vehicle.
+func TestE2EVehicleUncoverSendsTheCommand(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	useRealAssets(t, e.assets)
+	e.hub.Sync(admin.SyncRequest{Proto: 1, Hello: true, Features: []string{admin.FeatureVehicleKeys}, Vehicles: []admin.Vehicle{
+		{ID: "c1.2.3", Kind: "car", Type: "Sedan_02", Covered: admin.Flag(true)}}})
+	defer e.answerCommands(true, "uncovered as n9.9")()
+	b := newBrowser(t)
+
+	const btn = `button[hx-get$="/vehicles/c1.2.3/panel"]`
+	b.run(t, chromedp.Navigate(e.url("/b/main/i/alpha")),
+		chromedp.Poll(`document.querySelector(`+jsString(btn)+`) !== null`, nil))
+	require.Eventually(t, func() bool {
+		if b.count(vehiclePanel) == 1 {
+			return true
+		}
+		_ = chromedp.Run(b.ctx, chromedp.Evaluate(`(document.querySelector(`+jsString(btn)+`)||{click:function(){}}).click()`, nil))
+		return false
+	}, 15*time.Second, 300*time.Millisecond, "the vehicle panel opens")
+	require.Contains(t, b.textOf(vehiclePanel), "The cover holds a Sedan_02", "the panel names the cover")
+	require.Zero(t, b.count(vehiclePanel+` button[hx-post$="/flip"]`), "a covered vehicle is not flipped")
+
+	b.clickUntil(t, vehiclePanel+` button[hx-post$="/uncover"]`, func() bool { return e.commandsOf(admin.KindVehicleUncover) == 1 })
+	require.Eventually(t, func() bool { return strings.Contains(b.textOf("#panel-flash"), "uncovered as n9.9") }, 10*time.Second, 50*time.Millisecond, "the flash names the new id")
+	cmds := e.commands()
+	require.Len(t, cmds, 1, "one command: %+v", cmds)
+	require.Equal(t, admin.KindVehicleUncover, cmds[0].Kind)
+	require.Equal(t, "c1.2.3", cmds[0].Vehicle)
 }

@@ -90,6 +90,19 @@
     }
   });
 
+  // The arm step of unlock and unregister key: "Keep locked" / "Keep the key" closes the box again and puts
+  // the focus back on its summary, so the keyboard stays where the hand left it.
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest('[data-disarm]');
+    if (!b) return;
+    var d = b.closest('details');
+    if (d) {
+      d.open = false;
+      var s = d.querySelector('summary');
+      if (s) s.focus();
+    }
+  });
+
   // Buttons that open or close a <dialog> (data-dialog="<id>", data-dialog-close). The dialog is modal,
   // so the page behind it cannot be used and Esc closes it.
   document.addEventListener('click', function (e) {
