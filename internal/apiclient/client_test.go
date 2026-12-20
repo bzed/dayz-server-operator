@@ -161,6 +161,25 @@ func TestStoredVehicleActions(t *testing.T) {
 	}
 }
 
+// The three Expansion key actions: they post to the uncover, unlock and unregister-key routes of
+// a mod that reports vehicle_keys. A wrong path or method answers an error, so the check below
+// covers path and method.
+func TestVehicleKeyActions(t *testing.T) {
+	c, hub, _ := setup(t)
+	hub.Sync(admin.SyncRequest{Proto: 1, Hello: true, Features: []string{admin.FeatureVehicleKeys}})
+	defer answer(t, hub, true)()
+	ctx := t.Context()
+	for name, f := range map[string]func() (api.ActionResult, error){
+		"uncover":        func() (api.ActionResult, error) { return c.Uncover(ctx, "alpha", "n1.2") },
+		"unlock":         func() (api.ActionResult, error) { return c.Unlock(ctx, "alpha", "n1.2") },
+		"unregister-key": func() (api.ActionResult, error) { return c.UnregisterKey(ctx, "alpha", "n1.2") },
+	} {
+		r, err := f()
+		require.NoError(t, err, name)
+		assert.True(t, r.OK, "%s: %+v", name, r)
+	}
+}
+
 func TestStream(t *testing.T) {
 	c, hub, _ := setup(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)

@@ -281,6 +281,21 @@ func (c *Client) Flip(ctx context.Context, name, vehicle string) (api.ActionResu
 	return c.action(ctx, http.MethodPost, inst(name)+"/vehicles/"+url.PathEscape(vehicle)+"/flip", nil)
 }
 
+// Uncover takes an Expansion vehicle out from under its cover; it gets a new id.
+func (c *Client) Uncover(ctx context.Context, name, vehicle string) (api.ActionResult, error) {
+	return c.action(ctx, http.MethodPost, inst(name)+"/vehicles/"+url.PathEscape(vehicle)+"/uncover", nil)
+}
+
+// Unlock removes the lock of an Expansion vehicle.
+func (c *Client) Unlock(ctx context.Context, name, vehicle string) (api.ActionResult, error) {
+	return c.action(ctx, http.MethodPost, inst(name)+"/vehicles/"+url.PathEscape(vehicle)+"/unlock", nil)
+}
+
+// UnregisterKey unpair the key of an Expansion vehicle and remove its lock; this cannot be undone.
+func (c *Client) UnregisterKey(ctx context.Context, name, vehicle string) (api.ActionResult, error) {
+	return c.action(ctx, http.MethodPost, inst(name)+"/vehicles/"+url.PathEscape(vehicle)+"/unregister-key", nil)
+}
+
 // MoveVehicle puts a vehicle, with its crew, at a position on the ground.
 func (c *Client) MoveVehicle(ctx context.Context, name, vehicle string, x, z float64) (api.ActionResult, error) {
 	return c.action(ctx, http.MethodPost, inst(name)+"/vehicles/"+url.PathEscape(vehicle)+"/move", map[string]float64{"x": x, "z": z})

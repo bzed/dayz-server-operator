@@ -92,21 +92,6 @@ func reports(h *admin.Hub, feature string) bool {
 	return h.Status().Hello.Has(feature)
 }
 
-// featureReady refuses an edit on an instance whose mod does not report the feature: 503 offline, 409 an old
-// mod or one without the Expansion module.
-func featureReady(w http.ResponseWriter, c *call, feature, what string) bool {
-	st := c.hub.Status()
-	if !st.Connected {
-		fail(w, statusFor(admin.ErrOffline), "%v", admin.ErrOffline)
-		return false
-	}
-	if !st.Hello.Has(feature) {
-		fail(w, http.StatusConflict, "the dzo-admin mod of this instance does not report %s; update it or load the Expansion module", what)
-		return false
-	}
-	return true
-}
-
 // online tells whether the Steam ID is a player of the hub right now.
 func online(h *admin.Hub, steamID string) bool {
 	return slices.ContainsFunc(h.Players(), func(p admin.Player) bool { return p.SteamID == steamID })

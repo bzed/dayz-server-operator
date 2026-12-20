@@ -343,6 +343,9 @@ func (s *Server) Handler() http.Handler {
 	route("POST "+base+"/instances/{instance}/spawn-vehicle", PermSpawn, true, s.spawnVehicle)
 	route("POST "+base+"/instances/{instance}/vehicles/{id}/repair", PermRepair, true, s.repair)
 	route("POST "+base+"/instances/{instance}/vehicles/{id}/flip", PermRepair, true, s.flip)
+	route("POST "+base+"/instances/{instance}/vehicles/{id}/uncover", PermRepair, true, s.uncover)
+	route("POST "+base+"/instances/{instance}/vehicles/{id}/unlock", PermDelete, true, s.unlock)
+	route("POST "+base+"/instances/{instance}/vehicles/{id}/unregister-key", PermDelete, true, s.unregisterKey)
 	route("POST "+base+"/instances/{instance}/vehicles/{id}/move", PermTeleport, true, s.moveVehicle)
 	route("POST "+base+"/instances/{instance}/vehicles/{id}/retrieve", PermTeleport, true, s.retrieveStoredVehicle)
 	route("POST "+base+"/instances/{instance}/vehicles/{id}/spawnmove", PermTeleport, true, s.moveStoredVehicle)
@@ -967,6 +970,33 @@ func (s *Server) flip(w http.ResponseWriter, r *http.Request, c *call) {
 	s.run(w, r, c, cmd, "vehicle_flip", cmd.Vehicle)
 }
 
+// uncover takes an Expansion vehicle out from under its cover; the vehicle gets a new id.
+func (s *Server) uncover(w http.ResponseWriter, r *http.Request, c *call) {
+	if !featureReady(w, c, admin.FeatureVehicleKeys, "vehicle keys") {
+		return
+	}
+	cmd := admin.Command{Kind: admin.KindVehicleUncover, Vehicle: r.PathValue("id")}
+	s.run(w, r, c, cmd, admin.KindVehicleUncover, cmd.Vehicle)
+}
+
+// unlock removes the lock of an Expansion vehicle; the owner's key still locks it again.
+func (s *Server) unlock(w http.ResponseWriter, r *http.Request, c *call) {
+	if !featureReady(w, c, admin.FeatureVehicleKeys, "vehicle keys") {
+		return
+	}
+	cmd := admin.Command{Kind: admin.KindVehicleUnlock, Vehicle: r.PathValue("id")}
+	s.run(w, r, c, cmd, admin.KindVehicleUnlock, cmd.Vehicle)
+}
+
+// unregisterKey unpair the key of an Expansion vehicle and remove its lock; this cannot be undone.
+func (s *Server) unregisterKey(w http.ResponseWriter, r *http.Request, c *call) {
+	if !featureReady(w, c, admin.FeatureVehicleKeys, "vehicle keys") {
+		return
+	}
+	cmd := admin.Command{Kind: admin.KindVehicleUnregisterKey, Vehicle: r.PathValue("id")}
+	s.run(w, r, c, cmd, admin.KindVehicleUnregisterKey, cmd.Vehicle)
+}
+
 type moveVehicleBody struct {
 	X float64 `json:"x"`
 	Z float64 `json:"z"`
@@ -982,19 +1012,25 @@ func (s *Server) moveVehicle(w http.ResponseWriter, r *http.Request, c *call) {
 	s.run(w, r, c, cmd, "vehicle_move", cmd.Vehicle)
 }
 
-// storedVehicleReady refuses a garage action on an instance that cannot carry it out: the mod offline,
-// or one that does not report the vehicles stored in the Expansion virtual garage.
-func storedVehicleReady(w http.ResponseWriter, c *call) bool {
+// featureReady refuses an action on an instance whose mod cannot carry it out: 503 offline, 409 an old
+// mod or one without the Expansion module.
+func featureReady(w http.ResponseWriter, c *call, feature, what string) bool {
 	st := c.hub.Status()
 	if !st.Connected {
 		fail(w, statusFor(admin.ErrOffline), "%v", admin.ErrOffline)
 		return false
 	}
-	if !st.Hello.Has(admin.FeatureGarage) {
-		fail(w, http.StatusConflict, "the dzo-admin mod of this instance does not report the garage; update it")
+	if !st.Hello.Has(feature) {
+		fail(w, http.StatusConflict, "the dzo-admin mod of this instance does not report %s; update it", what)
 		return false
 	}
 	return true
+}
+
+// storedVehicleReady refuses a garage action on an instance that cannot carry it out: the mod offline,
+// or one that does not report the vehicles stored in the Expansion virtual garage.
+func storedVehicleReady(w http.ResponseWriter, c *call) bool {
+	return featureReady(w, c, admin.FeatureGarage, "the garage")
 }
 
 type storedVehicleBody struct {
