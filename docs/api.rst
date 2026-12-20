@@ -400,7 +400,7 @@ Acting
        vehicle gets a new id, and the result message names it: ``uncovered as <new id>``. The mod answers ``422`` with
        ``the vehicle is not covered`` for a vehicle without a cover, and with ``the cover could not be restored`` when the
        restore fails. Answers ``409``
-       ``the dzo-admin mod of this instance does not report vehicle keys; update it`` when the mod's hello lacks the
+       ``the dzo-admin mod of this instance does not report vehicle keys; update it or load the Expansion module`` when the mod's hello lacks the
        ``vehicle_keys`` feature, so an old mod is never sent a command it cannot run; ``503`` when the mod is not connected.
        Needs dzo-admin 0.12.0
    * - ``POST /instances/<i>/vehicles/<id>/unlock``

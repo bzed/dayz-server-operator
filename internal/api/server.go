@@ -988,7 +988,7 @@ func (s *Server) unlock(w http.ResponseWriter, r *http.Request, c *call) {
 	s.run(w, r, c, cmd, admin.KindVehicleUnlock, cmd.Vehicle)
 }
 
-// unregisterKey unpair the key of an Expansion vehicle and remove its lock; this cannot be undone.
+// unregisterKey unpairs the key of an Expansion vehicle and removes its lock; this cannot be undone.
 func (s *Server) unregisterKey(w http.ResponseWriter, r *http.Request, c *call) {
 	if !featureReady(w, c, admin.FeatureVehicleKeys, "vehicle keys") {
 		return
@@ -1021,7 +1021,7 @@ func featureReady(w http.ResponseWriter, c *call, feature, what string) bool {
 		return false
 	}
 	if !st.Hello.Has(feature) {
-		fail(w, http.StatusConflict, "the dzo-admin mod of this instance does not report %s; update it", what)
+		fail(w, http.StatusConflict, "the dzo-admin mod of this instance does not report %s; update it or load the Expansion module", what)
 		return false
 	}
 	return true
@@ -1030,7 +1030,16 @@ func featureReady(w http.ResponseWriter, c *call, feature, what string) bool {
 // storedVehicleReady refuses a garage action on an instance that cannot carry it out: the mod offline,
 // or one that does not report the vehicles stored in the Expansion virtual garage.
 func storedVehicleReady(w http.ResponseWriter, c *call) bool {
-	return featureReady(w, c, admin.FeatureGarage, "the garage")
+	st := c.hub.Status()
+	if !st.Connected {
+		fail(w, statusFor(admin.ErrOffline), "%v", admin.ErrOffline)
+		return false
+	}
+	if !st.Hello.Has(admin.FeatureGarage) {
+		fail(w, http.StatusConflict, "the dzo-admin mod of this instance does not report the garage; update it")
+		return false
+	}
+	return true
 }
 
 type storedVehicleBody struct {
