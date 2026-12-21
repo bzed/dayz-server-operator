@@ -1,3 +1,16 @@
+dayz-server-operator (0.12.0-1) trixie; urgency=medium
+
+  * Vehicles: the Expansion vehicles have three key actions, in the API,
+    the CLI and the web vehicle list. Uncover takes a vehicle out from
+    under its cover; the vehicle gets a new id. Unlock removes the lock
+    and the key still locks the vehicle again. Unregister-key unpairs the
+    key and removes the lock; it cannot be undone. The map opens the
+    actions of a vehicle. This needs dzo-admin 0.12.0.
+  * Web: the table of the stored vehicles sorts by its headers.
+  * dzo-admin 0.12.0 changes the packaged PBO.
+
+ -- Bernd Zeimetz <bernd@bzed.de>  Mon, 21 Dec 2026 21:14:46 +0100
+
 dayz-server-operator (0.11.2-1) trixie; urgency=medium
 
   * Player heal: the heal action (dzo player heal, the API and the web
