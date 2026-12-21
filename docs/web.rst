@@ -330,10 +330,14 @@ Instance
 
    Click a column header to sort a table in the browser. A second click on the same header reverses
    the order. Until you click a header, the vehicle table sorts by owner, then class, and the player
-   and base tables sort by name. The table keeps the chosen order when it refreshes.
+   and base tables sort by name. The table of stored vehicles sorts by class. Each table keeps the
+   chosen order when it refreshes. Sorting the stored table does not sort the vehicle table.
+
    The player table sorts by Name, Health and Ping. The vehicle table sorts by Class, Kind, Health,
    Fuel, Owner, Last driver, Last driven and Crew. The base table sorts by Name, Player, When, Kind
-   and State. Position and Actions do not sort.
+   and State. The table of stored vehicles sorts by Class, Position, Stored by, Owners and Note.
+   Its Position column sorts by X, then by Z, as numbers. Position does not sort in the player,
+   vehicle and base tables, and the Actions column does not sort in any table.
 
    "Last driven" sorts by the time of the drive. A vehicle with "not since" has no drive, so it sorts
    as older than every driven vehicle. The "not since" vehicles sort among themselves by the date dzo

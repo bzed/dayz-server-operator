@@ -133,6 +133,96 @@ func TestE2EVehicleTableSortsByLastDriven(t *testing.T) {
 	require.Equal(t, "Car30m,Car5h,Car3d,CarNewNever,CarNever", got, "descending by time, never driven last")
 }
 
+// The table of the stored vehicles sorts by class before anyone clicks a header, and a click reverses
+// it or sorts by another column. Its order stays its own: the live table in the same poll keeps its
+// order and its own aria-sort, and a refresh of the fragment does not drop the chosen order.
+func TestE2EStoredVehicleTableSorts(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	useRealAssets(t, e.assets)
+	e.hub.Sync(admin.SyncRequest{Proto: 1, Vehicles: []admin.Vehicle{
+		{ID: "live1", Kind: "car", Type: "ZetaLive", Health: 0.5, Fuel: 0.5},
+		{ID: "live2", Kind: "car", Type: "AlphaLive", Health: 0.5, Fuel: 0.5},
+		// The class order (Alpha, Mid, Zed) differs from the position order (900/50, 1000/100,
+		// 1000/200). A plain text sort of the positions gives a third, wrong order: "1000" sorts
+		// before "900" as text.
+		{ID: "g1", Type: "AlphaGarage", Stored: true, X: 1000, Z: 200},
+		{ID: "g2", Type: "MidGarage", Stored: true, X: 900, Z: 50},
+		{ID: "g3", Type: "ZedGarage", Stored: true, X: 1000, Z: 100},
+	}})
+	b := newBrowser(t)
+	const poll = `[data-poll][hx-get$='/vehicles']`
+	const stored = poll + ` table[data-sort-key='stored']`
+	const live = poll + ` table[data-sort-default]`
+	orderOf := func(sel string) string {
+		return `Array.from(document.querySelectorAll("` + sel + ` tbody tr")).map(function (r) { return r.cells[0].textContent.trim(); }).join(",")`
+	}
+	ariaOf := func(sel, header string) string {
+		return `Array.from(document.querySelectorAll("` + sel + ` thead th")).find(function (h) { return h.textContent === "` + header + `"; }).getAttribute("aria-sort")`
+	}
+	clickHeader := func(sel, header string) string {
+		return `Array.from(document.querySelectorAll("` + sel + ` thead th")).find(function (h) { return h.textContent === "` + header + `"; }).click()`
+	}
+	var storedOrder, liveOrder, storedAria, liveAria string
+	// Before a click: the stored table is in class order, its Class header marked ascending; the live
+	// table is in class order too (its owner column is empty), with its Owner header marked.
+	b.run(t,
+		chromedp.Navigate(e.url("/b/main/i/alpha")),
+		chromedp.Poll(`document.querySelectorAll("`+live+` tbody tr").length === 2 && document.querySelectorAll("`+stored+` tbody tr").length === 3 && document.querySelector("`+stored+` thead th").getAttribute("aria-sort") === "ascending"`, nil),
+		chromedp.Evaluate(orderOf(stored), &storedOrder),
+		chromedp.Evaluate(orderOf(live), &liveOrder),
+		chromedp.Evaluate(ariaOf(live, "Owner"), &liveAria),
+	)
+	require.Equal(t, "AlphaGarage,MidGarage,ZedGarage", storedOrder, "the stored table is in class order before a click")
+	require.Equal(t, "AlphaLive,ZetaLive", liveOrder, "the live table sorts by owner, then class")
+	require.Equal(t, "ascending", liveAria, "the live table marks its own sorted column")
+	// A click on the stored Class header reverses the stored table only.
+	b.run(t,
+		chromedp.Evaluate(clickHeader(stored, "Class"), nil),
+		chromedp.Evaluate(orderOf(stored), &storedOrder),
+		chromedp.Evaluate(orderOf(live), &liveOrder),
+		chromedp.Evaluate(ariaOf(stored, "Class"), &storedAria),
+		chromedp.Evaluate(ariaOf(live, "Owner"), &liveAria),
+	)
+	require.Equal(t, "ZedGarage,MidGarage,AlphaGarage", storedOrder, "a click reverses the class order")
+	require.Equal(t, "descending", storedAria, "the reversed column is marked descending")
+	require.Equal(t, "AlphaLive,ZetaLive", liveOrder, "the live table keeps its order")
+	require.Equal(t, "ascending", liveAria, "the live table keeps its own aria-sort")
+	// A click on the stored Position header sorts by X, then Z, as numbers.
+	b.run(t,
+		chromedp.Evaluate(clickHeader(stored, "Position"), nil),
+		chromedp.Evaluate(orderOf(stored), &storedOrder),
+		chromedp.Evaluate(orderOf(live), &liveOrder),
+		chromedp.Evaluate(ariaOf(stored, "Position"), &storedAria),
+		chromedp.Evaluate(ariaOf(live, "Owner"), &liveAria),
+	)
+	require.Equal(t, "MidGarage,ZedGarage,AlphaGarage", storedOrder, "Position sorts 900/50, 1000/100, 1000/200 as numbers")
+	require.Equal(t, "ascending", storedAria)
+	require.Equal(t, "AlphaLive,ZetaLive", liveOrder, "the live table keeps its order")
+	require.Equal(t, "ascending", liveAria, "the live table keeps its own aria-sort")
+	// A refresh of the fragment replaces both tables. The stored table keeps its Position order and
+	// the live table its own. htmx.trigger(elt, "load") does nothing after the first load in htmx 2,
+	// so the refresh goes through htmx.ajax with the polling element as source and target.
+	b.run(t, chromedp.Evaluate(`document.querySelector("`+stored+`").dzoRefreshMark = true`, nil))
+	refresh := `(function () {
+		var elt = document.querySelector("` + poll + `");
+		htmx.ajax("GET", elt.getAttribute("hx-get"), {source: elt, target: elt});
+	})()`
+	b.run(t, chromedp.Evaluate(refresh, nil))
+	b.run(t, chromedp.Poll(`(function () {
+		var t = document.querySelector("`+stored+`");
+		if (!t || t.dzoRefreshMark) return false;
+		return Array.from(t.tBodies[0].rows).map(function (r) { return r.cells[0].textContent.trim(); }).join(",") === "MidGarage,ZedGarage,AlphaGarage";
+	})()`, nil))
+	b.run(t,
+		chromedp.Evaluate(orderOf(stored), &storedOrder),
+		chromedp.Evaluate(orderOf(live), &liveOrder),
+		chromedp.Evaluate(ariaOf(live, "Owner"), &liveAria),
+	)
+	require.Equal(t, "MidGarage,ZedGarage,AlphaGarage", storedOrder, "the stored table keeps its Position order after a refresh")
+	require.Equal(t, "AlphaLive,ZetaLive", liveOrder, "the live table keeps its own order after a refresh")
+	require.Equal(t, "ascending", liveAria, "the live table keeps its own aria-sort after a refresh")
+}
+
 // The base table sorts by the name of the base before anyone clicks a header, and a click reverses it.
 func TestE2EBasesTableSortsByName(t *testing.T) {
 	e := newEnv(t, api.RoleAdmin)
