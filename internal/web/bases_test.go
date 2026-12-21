@@ -308,6 +308,6 @@ func TestDestroyPostsConfirm(t *testing.T) {
 	cmd := e.commands()[0]
 	require.Equal(t, baseFlag, cmd.Flag)
 	require.Equal(t, "Bob's Keep", cmd.Text, "the confirmation reaches the API as it was typed")
-	// The button that sent it answers with the flash box of the panel.
-	require.Contains(t, body, "done", "the panel reports the command")
+	// The button that sent it answers with the flash box of the panel: the message of the mod names what it is doing.
+	require.Contains(t, body, "destroying 3 objects", "the panel reports the command")
 }

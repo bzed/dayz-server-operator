@@ -90,6 +90,19 @@
     }
   });
 
+  // The arm step of unlock and unregister key: "Keep locked" / "Keep the key" closes the box again and puts
+  // the focus back on its summary, so the keyboard stays where the hand left it.
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest('[data-disarm]');
+    if (!b) return;
+    var d = b.closest('details');
+    if (d) {
+      d.open = false;
+      var s = d.querySelector('summary');
+      if (s) s.focus();
+    }
+  });
+
   // Buttons that open or close a <dialog> (data-dialog="<id>", data-dialog-close). The dialog is modal,
   // so the page behind it cannot be used and Esc closes it.
   document.addEventListener('click', function (e) {
@@ -167,28 +180,49 @@
     if (inp) inp.value = b.getAttribute('data-set');
   });
 
-  // A link to #player-<steamid> (from the events page) lands on that player's row: once the player table
-  // has loaded, the row is scrolled into view and highlighted for a few seconds (or until a click); for a
-  // player who is not online a note says so. The tables are replaced on every poll, so this runs once per
-  // hash, not per poll.
+  // A link to #player-<steamid> (from the events page) or #vehicle-<id> (from the map) lands on that
+  // row: once the table has loaded, the row is scrolled into view and highlighted for a few seconds (or
+  // until a click); for a player who is not online, and for a vehicle the list no longer reports, a note
+  // says so. A vehicle link also opens the actions of its row, as a click on its Actions button would.
+  // The tables are replaced on every poll, so this runs once per hash, not per poll.
+  var jumpKinds = [
+    { prefix: '#player-', host: '[data-poll][hx-get$="/players"]', note: 'player-note', missing: 'This player is not online.', open: false },
+    { prefix: '#vehicle-', host: '[data-poll][hx-get$="/vehicles"]', note: 'vehicle-note', missing: 'This vehicle is no longer reported.', open: true }
+  ];
   var jumped = null;
-  function jumpToPlayer() {
-    var h = location.hash, note = document.getElementById('player-note');
-    if (!note || h.indexOf('#player-') !== 0 || h === jumped || !document.querySelector('[data-poll][hx-get$="/players"] > *')) { return; }
+  function jumpToRow() {
+    var h = location.hash;
+    if (h === jumped) { return; }
+    var kind = null;
+    for (var i = 0; i < jumpKinds.length; i++) {
+      if (h.indexOf(jumpKinds[i].prefix) === 0) { kind = jumpKinds[i]; break; }
+    }
+    if (!kind) { return; }
+    var note = document.getElementById(kind.note);
+    if (!note || !document.querySelector(kind.host + ' > *')) { return; }
     jumped = h;
-    var row = document.getElementById(h.slice(1));
+    // The id goes through getElementById, not a selector: ids hold dots, which a selector reads as a
+    // class. A hash that does not decode names no row, like an id that is not in the list.
+    var id = null;
+    try { id = decodeURIComponent(h.slice(1)); } catch (e) { id = null; }
+    var row = id && document.getElementById(id);
     note.hidden = !!row;
-    note.textContent = row ? '' : 'This player is not online.';
+    note.textContent = row ? '' : kind.missing;
     if (!row || row.tagName !== 'TR') { return; }
     row.scrollIntoView({block: 'center'});
+    if (kind.open) {
+      // The click opens the panel; it comes before the highlight, because any click clears the highlight.
+      var btn = row.querySelector('[data-rowpanel]');
+      if (btn) { btn.click(); }
+    }
     row.classList.add('hl');
     setTimeout(function () { row.classList.remove('hl'); }, 5000);
   }
   document.addEventListener('click', function () {
     document.querySelectorAll('tr.hl').forEach(function (r) { r.classList.remove('hl'); });
   });
-  document.addEventListener('htmx:afterSettle', jumpToPlayer);
-  window.addEventListener('hashchange', jumpToPlayer);
+  document.addEventListener('htmx:afterSettle', jumpToRow);
+  window.addEventListener('hashchange', jumpToRow);
 
   // Clicking a header sorts the table by that column. The tables are replaced on every poll, so the
   // chosen column and direction are kept per table (keyed by the polling element) and applied again

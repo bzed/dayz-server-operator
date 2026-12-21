@@ -502,8 +502,12 @@
   function vehicleSpec(v) {
     var id = encodeURIComponent(v.id);
     var crew = (v.occupants || []).length;
+    // "Open in vehicle list": the instance page has a row per vehicle, under the id in the hash; the
+    // link lands on the row, highlights it and opens its actions (rows.js).
+    var openList = { label: 'Open in vehicle list', run: function () { location.href = base + '#vehicle-' + id; } };
     if (v.covered) {
       return { title: v.type + ' (covered)', sub: (v.owner ? 'owner ' + v.owner + '\n' : '') + posText(v), items: [
+        openList,
         { label: 'Zoom to vehicle', run: function () { zoomTo(ll(v)); } },
         { label: 'Copy position', run: function () { copy(Math.round(v.x) + ' ' + Math.round(v.z)); } }
       ] };
@@ -531,6 +535,7 @@
           return { title: 'Delete ' + v.type + '?', text: 'It is removed from the world.', submit: 'Delete', danger: true,
             run: function () { act('/vehicles/' + id + '/delete', {}); } };
         } },
+        openList,
         '-',
         { label: 'Zoom to vehicle', run: function () { zoomTo(ll(v)); } },
         { label: 'Copy position', run: function () { copy(Math.round(v.x) + ' ' + Math.round(v.z)); } },
@@ -1035,10 +1040,10 @@
   // /map?x=<east>&z=<north>&label=<text> (the events page links here) marks that place and zooms to it. A
   // value that is not a plain number inside the world is ignored, and so is the whole link. With sv=<id>
   // (the vehicle list's link to a stored vehicle) the marker is the garage's archive icon instead of the
-  // crosshairs, and its menu offers the two garage actions beside removing it. The marker is not driven by
-  // the stream: it stays until it is removed. Operators can drag it to move the spawn point of the stored
-  // vehicle (where it comes back when an owner retrieves it), with the same confirmation as moving a
-  // vehicle of the world; it snaps back when the answer says no.
+  // crosshairs, and its menu offers the two garage actions, the link to the vehicle list and removing it.
+  // The marker is not driven by the stream: it stays until it is removed. Operators can drag it to move
+  // the spawn point of the stored vehicle (where it comes back when an owner retrieves it), with the same
+  // confirmation as moving a vehicle of the world; it snaps back when the answer says no.
   (function focusFromLink() {
     var q = new URLSearchParams(location.search);
     var num = /^-?\d+(\.\d+)?$/;
@@ -1072,6 +1077,7 @@
               { name: 'z', label: 'z (north)', type: 'number', step: 'any', required: true, value: r1(at.z), pair: true }
             ], run: function (f) { act('/vehicles/' + id + '/spawnmove', { x: f.x, z: f.z }); } };
           } },
+          { label: 'Open in vehicle list', run: function () { location.href = base + '#vehicle-' + id; } },
           '-'
         );
       }

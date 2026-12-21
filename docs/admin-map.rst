@@ -247,10 +247,20 @@ inside the world is ignored and the map opens as usual.
 
 The vehicle list links a stored vehicle this way too, with ``sv=<vehicle id>`` added: its marker is the
 garage's archive icon instead of the crosshairs. Its menu offers, beside
-"Remove marker", the two garage actions of the vehicle panel: **Retrieve to coordinates…**
-and **Move spawn point to coordinates…**. They are for people who can teleport
-players. The marker is not moved by the vehicle stream: it stays until it is
-removed.
+"Remove marker" and **Open in vehicle list**, the two garage actions of the vehicle panel:
+**Retrieve to coordinates…** and **Move spawn point to coordinates…**. They are for people who can
+teleport players. The marker is not moved by the vehicle stream: it stays until it is removed.
+
+Links to a vehicle
+------------------
+
+**Open in vehicle list** in the menu of a vehicle opens the instance page at the row of that vehicle.
+The page scrolls to the row, highlights it for a few seconds and opens its actions. The menu of a
+stored vehicle marker has the entry too, and so has the menu of a covered vehicle.
+
+The address of the page names the vehicle (``/b/<backend>/i/<instance>#vehicle-<id>``), so you can
+share the link. When the list no longer reports the vehicle, the page says ``This vehicle is no
+longer reported.``
 
 Links to a player
 -----------------

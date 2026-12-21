@@ -209,6 +209,182 @@ func TestVehicleGarageActionsNeedTheTeleportPermission(t *testing.T) {
 	}
 }
 
+// The rows of both vehicle tables carry their id as an anchor (the map links to them), and every row has
+// the Actions button, also a covered one: its panel offers Uncover.
+func TestVehicleRowsHaveAnchorsAndActionsForCoveredVehicles(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	e.hub.Sync(admin.SyncRequest{Proto: 1, Hello: true, Features: []string{admin.FeatureVehicleKeys}, Vehicles: []admin.Vehicle{
+		{ID: "n1.2.3", Kind: "car", Type: "OffroadHatchback"},
+		{ID: "c1.2.3", Kind: "car", Type: "Sedan_02", Covered: admin.Flag(true)},
+		{ID: "g1.2.3", Type: "ExpansionOlga", Stored: true},
+	}})
+	_, body, _ := e.get("/b/main/i/alpha/vehicles")
+	for _, want := range []string{
+		`<tr id="vehicle-n1.2.3"`,
+		`<tr id="vehicle-c1.2.3"`,
+		`<tr id="vehicle-g1.2.3"`,
+		`hx-get="/b/main/i/alpha/vehicles/c1.2.3/panel"`,
+	} {
+		require.Contains(t, body, want, "vehicles: %s", body)
+	}
+}
+
+// A locked vehicle is marked in the table: a lock icon with the tooltip "Locked" after the owner's name.
+// An unlocked vehicle has no mark.
+func TestVehicleRowShowsTheLock(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	e.hub.Sync(admin.SyncRequest{Proto: 1, Hello: true, Features: []string{admin.FeatureVehicleKeys}, Vehicles: []admin.Vehicle{
+		{ID: "n1", Kind: "car", Type: "Sedan_02", Owner: "Bob", Locked: admin.Flag(true)},
+		{ID: "n2", Kind: "car", Type: "Sedan_02", Owner: "Rita", Keyed: admin.Flag(true)},
+	}})
+	_, body, _ := e.get("/b/main/i/alpha/vehicles")
+	require.Contains(t, body, `<i class="fa fa-lock" aria-hidden="true" title="Locked"></i><span class="sr">locked</span>`, "the locked row: %s", body)
+	locked := strings.Index(body, "Bob")
+	icon := strings.Index(body, `title="Locked"`)
+	require.Greater(t, locked, -1)
+	require.Greater(t, icon, locked, "the lock follows the owner's name")
+	require.Equal(t, 1, strings.Count(body, `title="Locked"`), "only the locked row is marked")
+}
+
+// The panel of a covered vehicle offers one action: Uncover, for those who may repair and when the mod
+// reports vehicle keys. It names the class under the cover. No repair, flip or delete.
+func TestVehicleCoveredPanelOffersOnlyUncover(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	e.hub.Sync(admin.SyncRequest{Proto: 1, Hello: true, Features: []string{admin.FeatureVehicleKeys}, Vehicles: []admin.Vehicle{
+		{ID: "c1.2.3", Kind: "car", Type: "Sedan_02", Covered: admin.Flag(true)},
+	}})
+	_, body, _ := e.get("/b/main/i/alpha/vehicles/c1.2.3/panel")
+	require.Contains(t, body, "The cover holds a Sedan_02. Uncover it to repair, unlock or move it.", "panel: %s", body)
+	require.Contains(t, body, `hx-post="/b/main/i/alpha/vehicles/c1.2.3/uncover"`, "panel: %s", body)
+	require.Contains(t, body, "title=\"Take the cover off; the vehicle gets a new id\"", "panel: %s", body)
+	for _, no := range []string{"Flip upright", "/repair", "/flip", "/delete"} {
+		require.NotContains(t, body, no, "the panel of a covered vehicle offers %s", no)
+	}
+}
+
+// A live vehicle with a lock and a key shows the Key group: the state line and, for those who may delete
+// vehicles, the two arms. The arm boxes name the owner and say what happens.
+func TestVehiclePanelKeyGroupForALockedKeyedCar(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	e.hub.Sync(admin.SyncRequest{Proto: 1, Hello: true, Features: []string{admin.FeatureVehicleKeys}, Vehicles: []admin.Vehicle{
+		{ID: "n1.2", Kind: "car", Type: "CivilianSedan", Owner: "Bob", Locked: admin.Flag(true), Keyed: admin.Flag(true)},
+	}})
+	_, body, _ := e.get("/b/main/i/alpha/vehicles/n1.2/panel")
+	for _, want := range []string{
+		`class="gname">Key`,
+		"Locked, key paired",
+		"Unlock…",
+		"Unregister key…",
+		"Anyone can open and drive this CivilianSedan of Bob. The key still locks it again.",
+		"The key of Bob no longer opens this CivilianSedan, and the lock goes. This cannot be undone.",
+		`hx-post="/b/main/i/alpha/vehicles/n1.2/unlock"`,
+		`hx-post="/b/main/i/alpha/vehicles/n1.2/unregister-key"`,
+		"Unlock now",
+		"Keep locked",
+		"Unregister key now",
+		"Keep the key",
+	} {
+		require.Contains(t, body, want, "panel: %s", body)
+	}
+	// The arms send without a browser dialog: the arm box is the confirmation.
+	require.Contains(t, body, `<button class="danger" hx-post="/b/main/i/alpha/vehicles/n1.2/unlock" hx-target="#panel-flash">Unlock now</button>`)
+	require.Contains(t, body, `<button class="danger" hx-post="/b/main/i/alpha/vehicles/n1.2/unregister-key" hx-target="#panel-flash">Unregister key now</button>`)
+}
+
+// A vehicle without the lock but with a key: the state says "Unlocked, key paired" and only the
+// unregister arm is offered.
+func TestVehiclePanelKeyGroupForAnUnlockedCar(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	e.hub.Sync(admin.SyncRequest{Proto: 1, Hello: true, Features: []string{admin.FeatureVehicleKeys}, Vehicles: []admin.Vehicle{
+		{ID: "n1.2", Kind: "car", Type: "CivilianSedan", Owner: "Bob", Keyed: admin.Flag(true)},
+	}})
+	_, body, _ := e.get("/b/main/i/alpha/vehicles/n1.2/panel")
+	require.Contains(t, body, "Unlocked, key paired", "panel: %s", body)
+	require.Contains(t, body, "Unregister key…", "panel: %s", body)
+	require.NotContains(t, body, "Unlock…", "an unlocked vehicle is not unlocked again: %s", body)
+	require.NotContains(t, body, "/unlock\"", "panel: %s", body)
+}
+
+// A vehicle with an owner but no lock and no key: the state line says so and no arm is offered.
+func TestVehiclePanelKeyGroupWithoutALockOrKey(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	e.hub.Sync(admin.SyncRequest{Proto: 1, Hello: true, Features: []string{admin.FeatureVehicleKeys}, Vehicles: []admin.Vehicle{
+		{ID: "n1.2", Kind: "car", Type: "CivilianSedan", Owner: "Bob"},
+	}})
+	_, body, _ := e.get("/b/main/i/alpha/vehicles/n1.2/panel")
+	require.Contains(t, body, "Unlocked, no key", "panel: %s", body)
+	require.NotContains(t, body, "<details", "no arm: %s", body)
+}
+
+// An older mod without the vehicle_keys feature: no Key group and no Uncover, even when the vehicle
+// carries the lock data.
+func TestVehiclePanelWithoutTheKeysFeature(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	e.hub.Sync(admin.SyncRequest{Proto: 1, Hello: true, Vehicles: []admin.Vehicle{
+		{ID: "n1.2", Kind: "car", Type: "CivilianSedan", Owner: "Bob", Locked: admin.Flag(true), Keyed: admin.Flag(true), Covered: admin.Flag(true)},
+	}})
+	_, body, _ := e.get("/b/main/i/alpha/vehicles/n1.2/panel")
+	require.NotContains(t, body, `class="gname">Key`, "no Key group: %s", body)
+	require.NotContains(t, body, "/uncover", "no Uncover: %s", body)
+	require.NotContains(t, body, "key paired", "no state line: %s", body)
+}
+
+// A role that can repair but not delete vehicles: the Key group shows the state, but offers no arm.
+func TestVehicleKeyArmsNeedTheDeletePermission(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	var out strings.Builder
+	require.NoError(t, e.srv.tmpl.ExecuteTemplate(&out, "vpanel", vpanelView{
+		Backend: "main", Instance: "alpha", Keys: true,
+		Vehicle: admin.Vehicle{ID: "n1.2", Kind: "car", Type: "CivilianSedan", Owner: "Bob", Locked: admin.Flag(true), Keyed: admin.Flag(true)},
+		Can:     can{Repair: true},
+	}))
+	body := out.String()
+	require.Contains(t, body, "Locked, key paired", "panel: %s", body)
+	require.NotContains(t, body, "Unlock…", "panel: %s", body)
+	require.NotContains(t, body, "Unregister key…", "panel: %s", body)
+	require.NotContains(t, body, "/unlock", "panel: %s", body)
+	require.NotContains(t, body, "/unregister-key", "panel: %s", body)
+}
+
+// The three new routes reach the mod as vehicle_uncover, vehicle_unlock and vehicle_unregister_key with
+// the id of the vehicle from the path.
+func TestVehicleKeyActionsReachTheMod(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	e.hub.Sync(admin.SyncRequest{Proto: 1, Hello: true, Features: []string{admin.FeatureVehicleKeys}})
+	defer e.answerCommands(true, "")()
+	// The three routes and the kind each must reach the mod as.
+	for path := range map[string]string{
+		"/b/main/i/alpha/vehicles/n1.2/uncover":        admin.KindVehicleUncover,
+		"/b/main/i/alpha/vehicles/n1.2/unlock":         admin.KindVehicleUnlock,
+		"/b/main/i/alpha/vehicles/n1.2/unregister-key": admin.KindVehicleUnregisterKey,
+	} {
+		code, body := e.post(path, nil, nil)
+		require.Equal(t, 200, code, "%s: %s", path, body)
+		require.Contains(t, body, "flash ok", path)
+	}
+	cmds := e.commands()
+	require.Len(t, cmds, 3, "one command per route: %+v", cmds)
+	kinds := map[string]bool{}
+	for _, c := range cmds {
+		kinds[c.Kind] = true
+		require.Equal(t, "n1.2", c.Vehicle, "the command carries the vehicle id: %+v", c)
+	}
+	for _, kind := range []string{admin.KindVehicleUncover, admin.KindVehicleUnlock, admin.KindVehicleUnregisterKey} {
+		require.True(t, kinds[kind], "no %s command reached the mod", kind)
+	}
+}
+
+// Uncover answers with the new id of the vehicle; the flash shows it, so the admin knows what to look for.
+func TestVehicleUncoverShowsTheNewID(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	e.hub.Sync(admin.SyncRequest{Proto: 1, Hello: true, Features: []string{admin.FeatureVehicleKeys}})
+	defer e.answerCommands(true, "uncovered as n9.9")()
+	code, body := e.post("/b/main/i/alpha/vehicles/c1.2.3/uncover", nil, nil)
+	require.Equal(t, 200, code, body)
+	require.Contains(t, body, "flash ok", body)
+	require.Contains(t, body, "uncovered as n9.9", "the flash names the new id: %s", body)
+}
+
 func TestVehiclesMapLinkForStoredVehicles(t *testing.T) {
 	query := func(v admin.Vehicle) url.Values {
 		u, err := url.Parse(mapLink("main", "alpha", v))

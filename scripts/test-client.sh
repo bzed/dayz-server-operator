@@ -29,6 +29,10 @@
 # makes the stored vehicles of a garage JSON this run writes into the mission storage). After the notification checks it
 # runs affiliation_tests: the Expansion groups, AI factions and territory owner of the client player (the probe makes
 # two groups and a territory), and last, with the client stopped, the check that dzo remembers the last faction.
+# --expansion --no-client also runs keys_tests (in server_tests, after the garage checks): the Expansion vehicle
+# locks, keys and covers (the probe makes a locked car with a paired key and a covered vehicle). The hello lists
+# vehicle_keys, the car is listed locked and keyed, unlock opens it (a second unlock is refused), unregister-key
+# takes the key off, and uncover brings the covered vehicle back under a new id.
 # --bike-view loads the probe testmods/dzo-client-view on the client and checks, through its DZO-VIEW lines in the
 # client's own script log, that a client sees a moved vehicle at the new place and on the ground: the server's
 # vehicle list only says where the server has it.
@@ -184,6 +188,82 @@ garage_tests() {
 		dzo vehicle delete t1 "$id" >/dev/null 2>&1 || true
 	done
 	unset -f vjson vat
+}
+
+# keys_tests: the Expansion locks, keys and covers (needs --expansion; the probe testmods/dzo-garage-probe made, 25 s
+# after the mission start, a CivilianSedan with a paired key that it asked to lock at 7632 7520, and a Hatchback_02 under
+# an Expansion cover at 7644 7520: DZO-PROBE keys car=... / cover=... in the script log). The garage checks delete only
+# what stands within 25 m of 7600 7502, so both are still there. The vehicle ids come from the API's list.
+keys_tests() {
+	local s car cover newid out tok
+	tok=$(cat "$work/api.token")
+	# kat <type> <x> <covered>: the vehicle list entry of that class within 5 m of x, 7520, as JSON ("" when none).
+	kat() { vjson | jq -c --arg t "$1" --argjson x "$2" --argjson c "$3" '[.[] | select(.type == $t and ((.covered // false) == $c) and ((.x - $x) | fabs) < 5 and ((.z - 7520) | fabs) < 5)][0] // empty'; }
+	# garage_tests unsets vjson when it ends: define it again.
+	vjson() { curl -s -H "Authorization: Bearer $(cat "$work/api.token")" "http://127.0.0.1:$api/api/v1/instances/t1/vehicles"; }
+	export work api
+	export -f vjson kat
+	s=1
+	waitfor 90 "grep -q 'DZO-PROBE keys car=CivilianSedan' '$script' && grep -q 'DZO-PROBE keys cover=Hatchback_02' '$script'" && s=0
+	verdict "keys: the probe made the locked car and the covered vehicle" $s
+	grep 'DZO-PROBE keys' "$script" >&2 || true
+	[ "$s" = 0 ] || { unset -f kat; return 0; }
+	s=1
+	waitfor 60 "curl -s -H 'Authorization: Bearer $tok' http://127.0.0.1:$api/api/v1/instances/t1 | jq -e '.hello.features | index(\"vehicle_keys\") != null' >/dev/null" && s=0
+	verdict "keys: the mod reports vehicle_keys" $s
+	s=1
+	waitfor 60 "[ \"\$(kat CivilianSedan 7632 false | jq -r '.locked == true and .keyed == true')\" = true ]" && s=0
+	[ "$s" = 0 ] || kat CivilianSedan 7632 false >&2
+	verdict "keys: the probe car is listed locked and keyed" $s
+	car=$(kat CivilianSedan 7632 false | jq -r '.id // empty')
+	s=1
+	if [ -n "$car" ]; then
+		dzo vehicle unlock t1 "$car" | grep -q '^ok' && waitfor 30 "[ \"\$(kat CivilianSedan 7632 false | jq -r '.locked // false')\" = false ]" && s=0
+	fi
+	verdict "keys: unlock opens it ($car)" $s
+	s=1
+	out=$(dzo vehicle unlock t1 "$car" 2>&1 || true)
+	grep -q 'the vehicle is not locked' <<<"$out" && s=0
+	[ "$s" = 0 ] || echo "unlock of an open car: $out" >&2
+	verdict "keys: unlock of an unlocked vehicle is refused" $s
+	s=1
+	if [ -n "$car" ]; then
+		dzo vehicle unregister-key t1 "$car" | grep -q '^ok' && waitfor 30 "[ \"\$(kat CivilianSedan 7632 false | jq -r '.keyed // false')\" = false ]" && s=0
+	fi
+	verdict "keys: unregister-key removes the key" $s
+	s=1
+	cover=$(kat Hatchback_02 7644 true | jq -r '.id // empty')
+	if [ -n "$cover" ]; then
+		out=$(dzo vehicle uncover t1 "$cover" 2>&1 || true)
+		echo "uncover $cover: $out" >&2
+		newid=$(sed -n 's/^ok: uncovered as \(.*\)$/\1/p' <<<"$out")
+		if [ -n "$newid" ] && [ "$newid" != "$cover" ] && waitfor 30 "[ -z \"\$(kat Hatchback_02 7644 true)\" ] && [ -n \"\$(kat Hatchback_02 7644 false)\" ]"; then
+			[ "$(kat Hatchback_02 7644 false | jq -r '.id')" = "$newid" ] && s=0
+		fi
+	fi
+	verdict "keys: uncover takes the cover off (cover ${cover:-none}, now ${newid:-none})" $s
+	unset -f kat
+}
+
+# nokeys_tests: without Expansion the mod has no locks, keys or covers. Its hello does not list vehicle_keys, and
+# dzo refuses uncover, unlock and unregister-key with 409 before it sends the mod a command it cannot run.
+nokeys_tests() {
+	local s tok code car r
+	tok=$(cat "$work/api.token")
+	s=1
+	curl -s -H "Authorization: Bearer $tok" "http://127.0.0.1:$api/api/v1/instances/t1" | jq -e '.hello.mod_version != null and ((.hello.features // []) | index("vehicle_keys") == null)' >/dev/null && s=0
+	verdict "no expansion: the mod does not report vehicle_keys" $s
+	# Any vehicle of the list will do: the feature check comes before the mod is asked.
+	car=$(curl -s -H "Authorization: Bearer $tok" "http://127.0.0.1:$api/api/v1/instances/t1/vehicles" | jq -r '[.[] | select((.stored // false) | not)][0].id // "n1.1"')
+	s=0
+	for r in uncover unlock unregister-key; do
+		code=$(curl -s -o "$work/nokeys.out" -w '%{http_code}' -X POST -H "Authorization: Bearer $tok" "http://127.0.0.1:$api/api/v1/instances/t1/vehicles/$car/$r")
+		if [ "$code" != 409 ] || ! grep -q 'does not report vehicle keys' "$work/nokeys.out"; then
+			echo "$r $car: $code $(cat "$work/nokeys.out")" >&2
+			s=1
+		fi
+	done
+	verdict "no expansion: uncover, unlock and unregister-key are refused with 409 ($car)" $s
 }
 
 # affiliation_tests: the Expansion groups, AI factions and territory owners of the players (needs --expansion and
@@ -1029,6 +1109,9 @@ if [ "$expansion" = 1 ]; then
 fi
 if [ "$expansion" = 1 ]; then
 	garage_tests
+	keys_tests
+else
+	nokeys_tests
 fi
 # Stashes are not driven here: a dig action run by hand does not move the item, only a player's does.
 web_tests

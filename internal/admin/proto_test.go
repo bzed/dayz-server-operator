@@ -42,4 +42,20 @@ func TestSyncParsesVehicleWithoutStoredFields(t *testing.T) {
 	require.Len(t, got, 1)
 	require.False(t, bool(got[0].Stored))
 	require.Nil(t, got[0].Owners)
+	require.False(t, bool(got[0].Locked))
+	require.False(t, bool(got[0].Keyed))
+}
+
+// A mod with feature vehicle_keys reports the Expansion lock state and the key pairing.
+func TestSyncParsesLockedAndKeyedVehicle(t *testing.T) {
+	body := []byte(`{"token":"t","protocol":1,"has":["vehicles"],"vehicles":[{"id":"n1.2","kind":"car","type":"OffroadHatchback","x":100,"y":0,"z":200,"yaw":0,"locked":true,"keyed":true}]}`)
+	var req SyncRequest
+	require.NoError(t, json.Unmarshal(body, &req))
+	req.Normalise()
+	h, _ := testHub()
+	h.Sync(req)
+	got := h.Vehicles()
+	require.Len(t, got, 1)
+	require.True(t, bool(got[0].Locked))
+	require.True(t, bool(got[0].Keyed))
 }

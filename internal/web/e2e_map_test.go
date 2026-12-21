@@ -374,3 +374,27 @@ func TestE2EVehicleLinkOpensTheMap(t *testing.T) {
 	require.Eventually(t, func() bool { return b.count(".focus") == 1 && b.focusNearCentre() }, 10*time.Second, 100*time.Millisecond, "the vehicle is marked and in the middle")
 	require.Contains(t, b.textOf(".leaflet-tooltip"), "Offroad_02 (owner Bob)")
 }
+
+// "Open in vehicle list" in the vehicle menu opens the instance page at the vehicle's row: the list
+// scrolls to the row, highlights it and opens its actions. The id holds dots, which a CSS selector
+// reads as a class, so the row is found with getElementById, like the page finds it.
+func TestE2EMapVehicleOpensItsActions(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	useRealAssets(t, e.assets)
+	b := newBrowser(t)
+	b.run(t, chromedp.Navigate(e.url("/b/main/i/alpha/map")), chromedp.WaitVisible(`.leaflet-container`))
+	e.hub.Sync(admin.SyncRequest{Proto: 1, Vehicles: []admin.Vehicle{
+		{ID: "n123.456", Kind: "car", Type: "OffroadHatchback", X: 7500, Z: 7600}}})
+	require.Eventually(t, func() bool { return b.count(".vm-wrap") == 1 }, 10*time.Second, 100*time.Millisecond,
+		"the vehicle is the only one on the map")
+	b.run(t, chromedp.Click(`.vm-wrap`))
+	require.Eventually(t, func() bool { return strings.Contains(b.menuText(), "Open in vehicle list") }, 5*time.Second, 50*time.Millisecond,
+		"the menu opens: %q", b.menuText())
+	b.clickMenuItem(t, "Open in vehicle list")
+	require.Eventually(t, func() bool {
+		found, hl, panel := vehicleRowState(t, b, "n123.456")
+		var loc string
+		_ = chromedp.Run(b.ctx, chromedp.Evaluate(`location.href`, &loc))
+		return strings.HasSuffix(loc, "#vehicle-n123.456") && found && (hl || panel)
+	}, 15*time.Second, 100*time.Millisecond, "the list opens at the row, highlighted with its actions open")
+}

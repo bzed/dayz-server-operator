@@ -246,7 +246,7 @@ func newPlayerCmd() *cobra.Command {
 
 func newVehicleCmd() *cobra.Command {
 	var t apiTarget
-	cmd := &cobra.Command{Use: "vehicle", Short: "List, spawn, repair, flip, move and delete vehicles through dzo-admin (needs `dzo serve`)"}
+	cmd := &cobra.Command{Use: "vehicle", Short: "List, spawn, repair, flip, uncover, unlock, unregister-key, move and delete vehicles through dzo-admin (needs `dzo serve`)"}
 	t.flags(cmd)
 	cmd.AddCommand(&cobra.Command{
 		Use: "list <instance>", Short: "List vehicles (garage-stored ones marked as stored)", Args: cobra.ExactArgs(1),
@@ -289,6 +289,48 @@ func newVehicleCmd() *cobra.Command {
 				return err
 			}
 			r, err := c.Flip(ctxOf(cmd), args[0], args[1])
+			if err != nil {
+				return err
+			}
+			return printResult(cmd, r)
+		},
+	}
+	uncover := &cobra.Command{
+		Use: "uncover <instance> <id>", Short: "Take a vehicle out from under its Expansion cover", Args: cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c, err := t.client()
+			if err != nil {
+				return err
+			}
+			r, err := c.Uncover(ctxOf(cmd), args[0], args[1])
+			if err != nil {
+				return err
+			}
+			return printResult(cmd, r)
+		},
+	}
+	unlock := &cobra.Command{
+		Use: "unlock <instance> <id>", Short: "Unlock an Expansion vehicle", Args: cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c, err := t.client()
+			if err != nil {
+				return err
+			}
+			r, err := c.Unlock(ctxOf(cmd), args[0], args[1])
+			if err != nil {
+				return err
+			}
+			return printResult(cmd, r)
+		},
+	}
+	unregisterKey := &cobra.Command{
+		Use: "unregister-key <instance> <id>", Short: "Unpair the key of an Expansion vehicle and remove its lock; cannot be undone", Args: cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c, err := t.client()
+			if err != nil {
+				return err
+			}
+			r, err := c.UnregisterKey(ctxOf(cmd), args[0], args[1])
 			if err != nil {
 				return err
 			}
@@ -343,7 +385,7 @@ func newVehicleCmd() *cobra.Command {
 			return printResult(cmd, r)
 		},
 	}
-	cmd.AddCommand(spawn, repair, flip, move, del)
+	cmd.AddCommand(spawn, repair, flip, uncover, unlock, unregisterKey, move, del)
 	return cmd
 }
 

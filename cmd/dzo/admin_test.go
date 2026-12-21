@@ -120,7 +120,7 @@ func TestPlayerAndVehicleCommands(t *testing.T) {
 	secret, _, _ := srv.Tokens.Create("cli", api.RoleOperator, nil, true, false, time.Hour)
 	tokenFile := filepath.Join(dir, "token")
 	writeFile(t, tokenFile, secret+"\n")
-	hub.Sync(admin.SyncRequest{Proto: 1, Hello: true, Players: []admin.Player{{SteamID: "7656", Name: "alice"}}, Vehicles: []admin.Vehicle{{ID: "v1", Type: "Truck"}}})
+	hub.Sync(admin.SyncRequest{Proto: 1, Hello: true, Features: []string{admin.FeatureVehicleKeys}, Players: []admin.Player{{SteamID: "7656", Name: "alice"}}, Vehicles: []admin.Vehicle{{ID: "v1", Type: "Truck"}}})
 
 	ctx, cancel := context.WithCancel(t.Context())
 	stopped := make(chan struct{})
@@ -128,6 +128,8 @@ func TestPlayerAndVehicleCommands(t *testing.T) {
 		cancel()
 		<-stopped
 	}()
+	var mu sync.Mutex
+	var got []admin.Command
 	go func() {
 		defer close(stopped)
 		tick := time.NewTicker(time.Millisecond)
@@ -135,6 +137,9 @@ func TestPlayerAndVehicleCommands(t *testing.T) {
 		for ctx.Err() == nil {
 			var res []admin.Result
 			for _, c := range hub.Sync(admin.SyncRequest{Proto: 1}).Commands {
+				mu.Lock()
+				got = append(got, c)
+				mu.Unlock()
 				res = append(res, admin.Result{ID: c.ID, OK: c.SteamID != "refused", Message: "refused"})
 			}
 			if len(res) > 0 {
@@ -166,6 +171,9 @@ func TestPlayerAndVehicleCommands(t *testing.T) {
 		{"player", "give", "alpha", "7656", "AKM", "--qty", "1", "--target", "hands"},
 		{"vehicle", "repair", "alpha", "v1", "--scope", "wheels"},
 		{"vehicle", "flip", "alpha", "v1"},
+		{"vehicle", "uncover", "alpha", "n1.2"},
+		{"vehicle", "unlock", "alpha", "n1.2"},
+		{"vehicle", "unregister-key", "alpha", "n1.2"},
 		{"vehicle", "move", "alpha", "v1", "--x", "100", "--z", "200"},
 		{"flag", "raise", "alpha", "f1"},
 		{"vehicle", "delete", "alpha", "v1"},
@@ -174,6 +182,17 @@ func TestPlayerAndVehicleCommands(t *testing.T) {
 		require.NoError(t, err, "%v: %s", args, out)
 		require.Contains(t, out, "ok", "%v", args)
 	}
+	// The three vehicle key actions reached the mod with the id of the command line. The help of an
+	// unknown subcommand also prints "ok" (in --token-file), so the table alone proves nothing.
+	mu.Lock()
+	kinds := map[string]string{}
+	for _, c := range got {
+		kinds[c.Kind] = c.Vehicle
+	}
+	mu.Unlock()
+	require.Equal(t, "n1.2", kinds["vehicle_uncover"], "vehicle uncover")
+	require.Equal(t, "n1.2", kinds["vehicle_unlock"], "vehicle unlock")
+	require.Equal(t, "n1.2", kinds["vehicle_unregister_key"], "vehicle unregister-key")
 	// A vehicle with crew inside is never deleted, so there is no flag to force one.
 	_, err = run("vehicle", "delete", "alpha", "v1", "--force")
 	require.ErrorContains(t, err, "unknown flag", "vehicle delete has no --force")

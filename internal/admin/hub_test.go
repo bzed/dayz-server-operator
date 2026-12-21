@@ -303,6 +303,37 @@ func TestMoveRefusesACoveredVehicle(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// Uncover only makes sense for a cover the hub lists. An id it does not list passes: the mod answers.
+func TestValidateVehicleUncoverNeedsACoveredVehicle(t *testing.T) {
+	h, _ := testHub()
+	hello(h)
+	h.Sync(SyncRequest{Proto: 1, Vehicles: []Vehicle{{ID: "c1", Kind: "car", Type: "Hatchback_02", Covered: true}, {ID: "u1", Kind: "car", Type: "Hatchback_02"}}})
+	_, err := h.Enqueue(Command{Kind: KindVehicleUncover, Vehicle: "c1"})
+	require.NoError(t, err)
+	_, err = h.Enqueue(Command{Kind: KindVehicleUncover, Vehicle: "u1"})
+	require.ErrorContains(t, err, "not covered")
+	_, err = h.Enqueue(Command{Kind: KindVehicleUncover, Vehicle: "gone"})
+	require.NoError(t, err)
+	_, err = h.Enqueue(Command{Kind: KindVehicleUncover})
+	require.ErrorContains(t, err, "needs vehicle")
+}
+
+// Unlock and unregister-key need a vehicle that is not stored under a cover: the cover holds the
+// lock state, so it must be uncovered first. An id the hub does not list passes: the mod answers.
+func TestValidateVehicleUnlockRefusesCovered(t *testing.T) {
+	h, _ := testHub()
+	hello(h)
+	h.Sync(SyncRequest{Proto: 1, Vehicles: []Vehicle{{ID: "c1", Kind: "car", Type: "Hatchback_02", Covered: true}, {ID: "u1", Kind: "car", Type: "Hatchback_02"}}})
+	for _, kind := range []string{KindVehicleUnlock, KindVehicleUnregisterKey} {
+		_, err := h.Enqueue(Command{Kind: kind, Vehicle: "c1"})
+		require.ErrorContains(t, err, "covered", kind)
+		_, err = h.Enqueue(Command{Kind: kind, Vehicle: "u1"})
+		require.NoError(t, err, kind)
+		_, err = h.Enqueue(Command{Kind: kind, Vehicle: "gone"})
+		require.NoError(t, err, kind)
+	}
+}
+
 func TestSpawnAtPositionDefaultsToGround(t *testing.T) {
 	h, _ := testHub()
 	hello(h)

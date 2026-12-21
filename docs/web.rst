@@ -264,7 +264,8 @@ is the lower of the person's grant and the role of the web token. The roles are:
      - also send direct messages to players, kick them, see bans and ban for up to 7 days, and see the player database (:doc:`moderation`)
    * - ``operator``
      - also broadcast, teleport, heal, fix gear and kill players, spawn items and vehicles, repair, flip, move and delete
-       vehicles, raise flags and charge codelocks, edit Expansion territories, groups and factions, give long and IP
+       vehicles, uncover covered vehicles, unlock and unregister the key of Expansion vehicles, raise flags and charge codelocks,
+       edit Expansion territories, groups and factions, give long and IP
        bans, and see the address a player is connected from
    * - ``admin``
      - everything, including destroying a base, the audit log, the people page, global bans, the history of IP
@@ -310,6 +311,12 @@ Instance
    actions open directly under the player or vehicle they apply to. An open panel stays while the list
    refreshes: the refresh waits for it, and one that was already on its way is dropped. The same applies
    while a panel loads.
+
+   The address of the page can name one vehicle: ``#vehicle-<id>`` opens the list at that vehicle. The
+   page scrolls to the row, highlights it for a few seconds and opens its actions. The vehicle menu of
+   the map has this link (see :doc:`admin-map`). When the list does not report the vehicle, the page
+   shows the note ``This vehicle is no longer reported.``
+
    The vehicle list also shows who drove each vehicle last. The name
    links to that player, and the Steam ID is in the tooltip. It shows the
    time as "3d 0h ago" with the exact time (UTC) in the tooltip. Only the driver's
@@ -360,6 +367,31 @@ Instance
    (the ``garage`` feature). With an
    older one the API refuses with ``the dzo-admin mod of this instance does not report the garage; update
    it`` (see :doc:`api`).
+
+   DayZ Expansion can lock a vehicle and pair a key with it. When the ``dzo-admin`` mod reports the
+   ``vehicle_keys`` feature (0.12.0 or newer, with the Expansion Vehicles module), the vehicle table marks
+   a locked vehicle. A lock icon follows the owner's name, and its tooltip says ``Locked``. The panel of a
+   live vehicle with a lock, a key or an owner shows a **Key** group. It reads ``Locked`` or ``Unlocked``,
+   then ``key paired`` or ``no key``.
+
+   The Key group offers two actions to people with the ``vehicle.delete`` permission: **Unlock…** and
+   **Unregister key…**. Unlock opens the vehicle for everyone; the owner's key still locks it again.
+   Unregister key unpairs the key and removes the lock. Both actions take protection away from the owner,
+   so neither sends with one click.
+
+   The button opens a box (the *arm step*): a second, deliberate click with the consequence in view. The
+   box names the owner and says what happens. Then click **Unlock now** or **Unregister key now** to send
+   the command. **Keep locked** and **Keep the key** close the box again. Nothing leaves the browser
+   before that second click. The box is a ``<details>`` element: it opens with the keyboard too, and it
+   needs no browser dialog.
+
+   A covered vehicle has one action only. Its panel names the class under the cover and offers
+   **Uncover** to people with the ``vehicle.repair`` permission. Uncover takes the cover off. The vehicle
+   then gets a new id; the flash names it, and the list shows the vehicle on the next refresh.
+
+   These three actions need a ``dzo-admin`` that reports the ``vehicle_keys`` feature. With an older mod
+   the panel shows no Key group and no Uncover, and the API refuses with ``the dzo-admin mod of this
+   instance does not report vehicle keys; update it or load the Expansion module`` (see :doc:`api`).
 
    **Clean up** sits above the vehicle list. People who can delete vehicles see the button; a viewer
    sees no button and the two routes answer ``403``. The button deletes the vehicles nobody has driven

@@ -318,6 +318,12 @@ installation (default: the local ``serve.listen``). They need the
      - repair a vehicle; ``all`` also refuels it and fits missing parts
    * - ``dzo vehicle flip <instance> <id>``
      - stand a vehicle upright on its wheels, with speed and spin at zero; it keeps its height when that is above the highest surface
+   * - ``dzo vehicle uncover <instance> <id>``
+     - take an Expansion vehicle out from under its cover; the vehicle gets a new id, and the answer names it
+   * - ``dzo vehicle unlock <instance> <id>``
+     - unlock an Expansion vehicle; anyone can open it, and the owner's key still locks it again
+   * - ``dzo vehicle unregister-key <instance> <id>``
+     - unpair the key of an Expansion vehicle and remove its lock; this cannot be undone
    * - ``dzo vehicle move <instance> <id> --x <x> --z <z>``
      - put a vehicle at a position, its collision box 0.3 m above the highest surface there (ground, water, road or roof; a boat: 1 m above the water), upright and at rest; players inside move with it, at most
        ``admin.move_occupied_max`` metres (:doc:`configuration`)

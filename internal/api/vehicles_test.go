@@ -158,6 +158,79 @@ func TestStoredVehicleActionsAreTeleportPerm(t *testing.T) {
 	}
 }
 
+// The three Expansion key actions of a vehicle: uncover, unlock and unregister-key.
+func TestVehicleKeyActionsSendTheCommands(t *testing.T) {
+	e := newEnv(t)
+	defer e.modAnswers("")()
+	e.helloFeatures(admin.FeatureVehicleKeys)
+	tok := e.token(RoleOperator, nil, false)
+	for _, tc := range []struct{ action, kind string }{
+		{"uncover", "vehicle_uncover"},
+		{"unlock", "vehicle_unlock"},
+		{"unregister-key", "vehicle_unregister_key"},
+	} {
+		path := "/api/v1/instances/alpha/vehicles/n1.2/" + tc.action
+		c, b := e.do("POST", path, tok, ``)
+		var r ActionResult
+		require.NoError(t, json.Unmarshal(b, &r), "%s: %d %s", path, c, b)
+		require.Equal(t, 200, c, "%s: %d %s", path, c, b)
+		require.True(t, r.OK, "%s: %d %s", path, c, b)
+		// The mod got the command of the route's kind, with the id of the path.
+		require.Equal(t, "n1.2", e.lastCommand(t, tc.kind).Vehicle, tc.action)
+	}
+	// The audit holds one entry per route, newest first.
+	entries, err := e.srv.Audit.Tail("alpha", 100)
+	require.NoError(t, err)
+	require.Len(t, entries, 3)
+	require.Equal(t, "vehicle_unregister_key", entries[0].Action)
+	require.Equal(t, "vehicle_unlock", entries[1].Action)
+	require.Equal(t, "vehicle_uncover", entries[2].Action)
+	for _, entry := range entries {
+		require.Equal(t, "n1.2", entry.Target, "audit = %+v", entry)
+		require.True(t, entry.OK, "audit = %+v", entry)
+	}
+}
+
+func TestVehicleKeyActionsNeedTheFeature(t *testing.T) {
+	e := newEnv(t)
+	e.alpha.Sync(admin.SyncRequest{Proto: 1, Hello: true}) // connected, but no vehicle_keys feature
+	tok := e.token(RoleOperator, nil, false)
+	for _, action := range []string{"uncover", "unlock", "unregister-key"} {
+		path := "/api/v1/instances/alpha/vehicles/n1.2/" + action
+		c, b := e.do("POST", path, tok, ``)
+		require.Equal(t, http.StatusConflict, c, "%s: %s", path, b)
+		require.Contains(t, string(b), "does not report vehicle keys; update it", "%s", b)
+	}
+	// With the mod offline the routes answer what the garage routes answer.
+	off := newEnv(t)
+	offTok := off.token(RoleOperator, nil, false)
+	cg, _ := off.do("POST", "/api/v1/instances/alpha/vehicles/g1.2.3.4/retrieve", offTok, `{"x":100,"z":200}`)
+	require.Equal(t, http.StatusServiceUnavailable, cg, "the garage route offline")
+	for _, action := range []string{"uncover", "unlock", "unregister-key"} {
+		c, b := off.do("POST", "/api/v1/instances/alpha/vehicles/n1.2/"+action, offTok, ``)
+		require.Equal(t, cg, c, "%s: %s", action, b)
+	}
+}
+
+func TestVehicleKeyActionsPermissions(t *testing.T) {
+	e := newEnv(t)
+	defer e.modAnswers("")()
+	e.helloFeatures(admin.FeatureVehicleKeys)
+	// No built-in role has vehicle.repair without vehicle.delete: the test narrows the operator
+	// for its own run and puts the permissions back after.
+	saved := rolePerms[RoleOperator]
+	rolePerms[RoleOperator] = []string{PermView, PermRepair}
+	t.Cleanup(func() { rolePerms[RoleOperator] = saved })
+	tok := e.token(RoleOperator, nil, false)
+	c, b := e.do("POST", "/api/v1/instances/alpha/vehicles/n1.2/uncover", tok, ``)
+	require.NotEqual(t, http.StatusForbidden, c, "uncover needs only vehicle.repair: %s", b)
+	require.Equal(t, 200, c, "%s", b)
+	for _, action := range []string{"unlock", "unregister-key"} {
+		c, b := e.do("POST", "/api/v1/instances/alpha/vehicles/n1.2/"+action, tok, ``)
+		require.Equal(t, http.StatusForbidden, c, "%s: %s", action, b)
+	}
+}
+
 type fakeModeration struct {
 	st *moderation.Store
 }

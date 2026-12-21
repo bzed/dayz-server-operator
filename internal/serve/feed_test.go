@@ -91,6 +91,21 @@ func TestFeedFromAudit(t *testing.T) {
 	require.Equal(t, "offline", got[1].Object)
 }
 
+// The vehicle-keys commands go into the feed like the other vehicle actions.
+func TestFeedFromAuditVehicleKeys(t *testing.T) {
+	reg, h := feedReg(t)
+	f := feedFromAudit(reg)
+	for _, action := range []string{"vehicle_flip", "vehicle_uncover", "vehicle_unlock", "vehicle_unregister_key"} {
+		f(admin.AuditEntry{Actor: "web:bernd", Instance: "alpha", Action: action, Target: "n1.2", OK: true})
+	}
+	feed := h.Feed(0, 0)
+	require.Len(t, feed, 4)
+	for _, ev := range feed {
+		require.Equal(t, admin.FeedAdmin, ev.Kind)
+		require.NotEmpty(t, ev.Text)
+	}
+}
+
 // A viewer reads the feed and the stream with the view permission only. A viewer may see bans and kicks
 // with their reasons, but no message (private or broadcast) and no evidence: those stay in the audit log.
 func TestFeedFromAuditKeepsMessagesOut(t *testing.T) {

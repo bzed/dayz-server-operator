@@ -50,17 +50,17 @@
   <thead><tr><th data-sort="text">Class</th><th data-sort="text">Kind</th><th>Position</th><th data-sort="num">Health</th><th data-sort="num">Fuel</th><th data-sort="text">Owner</th><th data-sort="text">Last driver</th><th data-sort="num">Last driven</th><th data-sort="num">Crew</th><th></th></tr></thead>
   <tbody>
   {{range .Items}}
-    <tr>
+    <tr id="vehicle-{{.ID}}">
       <td>{{.Type}}{{if .Ruined}} <em>(ruined)</em>{{end}}{{if .Covered}} <em>(covered)</em>{{end}}</td>
       <td>{{if eq .Kind "motorbike"}}<i class="fa fa-motorcycle" aria-hidden="true"></i>{{else if eq .Kind "bicycle"}}<i class="fa fa-bicycle" aria-hidden="true"></i>{{else if eq .Kind "boat"}}<i class="fa fa-ship" aria-hidden="true"></i>{{else if eq .Kind "helicopter"}}<i class="fa fa-helicopter" aria-hidden="true"></i>{{else}}<i class="fa fa-car" aria-hidden="true"></i>{{end}}{{.Kind}}</td>
       <td><a href="{{mapLink $.Backend $.Instance .}}">{{printf "%.0f / %.0f" .X .Z}}</a></td>
       <td>{{if .Covered}}-{{else}}{{pct .Health}}{{end}}</td>
       <td>{{if .Covered}}-{{else}}{{pct .Fuel}}{{end}}</td>
-      <td>{{.Owner}}</td>
+      <td data-sort="{{.Owner}}">{{.Owner}}{{if and $.Keys .Locked}} <i class="fa fa-lock" aria-hidden="true" title="Locked"></i><span class="sr">locked</span>{{end}}</td>
       <td>{{if .LastDriver}}<a href="/b/{{$.Backend}}/players/{{.LastDriver}}" title="{{.LastDriver}}">{{if .LastDriverName}}{{.LastDriverName}}{{else}}{{.LastDriver}}{{end}}</a>{{else}}-{{end}}</td>
       {{with .LastDriven}}<td data-sort="{{.Unix}}" title="{{stamp .}}">{{ago $.Now .}}</td>{{else}}{{with .FirstSeen}}<td data-sort="{{neverDrivenKey .}}" title="{{stamp .}}">not since {{day .}}</td>{{else}}<td data-sort="">-</td>{{end}}{{end}}
       <td>{{len .Occupants}}</td>
-      <td>{{if not .Covered}}<button hx-get="/b/{{$.Backend}}/i/{{$.Instance}}/vehicles/{{.ID}}/panel" hx-target="closest tr" hx-swap="afterend" data-rowpanel><i class="fa fa-cog" aria-hidden="true"></i>Actions</button>{{end}}</td>
+      <td><button hx-get="/b/{{$.Backend}}/i/{{$.Instance}}/vehicles/{{.ID}}/panel" hx-target="closest tr" hx-swap="afterend" data-rowpanel><i class="fa fa-cog" aria-hidden="true"></i>Actions</button></td>
     </tr>
   {{end}}
   </tbody>
@@ -70,7 +70,7 @@
   <thead><tr><th>Class</th><th>Position</th><th>Stored by</th><th>Owners</th><th>Note</th><th></th></tr></thead>
   <tbody>
   {{range .Stored}}
-    <tr>
+    <tr id="vehicle-{{.ID}}">
       <td>{{.Type}}</td>
       <td><a href="{{mapLink $.Backend $.Instance .}}">{{printf "%.0f / %.0f" .X .Z}}</a></td>
       <td>{{if .StoredBy}}{{if .StoredBySteamID}}<a href="/b/{{$.Backend}}/players/{{.StoredBySteamID}}" title="{{.StoredBy}}">{{.StoredByName}}</a>{{else}}<span class="mute" title="{{.StoredBy}}">unknown</span>{{end}}{{end}}{{if gt .TerritoryID 0}}{{if .StoredBy}}, {{end}}territory #{{.TerritoryID}}{{end}}{{if not (or .StoredBy (gt .TerritoryID 0))}}-{{end}}</td>
@@ -332,7 +332,7 @@
 <tr class="rowpanel"><td colspan="8">
 {{if .Err}}<p class="flash err">{{.Err}}</p><button class="quiet" data-close><i class="fa fa-times" aria-hidden="true"></i>Close</button>{{else}}
 {{$base := printf "/b/%s/i/%s/vehicles/%s" .Backend .Instance .Vehicle.ID}}
-<div class="panel">
+<div class="panel vpanel">
   <h3><i class="fa fa-wrench" aria-hidden="true"></i>{{.Vehicle.Type}} <small>{{.Vehicle.ID}}</small> <button class="quiet" data-close><i class="fa fa-times" aria-hidden="true"></i>Close</button></h3>
   <div id="panel-flash"></div>
   {{if not .Can.Any}}<p class="mute">Your role has no actions on this instance.</p>{{end}}
@@ -349,6 +349,10 @@
     <button title="Choose where it comes back when an owner retrieves it"><i class="fa fa-location-arrow" aria-hidden="true"></i>Move spawn point</button>
   </form>
   {{end}}
+  {{else if .Vehicle.Covered}}
+  {{/* A covered vehicle has nothing to repair or move: the cover comes off first, and the vehicle gets a new id. */}}
+  <p>The cover holds a {{.Vehicle.Type}}. Uncover it to repair, unlock or move it.</p>
+  {{if and .Can.Repair .Keys}}<p><button hx-post="{{$base}}/uncover" hx-target="#panel-flash" title="Take the cover off; the vehicle gets a new id"><i class="fa fa-car" aria-hidden="true"></i>Uncover</button></p>{{end}}
   {{else}}
   {{if .Can.Repair}}<p>
     <strong>Repair:</strong>
@@ -363,6 +367,26 @@
     {{if .Can.Repair}}<button hx-post="{{$base}}/flip" hx-target="#panel-flash" title="Stand it upright on its wheels"><i class="fa fa-refresh" aria-hidden="true"></i>Flip upright</button>{{end}}
     {{if .Can.Delete}}{{if .Vehicle.Occupants}}<button class="danger" disabled title="DayZ 1.30 crashes the server after the deletion of a vehicle a player sits in (DayZ issue DZG-3111, to be fixed in DayZ)"><i class="fa fa-trash" aria-hidden="true"></i>Delete</button> <strong class="warn">{{len .Vehicle.Occupants}} player{{if gt (len .Vehicle.Occupants) 1}}s{{end}} inside: a vehicle with crew cannot be deleted</strong>{{else}}<button class="danger" hx-post="{{$base}}/delete" hx-target="#panel-flash" hx-confirm="Delete this {{.Vehicle.Type}}?"><i class="fa fa-trash" aria-hidden="true"></i>Delete</button>{{end}}{{end}}
   </p>
+  {{/* The lock and the key of an Expansion vehicle. The two actions that take protection away from the owner
+       (unlock, unregister key) need an arm step: the button opens a box that names the owner and the consequence,
+       and only the danger button inside sends the command. */}}
+  {{if and .Keys (or .Vehicle.Locked .Vehicle.Keyed .Vehicle.Owner)}}
+  <div class="grp keys"><span class="gname">Key</span>
+    <div>
+      <p class="keystate">{{if .Vehicle.Locked}}<i class="fa fa-lock" aria-hidden="true"></i>Locked{{else}}<i class="fa fa-unlock" aria-hidden="true"></i>Unlocked{{end}}{{if .Vehicle.Keyed}}, key paired{{else}}, no key{{end}}</p>
+      {{if .Can.Delete}}
+      {{if .Vehicle.Locked}}<details class="arm"><summary class="btn"><i class="fa fa-unlock" aria-hidden="true"></i>Unlock…</summary>
+        <div><p>Anyone can open and drive this {{.Vehicle.Type}}{{with .Vehicle.Owner}} of {{.}}{{end}}. The key still locks it again.</p>
+        <button class="danger" hx-post="{{$base}}/unlock" hx-target="#panel-flash">Unlock now</button>
+        <button type="button" class="quiet" data-disarm>Keep locked</button></div></details>{{end}}
+      {{if .Vehicle.Keyed}}<details class="arm final"><summary class="btn"><i class="fa fa-key" aria-hidden="true"></i>Unregister key…</summary>
+        <div><p>The key{{with .Vehicle.Owner}} of {{.}}{{end}} no longer opens this {{.Vehicle.Type}}, and the lock goes. This cannot be undone.</p>
+        <button class="danger" hx-post="{{$base}}/unregister-key" hx-target="#panel-flash">Unregister key now</button>
+        <button type="button" class="quiet" data-disarm>Keep the key</button></div></details>{{end}}
+      {{end}}
+    </div>
+  </div>
+  {{end}}
   {{end}}
 </div>
 {{end}}

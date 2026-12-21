@@ -40,6 +40,7 @@ func feedFromRCon(reg *admin.Registry) func(string, battleye.Event) {
 var feedActions = map[string]bool{
 	"teleport": true, "spawn_item": true, "spawn_vehicle": true,
 	"vehicle_repair": true, "vehicle_flip": true, "vehicle_move": true, "vehicle_delete": true,
+	"vehicle_uncover": true, "vehicle_unlock": true, "vehicle_unregister_key": true,
 	"storedvehicle_retrieve": true, "storedvehicle_move": true, "flag_raise": true,
 	"flag_charge": true, "territory_member_add": true, "territory_member_remove": true, "base_destroy": true,
 	"player.kill": true, "player.heal": true, "player.fixgear": true,

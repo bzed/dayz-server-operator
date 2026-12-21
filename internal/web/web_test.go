@@ -228,7 +228,7 @@ func TestInstanceAndFragments(t *testing.T) {
 	for _, want := range []string{"OffroadHatchback", "50%", "/vehicles/1.2.3.4/panel", "Motorbike_01", "fa-motorcycle", "Old_Bike_Red", "fa-bicycle", "Boat_01_Orange", "fa-ship", "Sedan_02 <em>(covered)</em>", "Rita"} {
 		require.Contains(t, body, want, "vehicles")
 	}
-	require.NotContains(t, body, "/vehicles/c.c.c.c/panel", "vehicles")
+	require.Contains(t, body, "/vehicles/c.c.c.c/panel", "the covered row has its Actions button")
 	_, body, _ = e.get("/b/main/i/alpha/players/7656/panel")
 	require.Contains(t, body, `hx-post="/b/main/i/alpha/players/7656/teleport"`, "panel")
 	_, body, _ = e.get("/b/main/i/alpha/vehicles/1.2.3.4/panel")

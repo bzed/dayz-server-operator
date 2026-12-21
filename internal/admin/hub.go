@@ -727,6 +727,28 @@ func (h *Hub) validate(c *Command) error {
 				return errors.New("admin: the vehicle is covered (stored by Expansion) and cannot be moved")
 			}
 		}
+	case KindVehicleUncover:
+		if err := need("vehicle", c.Vehicle); err != nil {
+			return err
+		}
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		for _, v := range h.vehicles {
+			if v.ID == c.Vehicle && !v.Covered {
+				return errors.New("admin: the vehicle is not covered")
+			}
+		}
+	case KindVehicleUnlock, KindVehicleUnregisterKey:
+		if err := need("vehicle", c.Vehicle); err != nil {
+			return err
+		}
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		for _, v := range h.vehicles {
+			if v.ID == c.Vehicle && v.Covered {
+				return errors.New("admin: the vehicle is covered (stored by Expansion); uncover it first")
+			}
+		}
 	case KindStoredVehicleRetrieve, KindStoredVehicleMove:
 		if err := need("vehicle", c.Vehicle); err != nil {
 			return err
