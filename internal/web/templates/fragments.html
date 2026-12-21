@@ -66,8 +66,8 @@
   </tbody>
 </table></div>{{end}}
 {{if .Stored}}<h3><i class="fa fa-archive" aria-hidden="true"></i>Stored in the Expansion garage</h3>
-<div class="scroll"><table>
-  <thead><tr><th>Class</th><th>Position</th><th>Stored by</th><th>Owners</th><th>Note</th><th></th></tr></thead>
+<div class="scroll"><table data-sort-key="stored">
+  <thead><tr><th data-sort="text">Class</th><th data-sort="text">Position</th><th data-sort="text">Stored by</th><th data-sort="text">Owners</th><th data-sort="text">Note</th><th></th></tr></thead>
   <tbody>
   {{range .Stored}}
     <tr id="vehicle-{{.ID}}">

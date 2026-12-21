@@ -49,6 +49,13 @@ func TestVehiclesFragmentListsStoredVehiclesApart(t *testing.T) {
 	// The live table keeps its columns and its panel button.
 	require.Contains(t, body, `<th data-sort="num">Health</th>`)
 	require.Contains(t, body, `/vehicles/1.2.3.4/panel`)
+	// The stored table sorts by a click like the live one: its headers carry data-sort, and the table
+	// has its own sort key, so the order of the two tables stays apart.
+	garage := body[at:]
+	require.Contains(t, garage, `<table data-sort-key="stored">`, "the stored table needs its own sort key: %s", body)
+	for _, h := range []string{"Class", "Position", "Stored by", "Owners", "Note"} {
+		require.Contains(t, garage, `<th data-sort="text">`+h+`</th>`, "the %s header of the stored table must sort: %s", h, body)
+	}
 }
 
 // A garage owner who never connected to these servers cannot be resolved: the GUID stays, as

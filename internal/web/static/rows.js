@@ -225,12 +225,15 @@
   window.addEventListener('hashchange', jumpToRow);
 
   // Clicking a header sorts the table by that column. The tables are replaced on every poll, so the
-  // chosen column and direction are kept per table (keyed by the polling element) and applied again
-  // after each swap.
+  // chosen column and direction are kept per table and applied again after each swap.
   var sorts = {};
+  // The key names a table within its poll: the hx-get of the polling element, the table's
+  // data-sort-key behind it. One poll can hold more than one table (the live and the stored vehicle
+  // tables), and they sort apart. Not the index of the table: the live table is missing when no
+  // vehicle is in the world.
   function key(table) {
     var host = table.closest('[data-poll]');
-    return host ? host.getAttribute('hx-get') : '';
+    return host ? host.getAttribute('hx-get') + '|' + (table.getAttribute('data-sort-key') || '') : '';
   }
   // The sort key of a cell is its data-sort attribute when it has one (a timestamp, a bare name), else its
   // trimmed text. A column sorts as numbers (parseFloat, no number sorts first) when its header says
@@ -289,7 +292,7 @@
     applySort(table);
   });
   document.addEventListener('htmx:afterSettle', function (e) {
-    var t = e.target.querySelector && e.target.querySelector('table');
-    if (t) applySort(t);
+    var tables = e.target.querySelectorAll && e.target.querySelectorAll('table');
+    if (tables) tables.forEach(applySort);
   });
 })();
