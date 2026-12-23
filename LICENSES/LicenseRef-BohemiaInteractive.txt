@@ -1,0 +1,11 @@
+Satellite imagery of DayZ maps in screenshots
+=============================================
+
+Applies to the map background in docs/images/map.webp and
+docs/images/map-player.webp.
+
+The background is the satellite imagery of the DayZ map Chernarus, which is
+the artwork and property of Bohemia Interactive a.s. The screenshots show it
+scaled down, to illustrate the web interface of dzo. The licence of dzo does
+not cover the imagery and grants no rights to it. dzo is not affiliated with
+or endorsed by Bohemia Interactive.

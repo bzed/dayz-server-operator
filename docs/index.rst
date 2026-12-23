@@ -12,6 +12,11 @@ and exports monitoring data. An optional web interface adds player management, m
 admin map. Debian 13 is the reference distribution; :doc:`installation` lists the
 other distributions and the level each one is tested at.
 
+.. figure:: images/map.webp
+   :alt: The live map of Chernarus with players, vehicles and events
+
+   The live map of the web interface. :doc:`web` shows the other pages.
+
 .. note::
 
    dzo is under active development. These pages describe how dzo works and is

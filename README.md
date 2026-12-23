@@ -27,6 +27,10 @@ in a git repository you own. It installs from the native package of Debian,
 Ubuntu, Fedora, the RHEL 10 family and Arch; [how well each is tested](#supported-distributions)
 differs.
 
+<p align="center">
+  <img src="docs/images/map.webp" alt="The live map of the web interface with players, vehicles, helicopter crashes and a contaminated area" width="900">
+</p>
+
 **Built with**
 [![Debian](assets/built-with-debian.svg)](https://www.debian.org/)
 [![Go](assets/built-with-go.svg)](https://go.dev/)
@@ -69,6 +73,19 @@ differs.
   through `dzo-admin` or RCon, because `messages.xml` sends nothing on DayZ 1.30.
 - **A built-in BattlEye RCon client.** Used for the graceful restart, `dzo rcon`,
   bans and the player events.
+
+## Screenshots
+
+The pages are real, the players are invented. The
+[web interface guide](https://bzed.github.io/dayz-server-operator/web.html) shows more of them.
+
+| | |
+|---|---|
+| **Dashboard**: every instance at a glance<br><img src="docs/images/dashboard.webp" alt="Dashboard with three instances"> | **Events**: kills, chat, joins and base building, live<br><img src="docs/images/events.webp" alt="Event log of an instance"> |
+| **Map**: act on a player where they stand<br><img src="docs/images/map-player.webp" alt="Map zoomed to a player with the action menu open"> | **Vehicles**: owner, last driver and garage<br><img src="docs/images/vehicles.webp" alt="Vehicle table"> |
+| **Player history**: BattlEye, Steam and your own bans<br><img src="docs/images/player.webp" alt="Page of a banned player"> | **Bases**: who owns a base, its members and actions<br><img src="docs/images/bases.webp" alt="Bases table with the panel of a flag"> |
+
+## Documentation
 
 The full documentation, including the quick start, the configuration reference
 and the operations guide, is at
@@ -331,6 +348,7 @@ $ make reuse     # SPDX/REUSE licence header check
 $ make test      # unit tests
 $ make cover     # tests + the 85% coverage gate
 $ make licenses  # dependency licence allow-list check
+$ make screenshots  # the images of the README and the docs, from an invented installation
 $ make e2e       # browser end-to-end tests (needs Chrome or Chromium; make e2e-container runs them in podman)
 ```
 

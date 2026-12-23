@@ -20,7 +20,7 @@ COVERAGE_MIN := 85
 GO           ?= go
 
 .PHONY: all cheatsheet docs build build-static test test-race cover coverage-check cover-html lint vet fmt fmt-check \
-        licenses reuse vulncheck fuzz e2e e2e-container check deb clean tidy generate servermods servermods-check servermods-lock test-findfile test-client vendor-web
+        licenses reuse vulncheck fuzz e2e e2e-container screenshots check deb clean tidy generate servermods servermods-check servermods-lock test-findfile test-client vendor-web
 
 all: lint reuse test build
 
@@ -95,6 +95,11 @@ vulncheck:
 e2e:
 	$(GO) test -tags e2e -count=1 -race -run '^TestE2E' ./internal/web/
 
+## screenshots: make docs/images, the screenshots of README.md and docs/, from an invented installation. Needs
+## Chrome/Chromium; DZO_SCREENSHOT_TILES is the maptiles directory with the imagery (docs/development.rst).
+screenshots:
+	DZO_SCREENSHOT_DIR=$(CURDIR)/docs/images $(GO) test -tags "e2e screenshots" -count=1 -run '^TestScreenshots$$' ./internal/web/
+
 ## e2e-container: make e2e (or DZO_E2E_TARGET) inside a debian:trixie podman container, for machines
 ## that are not Debian trixie: the same Chromium the CI job uses (images/e2e/Containerfile,
 ## docs/development.rst). DZO_E2E_SUITE (trixie), DZO_E2E_TARGET (e2e) and DZO_E2E_PODMAN_OPTS
@@ -149,6 +154,7 @@ check: fmt-check vet lint reuse licenses vulncheck test-race e2e fuzz coverage-c
 vet:
 	$(GO) vet ./...
 	$(GO) vet -tags e2e ./internal/web/
+	$(GO) vet -tags "e2e screenshots" ./internal/web/
 
 ## fmt: gofmt all Go sources in place.
 fmt:

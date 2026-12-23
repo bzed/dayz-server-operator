@@ -8,6 +8,11 @@ The web interface has a live map of each server: players, vehicles, active
 events and markers from other mods. Dragging a player's icon teleports the player, and
 the context menu of every icon offers its actions.
 
+.. figure:: images/map.webp
+   :alt: The live map of Chernarus with players, vehicles and events
+
+   The whole map. The colour of a player's icon shows the health. The players are invented.
+
 Teleporting by drag
 -------------------
 
@@ -289,6 +294,12 @@ The note clears and the map zooms in again when the player appears. A player who
 zoom again too, and the map follows the player again. The note is text only: a name from the link
 never becomes markup of the page.
 
+.. figure:: images/map-player.webp
+   :alt: The map zoomed to a player, with the menu of the player open
+
+   The map on a player from a link: the ring marks the player, and a click opens the menu.
+   The circle is the territory of the flag.
+
 A ``player`` value that is not 1 to 20 digits is ignored. The map opens as usual and shows no note.
 The place link (``x`` and ``z``, see above) still works in the same address. The map shows both
 markers. The zoom to the player comes last, so the player wins. While the player is in no list, the
@@ -345,7 +356,8 @@ tiles status`` says when the source file changed since. ``dzo serve`` keeps the 
 ``paths.cache`` and serves them to authenticated users only. So the web interface
 shows them to everyone who can see the map, and to nobody
 else. The imagery is Bohemia Interactive's artwork, which is why dzo builds
-it on your host from your own game files and does not ship it.
+it on your host from your own game files and does not ship the tiles. The screenshots in
+this documentation show it scaled down.
 
 Active events
 -------------
