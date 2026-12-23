@@ -403,6 +403,7 @@ dd .flag { margin-right: .4em; }
 .evlog.hide-kills [data-group=kills], .evlog.hide-chat [data-group=chat], .evlog.hide-players [data-group=players], .evlog.hide-building [data-group=building],
 .evlog.hide-raids [data-group=raids], .evlog.hide-flags [data-group=flags], .evlog.hide-stashes [data-group=stashes], .evlog.hide-admin [data-group=admin] { display: none; }
 .evnew { position: absolute; right: 1.5rem; bottom: .75rem; }
+.evnew[hidden] { display: none; }
 .evinput { display: flex; gap: .5rem; margin-top: .75rem; }
 .evinput input[name=text] { flex: 1; }
 #evconn { display: none; position: static; }

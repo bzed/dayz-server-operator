@@ -56,6 +56,28 @@ func TestE2EEventsPageTailsTheFeed(t *testing.T) {
 	require.Never(t, func() bool { return b.count("#evlog li") > 1000 }, time.Second, 100*time.Millisecond)
 }
 
+// The "new events" button shows only while the reader is scrolled up and something new came in.
+func TestE2EEventsNewButtonShowsOnlyWhenScrolledUp(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	useRealAssets(t, e.assets)
+	for i := range 60 {
+		e.hub.AddFeed(admin.FeedEvent{Kind: admin.FeedChat, Name: "Bob", Text: fmt.Sprint("line ", i)})
+	}
+	b := newBrowser(t)
+	shown := func() bool {
+		var s bool
+		_ = chromedp.Run(b.ctx, chromedp.Evaluate(`document.getElementById('evnew').offsetParent !== null`, &s))
+		return s
+	}
+	b.run(t, chromedp.Navigate(e.url("/b/main/i/alpha/events")), chromedp.WaitVisible(`#evlog li`))
+	require.False(t, shown(), "nothing new at the end of the log")
+	b.run(t, chromedp.Evaluate(`document.getElementById('evlog').scrollTop = 0`, nil))
+	e.hub.AddFeed(admin.FeedEvent{Kind: admin.FeedChat, Name: "Bob", Text: "new"})
+	require.Eventually(t, shown, 10*time.Second, 50*time.Millisecond, "a new event while scrolled up shows the button")
+	b.run(t, chromedp.Click(`#evnew`))
+	require.Eventually(t, func() bool { return !shown() }, 5*time.Second, 50*time.Millisecond, "the button goes away at the end")
+}
+
 func TestE2EEventsFilterHidesAGroup(t *testing.T) {
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
