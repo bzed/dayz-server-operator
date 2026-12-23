@@ -30,6 +30,13 @@ func (b *browser) attr(sel, name string) string {
 	return v
 }
 
+// look is the opacity and the cursor of the first element that matches sel, which tell a disabled button apart.
+func (b *browser) look(sel string) string {
+	var v string
+	_ = chromedp.Run(b.ctx, chromedp.Evaluate(`(function(){var s=getComputedStyle(document.querySelector(`+jsString(sel)+`));return s.opacity+' '+s.cursor;})()`, &v))
+	return v
+}
+
 // The group button stays disabled until another option is picked; its confirm names the old and the new group;
 // picking the original option again disables it.
 func TestE2EGroupFormDisabledUntilChanged(t *testing.T) {
@@ -44,9 +51,11 @@ func TestE2EGroupFormDisabledUntilChanged(t *testing.T) {
 	form := `.playerpanel form[hx-post$="/group"]`
 	sel, btn := form+` select[name=group_id]`, form+` button[data-affil-submit]`
 	require.True(t, b.disabled(btn), "disabled when the panel opens")
+	require.Equal(t, "0.5 not-allowed", b.look(btn), "a disabled button looks disabled")
 
 	b.pick(t, sel, "-1")
 	require.False(t, b.disabled(btn), "another option enables it")
+	require.Equal(t, "1 pointer", b.look(btn), "an enabled button looks like one")
 	require.Equal(t, "Move Alice from Wolves to No group?", b.attr(form, "hx-confirm"))
 
 	b.pick(t, sel, "7")

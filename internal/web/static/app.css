@@ -87,6 +87,7 @@ h1 .fa, h2 .fa, h3 .fa, th .fa, td .fa, button .fa, .btn .fa, nav .fa { margin-r
 .brand .fa { margin-right: .3em; }
 button.danger, .btn.danger { background: var(--flare); border-color: var(--flare); color: #fff; }
 button.quiet { background: transparent; color: var(--ink); }
+button:disabled { opacity: .5; cursor: not-allowed; filter: none; }
 
 .flash { padding: .45rem .75rem; border-radius: var(--r); margin: .4rem 0; border: 1px solid var(--ink); background: var(--surface); border-left-width: 5px; border-left-color: var(--online); }
 .flash.err { border-left-color: var(--flare); }
@@ -230,6 +231,8 @@ main > .flash.err { margin: 1rem; }
 .ctx button[role=menuitem]:hover, .ctx button[role=menuitem]:focus-visible { background: var(--ink); color: var(--bg); outline: 0; filter: none; }
 .ctx button.danger[role=menuitem] { color: var(--flare); }
 .ctx button.danger[role=menuitem]:hover, .ctx button.danger[role=menuitem]:focus-visible { background: var(--flare); color: #fff; }
+.ctx button[role=menuitem]:disabled:hover { background: transparent; color: var(--ink); }
+.ctx button.danger[role=menuitem]:disabled:hover { color: var(--flare); }
 .ctx form { padding: .3rem .8rem .5rem; display: grid; gap: .35rem; }
 .ctx label { display: grid; gap: .1rem; font-size: .85rem; color: var(--muted); }
 .ctx label input, .ctx label select { margin: 0; width: 100%; color: var(--ink); font-size: 1rem; }
@@ -354,7 +357,6 @@ button.info .fa { margin: 0; }
 .pop p { margin: .2rem 0 0; }
 .pop:empty { display: none !important; }
 td.who:hover .pop, td.who:focus-within .pop, td.who.open .pop { display: block; }
-button.profile[disabled] { opacity: .5; cursor: not-allowed; }
 
 /* Phones: a taller header, and a navigation that wraps instead of running off the screen. */
 @media (max-width: 700px) {
