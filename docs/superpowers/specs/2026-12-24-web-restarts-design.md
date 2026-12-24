@@ -151,9 +151,9 @@ countdown would begin, the server goes down at once, as today, and the record sa
   the length of `startup_timeout`.
 - Any other manual request is refused with what is running and who started it (API: `409`).
 
-**Cancel** writes a request with the job's id and then wakes the job's main process with a signal. The request
-counts, not the signal: the job looks for it at every start and every step, so a cancel is not lost while
-systemd is restarting the job, and children (`systemctl`, snapshot, hooks) never get the signal. It is honoured
+**Cancel** writes a request with the job's id. The job looks for it at its start and then once a second, also
+while a long step runs, so a cancel is not lost while systemd is restarting the job. There is no signal: it
+could hit a child (`systemctl`, snapshot, hooks) or come too early. It is honoured
 up to `kicked`: the job tells the players, unlocks the server and ends as `cancelled`. After that the answer is
 "too late to cancel". A shutdown of the host during the countdown unlocks the server and ends the job. The old
 `restart-cancel` flag file is deleted and never read.
@@ -370,8 +370,7 @@ hashima   In maintenance since 14:10, stopped by anna     [Start]
 - How the timer's minutes are stored and read back, and the exact systemd properties of the job (restart
   limits, stop timeout, exit codes).
 - The package split, the names of internal commands and types, the format of the times in the record.
-- Reading systemd through `systemctl show` or D-Bus, within "no new dependency". Option names
-  differ between systemd versions (`--kill-who`, `--kill-whom`).
+- Reading systemd through `systemctl show` or D-Bus, within "no new dependency".
 - Visual details, within section 7.
 - The order of the work. Suggested: job, record and watchdog with the CLI on top, schedule and updates,
   maintenance, API, web. Each part is useful and releasable alone.
