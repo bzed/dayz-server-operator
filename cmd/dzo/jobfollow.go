@@ -128,7 +128,7 @@ func launchByHand(ctx context.Context, cmd *cobra.Command, cfg *config.Config, l
 	case r.Kind != jobs.KindStop || errors.As(err, &busy) || errors.As(err, &invalid):
 		return "", err
 	}
-	return "", stopPlainly(ctx, cmd, r.Instance, r.Minutes, err)
+	return "", stopPlainly(ctx, cmd, cfg, r.Instance, r.Minutes, !r.StartAfterReboot, err)
 }
 
 // interruptible is the context of a command that follows a job: an interrupt ends the following, and the

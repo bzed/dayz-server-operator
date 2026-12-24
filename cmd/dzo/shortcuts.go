@@ -76,15 +76,58 @@ func lifecycleOf(cmd *cobra.Command) instance.Lifecycle {
 	return lc
 }
 
-// stopPlainly stops a server without a job and without its countdown, when there can be no job.
-func stopPlainly(ctx context.Context, cmd *cobra.Command, name string, minutes int, why error) error {
+// stopPlainly stops a server without a job and without its countdown, when there can be no job. cfg is nil if it
+// does not load. stayDown is the choice of --no-start-after-reboot, which only a job can save.
+func stopPlainly(ctx context.Context, cmd *cobra.Command, cfg *config.Config, name string, minutes int, stayDown bool, why error) error {
+	warn := func(format string, a ...any) {
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: "+format+"\n", a...)
+	}
 	countdown := "a countdown"
 	if minutes > 0 {
 		countdown = fmt.Sprintf("the countdown of %d minutes", minutes)
 	}
-	_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s stops at once, without %s: %v\nwarning: %s is not marked as in maintenance, so a restart "+
-		"that is under way or scheduled can start it again\n", name, countdown, why, name)
+	warn("%s stops at once, without %s: %v", name, countdown, why)
+	const comesBack = "a restart that is under way or scheduled can start it again"
+	if cfg == nil {
+		warn("%s is not marked as in maintenance by this stop. Unless it was in maintenance before, %s", name, comesBack)
+	} else {
+		m, found, err := jobs.Store{Dir: cfg.Paths.DB}.Mark(name)
+		void := false
+		if found {
+			state, serr := lifecycleOf(cmd).State(ctx, name)
+			void = serr == nil && !instance.Down(state) && state != instance.StateQueued
+		}
+		switch {
+		case void: // the server came up after it, and dzo watchdog may be about to remove it
+			warn("the maintenance mark of %s is older than its last start and does not count: %s", name, comesBack)
+		case err != nil:
+			warn("the maintenance mark of %s cannot be read, and this stop did not change it: %v", name, err)
+		case found:
+			warn("%s stays in maintenance as it was: %s", name, describeMark(m))
+		default:
+			warn("%s is not marked as in maintenance, so %s", name, comesBack)
+		}
+		stayDown = stayDown && (err != nil || !found || void || m.StartAfterReboot)
+	}
+	if stayDown {
+		warn("--no-start-after-reboot was not saved: %s can start again after a reboot of the host", name)
+	}
 	return lifecycleOf(cmd).Stop(ctx, name)
+}
+
+// describeMark says since when a server is in maintenance, who began it, and what a reboot does.
+func describeMark(m jobs.Mark) string {
+	text := "it starts again after a reboot of the host"
+	if !m.StartAfterReboot {
+		text = "it stays stopped after a reboot of the host"
+	}
+	if m.By != "" {
+		text = "by " + m.By + ", " + text
+	}
+	if !m.Since.IsZero() {
+		text = "since " + m.Since.Local().Format("2006-01-02 15:04") + " " + text
+	}
+	return text
 }
 
 // known refuses a name that is no server: a job would mark it as in maintenance. A server that is not in
@@ -135,7 +178,7 @@ func newStopCmd() *cobra.Command {
 			cfg, err := config.Load(configPath)
 			switch {
 			case err != nil && !all && !counting && !cancel:
-				return stopPlainly(cmd.Context(), cmd, args[0], 0, err) // a stop is always possible
+				return stopPlainly(cmd.Context(), cmd, nil, args[0], 0, stayDown, err) // a stop is always possible
 			case err != nil:
 				return err
 			case !all && cancel:

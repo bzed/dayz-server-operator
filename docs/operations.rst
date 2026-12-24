@@ -348,9 +348,11 @@ In two cases ``dzo stop`` stops the server directly through systemd, without a j
 * The job cannot begin, for example because ``paths.db`` is not writable or ``systemd-run`` fails. This also applies
   to each server of ``--all``.
 
-Then the server stops at once, also if you asked for a countdown. dzo prints a warning with the reason. The server is
-not marked as in maintenance, so a restart that runs or the next scheduled restart can start it again. Correct the
-problem and run ``dzo stop <name>`` again.
+Then the server stops at once, also if you asked for a countdown. dzo prints a warning with the reason. This stop
+writes no mark. A server that was in maintenance before stays in maintenance, and the warning says since when and by
+whom. Any other server is not marked as in maintenance, so a restart that runs or the next scheduled restart can start it
+again. ``--no-start-after-reboot`` is not saved either: the warning says so, unless the mark that is there already has
+that choice. Correct the problem and run ``dzo stop <name>`` again.
 
 Scheduled restarts
 ------------------

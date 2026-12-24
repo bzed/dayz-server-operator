@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -282,6 +283,74 @@ func TestStopWithoutAJob(t *testing.T) {
 		_, err := e.run("stop", "x", "--minutes", "5", "--lock", "9")
 		require.ErrorContains(t, err, "minutes")
 		assert.Empty(t, e.systemctl())
+	})
+}
+
+// What the stop could not write matters only if the server has no mark that says it.
+func TestStopWithoutAJobLooksAtTheMark(t *testing.T) {
+	const (
+		unmarked = "not marked as in maintenance"
+		notSaved = "--no-start-after-reboot was not saved"
+	)
+	at := time.Date(2026, 12, 24, 18, 0, 0, 0, time.UTC)
+	for name, tc := range map[string]struct {
+		mark *jobs.Mark
+		args []string
+		says []string
+		not  []string
+	}{
+		"no mark":            {says: []string{unmarked}, not: []string{notSaved}},
+		"no mark, stay down": {args: []string{"--no-start-after-reboot"}, says: []string{unmarked, notSaved}},
+		"a mark":             {mark: &jobs.Mark{By: "anna", Since: at, StartAfterReboot: true}, says: []string{"x stays in maintenance", "by anna", "it starts again after a reboot"}, not: []string{unmarked, notSaved}},
+		"a mark, stay down":  {mark: &jobs.Mark{By: "anna", StartAfterReboot: true}, args: []string{"--no-start-after-reboot"}, says: []string{"x stays in maintenance", notSaved}, not: []string{unmarked}},
+		"stays down already": {mark: &jobs.Mark{By: "anna"}, args: []string{"--no-start-after-reboot"}, says: []string{"x stays in maintenance", "stays stopped after a reboot"}, not: []string{unmarked, notSaved}},
+	} {
+		for _, which := range []string{"x", "--all"} {
+			t.Run(name+" "+which, func(t *testing.T) {
+				e := newCLIEnv(t, announcingSite(t))
+				e.put("fails-x", "")
+				if tc.mark != nil {
+					require.NoError(t, e.store.SetMark("x", *tc.mark))
+				}
+				out, err := e.run(append([]string{"stop", which}, tc.args...)...)
+				require.NoError(t, err, out)
+				for _, s := range tc.says {
+					assert.Contains(t, out, s)
+				}
+				for _, s := range tc.not {
+					assert.NotContains(t, out, s)
+				}
+			})
+		}
+	}
+	t.Run("a mark that cannot be read", func(t *testing.T) {
+		e := newCLIEnv(t, announcingSite(t))
+		e.put("fails-x", "")
+		writeFile(t, e.store.MarkPath("x"), "{")
+		out, err := e.run("stop", "x", "--no-start-after-reboot")
+		require.NoError(t, err, out)
+		assert.Contains(t, out, "the maintenance mark of x cannot be read")
+		assert.Contains(t, out, notSaved)
+		assert.NotContains(t, out, unmarked)
+	})
+	t.Run("the server runs in spite of its mark", func(t *testing.T) {
+		e := newCLIEnv(t, announcingSite(t))
+		e.put("fails-x", "")
+		e.put("state", "active")
+		require.NoError(t, e.store.SetMark("x", jobs.Mark{By: "anna"}))
+		out, err := e.run("stop", "x", "--no-start-after-reboot")
+		require.NoError(t, err, out)
+		assert.Contains(t, out, "does not count")
+		assert.Contains(t, out, notSaved)
+		assert.NotContains(t, out, "stays in maintenance")
+	})
+	t.Run("the configuration does not load", func(t *testing.T) {
+		e := newCLIEnv(t, announcingSite(t))
+		writeFile(t, e.cfgPath, "paths: [\n")
+		out, err := e.run("stop", "x", "--no-start-after-reboot")
+		require.NoError(t, err, out)
+		assert.Contains(t, out, "Unless it was in maintenance before")
+		assert.Contains(t, out, notSaved)
 	})
 }
 
