@@ -276,3 +276,14 @@ func TestEvaluateScheduleUpdateSlot(t *testing.T) {
 		assert.Equal(t, c.apply, d.Apply)
 	}
 }
+
+func TestTheDeferredTimeIsShownInTheZoneOfTheHost(t *testing.T) {
+	berlin, err := time.LoadLocation("Europe/Berlin")
+	require.NoError(t, err)
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, berlin)
+	d, err := EvaluateSchedule(site.UpdatesConfig{ApplyWithScheduledRestart: true}, ScheduleInput{
+		PendingSince: now, Now: now, NextScheduledRestart: time.Date(2026, 1, 1, 15, 0, 0, 0, time.UTC),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "deferred to the scheduled restart at 2026-01-01T16:00:00+01:00", d.Reason)
+}

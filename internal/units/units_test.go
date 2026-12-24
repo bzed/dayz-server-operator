@@ -585,3 +585,18 @@ func TestSyncWithoutTheAdminModMakesNoAnnounceToken(t *testing.T) {
 	require.NoError(t, err)
 	assert.NoFileExists(t, filepath.Join(e.opts.Cfg.Paths.Secrets, "announce.token"), "no instance runs dzo-admin: no token needed")
 }
+
+// A check that runs less than once an hour can fall into quiet_hours every time.
+func TestTheUpdateCheckRunsAtLeastHourly(t *testing.T) {
+	for _, interval := range []string{"24h", "5h", "2h"} {
+		e := newEnv(t)
+		yaml := filepath.Join(e.data, "site", "instances", "x", "instance.yaml")
+		b, err := os.ReadFile(yaml)
+		require.NoError(t, err)
+		write(t, yaml, strings.Replace(string(b), "check_interval: 30m, restart_minute: 0, ", "check_interval: "+interval+", ", 1))
+		e.sync(false)
+		timer, err := os.ReadFile(filepath.Join(e.data, "u", "dzo-update-check.timer"))
+		require.NoError(t, err)
+		assert.Contains(t, string(timer), "OnCalendar=hourly\n", interval)
+	}
+}

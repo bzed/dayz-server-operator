@@ -701,7 +701,7 @@ func TestUpdateCheckLaunchesAJob(t *testing.T) {
 		j := newJobEnv(t, t.TempDir())
 		b, err := os.ReadFile(j.yaml())
 		require.NoError(t, err)
-		writeFile(t, j.yaml(), string(b)+"updates: {policy: auto, restart_announce: {minutes: 2, lock: 9, kick: 1}}\n")
+		writeFile(t, j.yaml(), string(b)+"updates: {policy: auto, restart_announce: {minutes: 2, lock: 9, kick: 1, text: \"Mod\\nupdate\"}}\n")
 		j.mod("g2")
 		writeFile(t, filepath.Join(j.data, "src", "addons", "a.pbo"), "g2")
 		e := newCLIEnv(t, j.cfgPath)
@@ -722,7 +722,7 @@ func TestUpdateCheckLaunchesAJob(t *testing.T) {
 		assert.Empty(t, r.Actor)
 		assert.False(t, r.Check)
 		assert.Equal(t, 2, r.Lock, "lowered to fit")
-		assert.NotEmpty(t, r.Text)
+		assert.Equal(t, "Mod update", r.Text, "one line")
 	})
 	t.Run("a job runs", func(t *testing.T) {
 		e, _ := setup(t, "")

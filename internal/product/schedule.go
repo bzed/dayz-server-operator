@@ -93,7 +93,7 @@ func EvaluateSchedule(cfg site.UpdatesConfig, in ScheduleInput) (Decision, error
 
 	if cfg.ApplyWithScheduledRestart && !in.NextScheduledRestart.IsZero() && in.NextScheduledRestart.After(now) {
 		return Decision{Apply: false, Reason: fmt.Sprintf(
-			"deferred to the scheduled restart at %s", in.NextScheduledRestart.Format(time.RFC3339))}, nil
+			"deferred to the scheduled restart at %s", in.NextScheduledRestart.In(now.Location()).Format(time.RFC3339))}, nil
 	}
 
 	if cfg.BatchDelay.Std() > 0 && pendingFor < cfg.BatchDelay.Std() {

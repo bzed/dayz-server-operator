@@ -85,10 +85,10 @@ from macros). Report a mod whose ``config.bin`` it cannot read.
 Automatic mod updates
 ---------------------
 
-``dzo-update-check.timer`` runs every hour. For each instance whose
+``dzo-update-check.timer`` runs at least every hour. For each instance whose
 ``check_interval`` is due, dzo asks Steam which mods changed. It downloads
-them into new generations while the servers keep running, and then acts on the
-instance's ``updates.policy``:
+them into new generations while the servers keep running. On every run it then
+acts on each instance's ``updates.policy``:
 
 ``auto``
    dzo starts a restart :ref:`job <jobs>` if the rules below allow it: the ``restart_announce``
@@ -104,7 +104,7 @@ To avoid a restart for every single mod push, updates can be batched:
 
    updates:
      policy: auto                            # default; auto | notify | manual
-     check_interval: 1h                      # default; how often the check runs for this instance
+     check_interval: 1h                      # default; how often dzo asks Steam for this instance
      window: ["06:00-10:00", "14:00-16:00"]   # only restart in these windows
      quiet_hours: ["20:00-23:00"]            # no update restart here, also not after max_delay
      min_restart_interval: 4h                # after the last restart of any reason
@@ -269,7 +269,7 @@ noticed before an update needs it.
 The update engine
 -----------------
 
-``dzo-update-check.timer`` runs ``dzo update check --apply`` hourly. For every
+``dzo-update-check.timer`` runs ``dzo update check --apply`` at least every hour. For every
 instance whose ``check_interval`` is due it refreshes the mods. On every run it then
 compares what each server runs with the cache. A difference is a pending update. dzo records
 what the server runs at every start.
@@ -294,8 +294,9 @@ The check starts an update restart for a server with ``policy: auto`` only if al
 * No job runs for the server. If one runs, the check reports ``waiting``. This is not an error.
 
 ``dzo update status`` shows why the updates of a server wait. If dzo cannot start the job, the check reports
-the server as ``failed``, exits with an error and tries again on the next run. No Discord alert goes out in
-this case, because the job sends the alerts.
+the server as ``failed``, exits with an error and tries again on the next run. There is no job that could send
+an alert, so the check sends the Discord alert that a job failed. It sends it once, and again only if the
+error changes.
 
 A running instance keeps its unit until it is restarted, so ``dzo units sync``
 never changes a server under players; ``--deploy <name>`` writes the new

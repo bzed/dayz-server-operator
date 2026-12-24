@@ -84,7 +84,7 @@ What runs on the host
    * - ``dzo-backup-<name>.timer``
      - scheduled snapshots of an instance (``backup.schedule``)
    * - ``dzo-update-check.timer``
-     - check for mod updates and new server builds (hourly, or ``updates.check_interval``)
+     - check for mod updates and new server builds (at least hourly; ``updates.check_interval`` limits how often it asks Steam)
    * - ``dzo-backup-prune.timer``
      - daily snapshot retention
    * - ``dzo-logs.timer``

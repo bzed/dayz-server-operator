@@ -287,7 +287,9 @@ func instanceFile(o Options, inst *resolve.Instance) (File, error) {
 // Desired returns the unit files of the whole installation, and warnings
 // about instances that cannot be deployed yet.
 func Desired(o Options, tree *site.Tree) (files []File, warnings []string, err error) {
-	minCheck := time.Duration(0)
+	// The update check runs at least hourly: it decides about restarts on every run, and a run a day
+	// could fall into quiet_hours every time. check_interval limits how often it asks Steam.
+	minCheck := time.Hour
 	var slots []string // the minutes at which update restarts must be started
 	adminMod := false  // an instance runs the dzo-admin mod, which calls dzo serve
 	for _, name := range tree.InstanceNames() {
@@ -345,12 +347,9 @@ func Desired(o Options, tree *site.Tree) (files []File, warnings []string, err e
 				slots = append(slots, c)
 			}
 		}
-		if iv := inst.Updates.CheckInterval.Std(); iv > 0 && (minCheck == 0 || iv < minCheck) {
+		if iv := inst.Updates.CheckInterval.Std(); iv > 0 && iv < minCheck {
 			minCheck = iv
 		}
-	}
-	if minCheck == 0 {
-		minCheck = time.Hour
 	}
 	files = append(files, timer(o, "dzo-update-check", "Check for mod updates and apply them as the policies allow", o.cmd("update", "check", "--apply"), append([]string{Calendar(minCheck)}, slots...), true)...)
 	files = append(files, timer(o, "dzo-backup-prune", "Prune old snapshots", o.cmd("backup", "prune"), []string{"daily"}, true)...)

@@ -44,7 +44,8 @@ type env struct {
 	onRefresh  func()
 	launched   []string
 	mods       []string      // of the last launch
-	announced  site.Announce // of the last launch
+	countdown  jobs.Timeline // of the last launch
+	onNext     func()
 	launchErr  error
 	onLaunch   func(name string)
 	events     []notify.Event
@@ -91,20 +92,23 @@ func newEnv(t testing.TB, extra string) *env {
 			return ev.refreshErr
 		},
 		// The job: what it brings to the server, the test does at once.
-		Launch: func(_ context.Context, inst *resolve.Instance, mods []string, a site.Announce) error {
+		Launch: func(_ context.Context, inst *resolve.Instance, mods []string, t jobs.Timeline) error {
 			if ev.onLaunch != nil {
 				ev.onLaunch(inst.Name)
 			}
 			if ev.launchErr != nil {
 				return ev.launchErr
 			}
-			ev.launched, ev.mods, ev.announced = append(ev.launched, inst.Name), mods, a
+			ev.launched, ev.mods, ev.countdown = append(ev.launched, inst.Name), mods, t
 			return ev.deployOf(inst.Name)
 		},
 		Notify:            func(_ context.Context, e notify.Event) error { ev.events = append(ev.events, e); return nil },
 		SteamAuthRequired: func() bool { return ev.authNeeded },
 		MarkAuthRequired:  func() { ev.authMarked = true },
 		NextScheduledRestart: func(context.Context, *resolve.Instance) (instance.Schedule, error) {
+			if ev.onNext != nil {
+				ev.onNext()
+			}
 			return ev.next, ev.nextErr
 		},
 		History: func(name string) ([]jobs.Entry, error) { return ev.history[name], ev.historyErr },
@@ -197,7 +201,7 @@ func TestAutoLaunchesOneAnnouncedJob(t *testing.T) {
 	require.Equal(t, "launched", o.Action)
 	require.Equal(t, []string{"x"}, ev.launched)
 	assert.Equal(t, []string{"@tools"}, ev.mods)
-	assert.Equal(t, site.Announce{Minutes: 5, Lock: 2, Kick: 3, Text: "MOD UPDATE"}, ev.announced)
+	assert.Equal(t, jobs.Timeline{Minutes: 5, Lock: 3, Kick: 3, Text: "MOD UPDATE"}, ev.countdown, "fitted: the lock is not later than the kick")
 	assert.Empty(t, ev.kinds(), "the job sends the notifications")
 	assert.Equal(t, "an update restart was started", mustState(t, ev).Instances["x"].Decision)
 	ev.advance(time.Hour)
@@ -332,7 +336,7 @@ func TestRefreshAndApplyFailures(t *testing.T) {
 	o := ev.outcome(ev.check(true))
 	require.Equal(t, "failed", o.Action)
 	require.Error(t, o.Err)
-	assert.Empty(t, ev.kinds(), "the job sends the notifications")
+	assert.Equal(t, "job_failed", ev.kinds(), "there is no job that could tell")
 	st := mustState(t, ev)
 	assert.Len(t, st.Instances["x"].Pending, 1, "the update stays pending")
 	assert.Equal(t, "the snapshot failed", st.Instances["x"].LastError, "the update stays pending")
@@ -507,9 +511,9 @@ func TestAnUpdateStaysPendingUntilTheServerRunsIt(t *testing.T) {
 
 func TestAnnouncementDefaultsText(t *testing.T) {
 	inst := &resolve.Instance{}
-	assert.Equal(t, "MOD UPDATE! Restart", announcement(inst).Text, "default text")
+	assert.Equal(t, "MOD UPDATE! Restart", timeline(inst).Text, "default text")
 	inst.Updates.RestartAnnounce.Text = "Patching"
-	assert.Equal(t, "Patching", announcement(inst).Text, "configured text")
+	assert.Equal(t, "Patching", timeline(inst).Text, "configured text")
 }
 
 // second adds the server y with the same settings as x.
@@ -706,4 +710,108 @@ func TestAPausedCheckSaysWhyUpdatesWait(t *testing.T) {
 	is := mustState(t, ev).Instances["x"]
 	assert.Equal(t, []string{"@tools"}, is.Pending)
 	assert.Equal(t, "update restarts are paused until `dzo steam login` succeeds", is.Decision)
+}
+
+func TestCrashesDoNotStartMaxDelayAgain(t *testing.T) {
+	ev := newEnv(t, "updates: {policy: auto, min_restart_interval: 4h, batch_delay: 2h, max_delay: 12h}\n")
+	ev.mod("g2")
+	start := ev.now
+	for hour := 0; hour <= 24 && len(ev.launched) == 0; hour++ {
+		if hour%3 == 1 { // the server comes back with its old mods
+			ev.history["x"] = append([]jobs.Entry{entry(jobs.KindRestart, jobs.ReasonCrash, jobs.PhaseDone, ev.now)}, ev.history["x"]...)
+		}
+		ev.check(true)
+		if len(ev.launched) == 0 {
+			ev.advance(time.Hour)
+		}
+	}
+	require.Len(t, ev.launched, 1)
+	assert.Equal(t, 12*time.Hour, ev.now.Sub(start), "max_delay")
+}
+
+func TestAStartOfAJobStartsMaxDelayAgain(t *testing.T) {
+	for _, reason := range []jobs.Reason{jobs.ReasonManual, jobs.ReasonReboot} {
+		ev := newEnv(t, "updates: {policy: auto, window: ['06:00-07:00'], max_delay: 10h}\n")
+		ev.mod("g2")
+		ev.check(true)
+		ev.advance(9 * time.Hour)
+		ev.history["x"] = []jobs.Entry{entry(jobs.KindStart, reason, jobs.PhaseDone, ev.now)}
+		ev.advance(time.Hour)
+		assert.Equal(t, "waiting", ev.outcome(ev.check(true)).Action, reason)
+	}
+}
+
+func TestAPausedCheckKeepsTheReasonOfThePolicy(t *testing.T) {
+	for policy, why := range map[string]string{
+		"manual": "policy manual: restart when you are ready",
+		"notify": "policy notify; the updates install at the next restart",
+	} {
+		ev := newEnv(t, "updates: {policy: "+policy+"}\n")
+		ev.mod("g2")
+		ev.authNeeded = true
+		ev.check(true)
+		assert.Equal(t, why, mustState(t, ev).Instances["x"].Decision, policy)
+		assert.NotContains(t, ev.kinds(), "mod_update_detected", policy)
+	}
+}
+
+func TestAPausedCheckDropsTheOldReasonOfAServerThatDoesNotResolve(t *testing.T) {
+	ev := newEnv(t, "")
+	write(t, filepath.Join(ev.data, "site", "instances", "bad", "instance.yaml"), "name: bad\nproduct: nope\nmap: m\nmission_source: {git: g, ref: r, path: p}\nports: {game: 1}\nnetwork: host\n")
+	old := State{Instances: map[string]*InstanceState{"bad": {Decision: "an update restart was started"}}}
+	require.NoError(t, old.Save(StatePath(ev.cfg)))
+	ev.authNeeded = true
+	ev.check(true)
+	assert.Empty(t, mustState(t, ev).Instances["bad"].Decision, "nothing waits")
+
+	old.Instances["bad"].Pending = []string{"@tools"}
+	require.NoError(t, old.Save(StatePath(ev.cfg)))
+	ev.check(true)
+	assert.Equal(t, "the configuration of the server is not valid", mustState(t, ev).Instances["bad"].Decision)
+}
+
+func TestTheMarkAndTheHoldAreReadAgainBeforeTheLaunch(t *testing.T) {
+	for name, tc := range map[string]struct {
+		happens func(*env)
+		why     string
+	}{
+		"a stop": {func(ev *env) { ev.maintained["x"] = true }, "the server is in maintenance; the updates install at its next start"},
+		"a cancel": {func(ev *env) {
+			ev.history["x"] = []jobs.Entry{entry(jobs.KindRestart, jobs.ReasonScheduled, jobs.PhaseCancelled, ev.now)}
+		}, "a restart was cancelled; the updates install at the next restart"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ev := newEnv(t, "updates: {policy: auto, apply_with_scheduled_restart: true}\n")
+			ev.mod("g2")
+			ev.onNext = func() { tc.happens(ev) } // while the check decides
+			o := ev.outcome(ev.check(true))
+			assert.Equal(t, "waiting", o.Action)
+			assert.Equal(t, tc.why, o.Reason)
+			assert.Empty(t, ev.launched)
+		})
+	}
+}
+
+func TestALaunchThatFailsIsToldOncePerError(t *testing.T) {
+	ev := newEnv(t, "updates: {policy: auto}\nnotify: {discord: [admins]}\n")
+	ev.mod("g2")
+	ev.launchErr = errors.New("systemd-run: no bus")
+	ev.check(true)
+	require.Equal(t, "job_failed", ev.kinds())
+	assert.Equal(t, "x", ev.events[0].Instance)
+	assert.Equal(t, map[string]any{"Job": "mod update of x", "Error": "systemd-run: no bus"}, ev.events[0].Data)
+	require.NotNil(t, ev.events[0].Targets)
+	assert.Equal(t, []string{"admins"}, *ev.events[0].Targets)
+	ev.advance(time.Hour)
+	ev.check(true)
+	assert.Len(t, ev.events, 1, "the same error")
+	ev.launchErr = errors.New("systemd-run: unit exists")
+	ev.advance(time.Hour)
+	ev.check(true)
+	assert.Len(t, ev.events, 2, "another error")
+
+	ev.launchErr = &jobs.BusyError{Record: jobs.Record{Request: jobs.Request{Instance: "x"}}}
+	ev.advance(time.Hour)
+	ev.check(true)
+	assert.Len(t, ev.events, 2, "a running job is no failure")
 }

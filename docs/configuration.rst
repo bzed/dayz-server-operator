@@ -847,7 +847,10 @@ Keys:
       quarter of the interval if that is less. With ``1h``, a run 59 minutes 30 seconds after the last one
       is due, and a run 50 minutes after it is not. The key does not limit anything else: on every run
       the check looks at the mod updates that wait, and applies the rules below. ``dzo-update-check.timer``
-      uses the shortest interval of all instances; run ``dzo instance apply`` to change the timer.
+      runs every hour, also with a longer interval. It runs more often if the shortest ``check_interval`` of all
+      instances is less than an hour and is a number of minutes that divides an hour (30m, 15m). So a check
+      with ``24h`` asks Steam once a day, and still decides every hour about the update restarts. A change of
+      the value applies at the next run; run ``dzo instance apply`` to change the timer.
    ``window``
       Time ranges (``HH:MM-HH:MM``, a range can span midnight) in which an automatic update
       restart can happen. Default: any time.
@@ -862,7 +865,7 @@ Keys:
       (``the update schedule is invalid``). The check reads the key on every run.
    ``min_restart_interval``
       No automatic update restart less than this after the last restart. Default: none. Every restart and
-      start counts, whatever its reason: scheduled, by hand, upgrade or update. dzo takes the time from the
+      start counts, whatever its reason: scheduled, by hand, upgrade, update, a reboot or a crash. dzo takes the time from the
       restart history of the server. A server without a history uses the last update restart that an older
       dzo recorded. A change applies at the next check.
    ``batch_delay``
@@ -876,7 +879,8 @@ Keys:
       ``batch_delay``, ``min_restart_interval``, ``apply_with_scheduled_restart`` and ``restart_minute`` do
       not hold the restart back. ``quiet_hours`` still does: with ``max_delay: 12h`` and quiet hours
       ``20:00-23:00``, an update that is 13 hours old at 21:00 waits until 23:00. The time counts from
-      the check that found the update, and starts again after a restart. It does not end the hold after a
+      the check that found the update. It starts again after a restart or start that dzo did, because that
+      installs the updates. A restart by systemd after a crash does not start it again. It does not end the hold after a
       cancelled countdown or a failed update restart, see :doc:`mods-and-updates`. A change applies at the
       next check.
    ``restart_minute``
