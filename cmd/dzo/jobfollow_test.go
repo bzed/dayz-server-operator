@@ -326,6 +326,7 @@ func TestScheduledRestartSkipsARunningJob(t *testing.T) {
 // Nobody reads the output of the timer.
 func TestScheduledRestartThatCannotBegin(t *testing.T) {
 	setup := func(t *testing.T) (e *cliEnv, alerts func() string) {
+		t.Helper()
 		e = newCLIEnv(t, announcingSite(t))
 		alerts = e.alerted()
 		return e, alerts
