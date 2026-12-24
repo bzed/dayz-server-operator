@@ -40,6 +40,10 @@ The common cause: the web never sees the real timers or countdowns. Findings fro
 | F10 | `max_delay` overrides `quiet_hours`. | `internal/product/schedule.go` |
 | F11 | `instance apply` records the new generations as applied while the running server still has the old ones, so waiting updates disappear from the list. | `internal/units/units.go` `Record`, `Pending` |
 | F12 | A scheduled restart *starts* a server that was stopped on purpose. | `Restarter.Restart` |
+| F13 | A server that is still booting counts as "not running": a restart skips the stop, then takes the snapshot, switches the unit or even wipes under a live server. | `Lifecycle.IsActive`, `Restarter.Restart` |
+| F14 | The update check reads the local time of the next scheduled restart as UTC, so `apply_with_scheduled_restart` is wrong by the offset of the time zone. | `cmd/dzo/updates.go` `nextScheduledRestart` |
+| F15 | After `instance apply`, a restart installs the updates without the snapshot and the update hooks, and `update gc` may delete the generations the server still runs (both follow from F11). | `cmd/dzo/updates.go` `deployFunc`, `internal/updates` `GC` |
+| F16 | `dzo start` does not install waiting updates. | `cmd/dzo/instance.go` |
 
 ## Goals
 
@@ -52,7 +56,7 @@ The common cause: the web never sees the real timers or countdowns. Findings fro
 4. Maintenance: a server stopped on purpose stays stopped until someone starts it. Whether it comes back
    after a host reboot is a choice, on by default.
 5. No update restart in quiet hours. Waiting updates install with the next scheduled restart.
-6. F1 to F12 are fixed.
+6. F1 to F16 are fixed.
 
 ## Non-goals (later steps)
 
@@ -97,99 +101,137 @@ and a job system later if updates or others need it.
 
 ## Design
 
-### 1. The countdown job
+### 1. The job
 
-One transient user service per server, `dzo-countdown-<name>.service`, started with `systemd-run --user`
-and collected when it ends. The fixed name is the lock: systemd refuses a second one. There is one function
-that launches it, and these callers:
+One transient user service per server, `dzo-job@<name>.service`, started with `systemd-run --user` and collected
+when it ends. (Server units are `dzo-<name>.service`; a name like `dzo-job-x` could be a server's, and only a
+server called `job@…` could collide with this one. dzo refuses such a name.) The fixed name is the
+lock: systemd refuses a second one, also while it waits to restart the first. One function launches it:
 
 | Caller | Reason | Behaviour |
 |---|---|---|
 | `dzo-restart-<name>.timer` | `scheduled` | its service launches the job and exits |
 | `dzo update check --apply` | `update`, with the mod names | launches and goes on to the next server |
-| `dzo restart`, `dzo stop` with a countdown, `--all` | `manual`, with the user | launches, then follows the job and prints its log |
+| `dzo restart`, `dzo stop`, `dzo start`, `--all` | `manual`, with the user | launches, then follows the job and prints its log |
 | the API | `manual`, with the person | launches and answers at once |
-| `dzo instance upgrade` | `upgrade`, with the build | launches, then follows; the snapshot, build switch and `--wipe` run in the job |
+| `dzo instance upgrade` | `upgrade`, with the build | launches, then follows; the build switch and `--wipe` run in the job |
 
-`dzo restart --now` is a job with a countdown of 0. Ctrl-C while following stops following, not the job, and
-prints how to cancel **(call)**. A plain `dzo stop <name>` without a countdown stays an immediate
-`systemctl stop`, but sets the maintenance mark (section 3) and is refused while a job is past its countdown.
+Kinds are `restart`, `stop` and `start`. A start is a restart without the countdown and the stop: it installs
+waiting updates with their snapshot and hooks (F16) **(call: it follows from "updates happen at the restart",
+and players' clients have the new version by then)**. `--now` and a plain `dzo stop` are jobs with a countdown
+of 0. Ctrl-C while following stops following, not the job, and prints how to cancel **(call)**.
 
-If a job is already running for the server:
+The other commands that start or stop a server directly (`instance start|stop|restart|remove`, `restore`,
+`wipe`, `rcon rotate --restart`) refuse while a job runs. If the configuration does not load, `dzo stop <name>`
+still stops the unit, as today, and warns that the server is not marked as in maintenance.
 
-- a scheduled or update restart is skipped and logged; the running one deploys the waiting updates anyway;
-- a manual request is refused with what is running and who started it (API: `409`);
-- *Stop all* replaces a running **restart** countdown, so that all servers go down together **(call)**.
+**The request** is a file of the launcher, 0600, named by a random id; only the id goes on the command line.
+systemd expands `${...}` in arguments, so a message text must never be one.
 
-**The record.** `<paths.db>/countdowns/<name>.json`, written atomically (0600) by the job at every phase
-change. It is outside the instance directory so that restoring a snapshot cannot bring back an old one. It
-holds: a random id, kind (`restart`, `stop`), reason, mods or build, actor and source, message text, the
-absolute times of start, lock, kick and down, phase, error, and time of the last write. Phases:
+**The record** `<paths.db>/jobs/<name>.json` is written atomically (0600) by the job at every phase change. It is
+outside the instance directory so that restoring a snapshot cannot bring back an old one. It holds: the id,
+kind, reason, mods or build, the previous build of an upgrade, actor and source, message text, the absolute
+times of start, lock, kick and down, the phase, finished snapshot and hook points, the error, and the time of
+the last write. Phases:
 
-`announcing → locked → kicked → stopping → deploying → starting → done`, or `cancelled`, or `failed`.
+`checking → announcing → locked → kicked → stopping → deploying → starting → done`, or `cancelled`, or `failed`.
 
-The absolute times are authoritative: the countdown works toward them and does not sum up sleeps.
+`done` means that the server answers, not only that its start was queued. The absolute times are
+authoritative: the countdown works toward them and does not sum up sleeps. If RCon is unreachable when the
+countdown would begin, the server goes down at once, as today, and the record says why.
 
-**Crash safety.** systemd starts the job again after an abnormal end (signal, panic, out of memory), not
-after a failure that the job itself reported. The new process finds the record with its own id and goes on:
+**A server that is booting is running.** Only the unit states `inactive` and `failed` count as down (F13).
 
-- in the countdown: it announces the time left at its next regular mark, and locks or kicks if that is due;
-- from `stopping` on: it repeats the step. Stop, unit sync and start are idempotent; the pre-update snapshot
-  is taken again only if the record does not hold the ID of a finished one. A wipe in progress is repeated.
+**If a job already runs for the server:**
 
-A record whose service does not exist is stale (host reboot, user manager restart). Readers show no
-countdown for it, and the next reader that may write adds it to the history as `interrupted`. The server's
-own unit brings the server back after a reboot, as today.
+- A scheduled or update restart is skipped and logged; the running job installs the waiting updates anyway.
+- A stop is always possible. In the countdown of a restart it replaces the job, for *Stop all* as well, so that
+  all servers go down together **(call)**. During `stopping` and `deploying` the job is told to end without
+  starting the server. During `starting` the boot is stopped at once: a broken mod must not block the admin for
+  the length of `startup_timeout`.
+- Any other manual request is refused with what is running and who started it (API: `409`).
+
+**Cancel** writes a request with the job's id and then wakes the job's main process with a signal. The request
+counts, not the signal: the job looks for it at every start and every step, so a cancel is not lost while
+systemd is restarting the job, and children (`systemctl`, snapshot, hooks) never get the signal. It is honoured
+up to `kicked`: the job tells the players, unlocks the server and ends as `cancelled`. After that the answer is
+"too late to cancel". A shutdown of the host during the countdown unlocks the server and ends the job. The old
+`restart-cancel` flag file is deleted and never read.
+
+**After a cancelled countdown, or an update restart that failed,** the update check starts no restart for that
+server until a scheduled or manual restart, or a start through dzo, has run. A crash or a reboot does not end
+this hold: it installs nothing. **(call: for every countdown, not only one of an update, so that a cancel is
+never followed by a surprise; and a failing snapshot must not kick the players every hour.)** A server without
+a schedule waits until someone restarts it; the web says so.
+
+**Crash safety.** systemd starts the job again after an abnormal end (signal, panic, out of memory), not after a
+failure that the job itself reported, and only a few times. The new process finds the record with its id:
+
+- in the countdown it goes on with the time left, and locks or kicks if that is due;
+- from `stopping` on it repeats the current step. Stop, unit sync, wipe and start can be repeated. A finished
+  snapshot or hook point is not run again.
+
+**The watchdog** is a small command run every minute by a timer of its own, `dzo-watchdog.timer`. It needs
+neither `dzo serve` nor a running job. For each server, under a lock and after reading the record again, it
+handles a record that is not finished and has no service (host or user manager restarted, job gave up):
+
+- in the countdown: unlock the server if it runs (in the appliance the game container survives a restart of the
+  appliance), and record the job as `interrupted`;
+- from `stopping` on, for a restart or start: start the server; for a stop: finish the stop;
+- in both cases send an alert.
 
 If the snapshot or a `pre_update` hook fails, the server starts again unchanged, as today.
 
-**Cancel** sends the job a signal of its own (`systemctl --user kill`), not a stop: a stop could kill the job
-between "server down" and "server up". The job honours it only up to `kicked`: it wakes at once, tells the
-players, unlocks the server and ends as `cancelled`. Later the answer is "too late to cancel". `SIGTERM`
-(shutdown of the host) during the countdown unlocks the server and ends. After the countdown the job finishes
-its step if it can. The `restart-cancel` flag file is gone; a leftover one is deleted, never read.
+**Notifications.** The job sends what the update check sends today (restart started, update applied, job
+failed), because only the job knows the result.
 
-After any cancelled countdown, the update check starts no restart for that server until the server has
-restarted for another reason **(call: any countdown, not only one of an update, so that a cancel is never
-followed by a surprise)**. Waiting updates install at that restart. A server without a schedule waits until
-someone restarts it; the web says so.
+**Unit sync.** Jobs of several servers run at once and each syncs the units of the whole site. A file lock
+serialises this, a file that is already gone is not an error, and `dzo serve` is reloaded afterwards.
 
 ### 2. Schedule and updates
 
-- **Timer and countdown length belong together.** The generated `dzo-restart-<name>.service` passes the
-  minutes its timer was computed with. An unapplied change of `announce.minutes` cannot move a restart (F3).
-- **The next restart comes from systemd.** `dzo serve` asks the user manager for the next elapse of
-  `dzo-restart-<name>.timer` and adds those minutes. No timer: "no schedule". No answer from systemd: the
-  time is unknown and shown as such. Nothing in the web or the API computes it from `site.yaml` any more.
-- **What a server runs.** Every start records the generations of the unit it starts with
-  (`ExecStartPre`, in the render). "Waiting updates" is the difference between that and the installed
-  current generations. The existing comparison with the *unit* stays for holding back unit files.
-  A server that has not started since this version falls back to today's comparison.
+- **Timer and countdown belong together.** The generated service of `dzo-restart-<name>.timer` passes the whole
+  timeline its timer was computed with: minutes, lock and kick. An unapplied change cannot move a restart
+  (F3). The restart timers get an accuracy of a second; systemd's default is a minute.
+- **The next restart comes from systemd.** `dzo serve` and the update check ask the user manager for the next
+  elapse of the timer and add those minutes (F1, F14). No timer: "no schedule". No answer from systemd: the time
+  is unknown and shown as such. Nothing computes it from `site.yaml` any more.
+- **What a server runs.** Every start records the generations of the unit it starts with (`ExecStartPre`, in the
+  render). "Waiting updates" is the difference between that and the installed current generations. The web,
+  the update check, the snapshot, the update hooks and `update gc` use this. The existing comparison with the
+  *unit* stays only for holding back unit files. A server that has not started since this version falls back
+  to today's comparison.
 - **The check only decides.** The Steam refresh stays limited by `check_interval`, with a tolerance of a few
   minutes for timer jitter. The waiting list is computed fresh for every server on every run. The policy uses
-  the current time per server. The restart itself is launched as a job, so several servers count down at once.
+  the current time per server. The restart itself is a job, so several servers count down at once.
 - **Quiet hours win over `max_delay`.** `max_delay` still overrides `window`, `batch_delay`,
-  `min_restart_interval`, `apply_with_scheduled_restart` and `restart_minute`. An update restart is started
-  only if both the present and the planned restart time are outside quiet hours **(call: otherwise a countdown
-  that starts at 19:45 restarts the server at 20:15)**. Scheduled and manual restarts ignore quiet hours and
-  install what is waiting.
-- `min_restart_interval` counts from the last restart of any reason, taken from the history **(call)**.
+  `min_restart_interval`, `apply_with_scheduled_restart` and `restart_minute`. An update restart starts only if
+  both the present and the planned restart time are outside quiet hours **(call: otherwise a countdown that
+  starts at 19:45 restarts the server at 20:15)**. Scheduled and manual restarts ignore quiet hours and install
+  what is waiting.
+- `min_restart_interval` counts from the last restart of any reason, taken from the history **(call)**. With an
+  empty history the old `last_restart_at` counts.
 
 ### 3. Maintenance
 
-A mark per server, `<paths.db>/maintenance/<name>.json`: since when, by whom, message, boot ID of the host,
-and `start_after_reboot` (default true). A job of kind `stop` writes it when the server goes down, and so does
-a plain `dzo stop`. Starting the server through dzo (web, API, `dzo start`, `dzo restart`) removes it.
+A mark per server, `<paths.db>/maintenance/<name>.json`: since when, by whom, message, boot ID of the host, and
+`start_after_reboot` (default true). Every stop job writes it when the server is down; the short
+stops of `restore`, `wipe` and the like do not. A start or
+restart through dzo removes it.
 
 - Scheduled restarts and the update check skip a marked server. Downloads go on.
-- The server's unit gets an `ExecCondition` that lets the start through unless there is a mark. With a mark:
-  same boot ID → no start; other boot ID and `start_after_reboot` → remove the mark, start; else no start. A
-  refused start is not a failure and sends no alert.
+- **The start is blocked by systemd itself:** a drop-in for each server's unit has `ConditionPathExists=!<mark>`.
+  A blocked start is not a failure, runs no `ExecStopPost` and sends no alert; without the file the server
+  starts, whatever state dzo is in. (Tried with a throwaway unit on systemd 262. To be confirmed on a unit that
+  quadlet generates and on the oldest supported systemd.) The drop-in is written for every server on a sync, also
+  for one whose unit is held back, so no server has to restart first.
+- **After a host reboot** (the mark has another boot ID) the watchdog removes the marks with
+  `start_after_reboot` and starts those servers, at most a minute after boot. The others stay down. The boot ID
+  is the host's inside the appliance too, so a restart of the appliance alone starts nothing.
+- A mark on a running server is void: the watchdog removes it.
 - `start_after_reboot` can be changed while the server is down.
 - A server that is down *without* a mark (crash loop, failed render) is not in maintenance; a scheduled restart
   still tries to start it, as today.
-- Running servers keep their unit until their next restart, so the reboot rule works for a server once it has
-  restarted on the new unit. The changelog says so.
 
 CLI: `dzo stop` gets `--no-start-after-reboot`.
 
@@ -197,8 +239,8 @@ CLI: `dzo stop` gets `--no-start-after-reboot`.
 
 `<paths.db>/restarts/<name>.jsonl`, the newest 200 entries **(call)**: time, kind, reason, mods or build, actor,
 result, error, duration. Writers: the job when it ends; the unit's `ExecStopPost` (`crash-summary`) for an
-unclean end that no job caused (`crash`, which includes a failed health check); the maintenance check when it
-starts a server after a reboot (`reboot`). Writers take a file lock, as the audit log does.
+unclean end that no job caused (`crash`, which includes a failed health check); the watchdog (`interrupted`, and
+`reboot` when it starts a server). Writers take a file lock, as the audit log does.
 `dzo_instance_restarts_total` in the exporter keeps its present meaning.
 
 ### 5. Apply
@@ -223,20 +265,24 @@ New permissions: `server.control` (operator and up, on their servers), `server.c
 | `POST /instances/{instance}/restart` body: minutes, lock, kick, text, now | `server.control` |
 | `POST /instances/{instance}/stop` same, plus `start_after_reboot` | `server.control` |
 | `POST /instances/{instance}/start` | `server.control` |
-| `POST /instances/{instance}/countdown/cancel` body: the id that is cancelled | `server.control` |
+| `POST /instances/{instance}/job/cancel` body: the id that is cancelled | `server.control` |
 | `PUT /instances/{instance}/maintenance` body: `start_after_reboot` | `server.control` |
 | `GET /instances/{instance}/restarts` the history | `view` |
 | `POST /instances/stop`, `POST /instances/start` all servers; one result per server | `server.control_all` |
 | `GET /config/state`, `POST /config/apply` | `view`, `config.apply` |
 
-- The cancel carries the countdown's id, so a stale page cannot cancel a later restart.
-- Numbers left out come from `restarts.announce`. The rule `minutes >= lock >= kick >= 0` applies, with at most
-  24 hours **(call)** and the message limit of a broadcast.
-- **Check before a restart:** the API runs the render as a dry run first. If it fails, the answer is `422` with
-  the error and the server keeps running. This applies to *Restart* and *Restart now* from the web and the API
-  only. Scheduled and update restarts are unchanged.
+- The cancel carries the job's id, so a stale page cannot cancel a later restart.
+- Numbers left out come from `restarts.announce`, and are lowered to fit the given ones (`minutes: 3` with a
+  configured lock of 5 locks at 3). Given numbers must satisfy `minutes >= lock >= kick >= 0`, with at most
+  24 hours **(call)** and the message limit of a broadcast; otherwise `400`.
+- The action routes answer `202` with the job's id. The result is in the status and the history.
+- **Check before a restart:** a restart from the web or the API begins with the phase `checking`, a dry run of
+  the render. If it fails, the job ends as `failed` before anything is announced, the server keeps running and
+  the web shows the error. The check is part of the job because it runs `post_merge` scripts and can take
+  minutes. For a countdown, the time of the restart is set when the check is done. Restarts from the command
+  line, the schedule and the update check have no such phase, as today.
 - The status of an instance (`GET`, and the `status` event of the stream) gets a `restart` block: the running
-  countdown, the next scheduled restart, waiting mods by name with when they install and why they wait, the
+  job with its phase, the next scheduled restart, waiting mods by name with when they install and why they wait, the
   maintenance mark, and the last restart. `next_restart` stays for older clients and gets the corrected value.
 - `dzo serve` watches the records by modification time, about once a second, and timers and waiting updates at
   least once a minute. A change is pushed on the stream at once, also when the mod is not connected (F2).
@@ -278,6 +324,9 @@ hashima   In maintenance since 14:10, stopped by anna     [Start]
 - **Stop all…:** the same form with one countdown for all servers, prefilled from the site defaults, and the
   list of servers with what each is doing. Servers that are down are listed as such and get the mark too.
 - Times are in the host's time zone, as in the configuration; the tooltip has the browser's **(call)**.
+- The phases outside the countdown are shown in words: "checking the configuration", "stopping", "installing 2
+  mod updates", "starting, since 3 min". While a server starts, *Stop* is offered, *Cancel* is not. A failed
+  job stays visible with its error until the next one.
 - When the stream breaks or systemd does not answer, the restart time is marked as not current.
 - Works at phone width, by keyboard, and without motion when the browser asks for that. The countdown line has
   a text equivalent.
@@ -293,13 +342,16 @@ hashima   In maintenance since 14:10, stopped by anna     [Start]
 
 ## Testing
 
-- Unit tests with a fake clock and a fake `systemctl`/`systemd-run`: phases, resume from every phase, cancel in
-  every phase, refusal of a second job, replace on *Stop all*, the maintenance rules by boot ID, F1 to F12 each
-  with a test that fails today.
-- API: roles, scope, audit, stale cancel id, `409`, `422`. Web: browser tests for the forms, the live update on
-  the dashboard, the overview and the map, and the phone width of the instance bar.
+- Unit tests with a fake clock and a fake `systemctl`/`systemd-run`: phases, resume from every phase, cancel and
+  stop in every phase, a cancel while the job is being restarted, refusal of a second job, *Stop all* over
+  servers in different phases, the watchdog's cases, the maintenance rules by boot ID, parallel unit syncs, a
+  time zone west and east of UTC, F1 to F16 each with a test that fails today.
+- API: roles, scope, audit, stale cancel id, `400`, `409`, a failed check.
+- Web: browser tests for the forms, the live update on the dashboard, the overview and the map, and the phone
+  width of the instance bar.
 - One integration test against a real user systemd with a dummy service in place of the game server, skipped
-  where there is none: launch, second launch refused, `SIGKILL` of the job in the countdown and after the stop.
+  where there is none: launch, second launch refused, `SIGKILL` of the job in the countdown and after the stop, a
+  start blocked by the mark, a drop-in on a quadlet unit.
 - By hand before the release: a restart, a cancel, *Stop all*, a host reboot in maintenance with both settings,
   on a host and in the appliance.
 
@@ -307,14 +359,15 @@ hashima   In maintenance since 14:10, stopped by anna     [Start]
 
 `docs/operations.rst` (countdowns, cancel, maintenance, the merge claim), `docs/mods-and-updates.rst` and
 `docs/configuration.rst` (`quiet_hours`, `max_delay`, `min_restart_interval`), `docs/web.rst`, `docs/api.rst`,
-`docs/cli.rst`, `docs/overview.rst` (the new unit). No new configuration key.
+`docs/cli.rst`, `docs/overview.rst` (the new units). No new configuration key.
 
 ## Left to the builder
 
 - How the timer's minutes are stored and read back, and the exact systemd properties of the job (restart
   limits, stop timeout, exit codes).
 - The package split, the names of internal commands and types, the format of the times in the record.
-- Reading systemd through `systemctl show` or D-Bus, within "no new dependency".
+- Reading systemd through `systemctl show` or D-Bus, within "no new dependency". Option names
+  differ between systemd versions (`--kill-who`, `--kill-whom`).
 - Visual details, within section 7.
-- The order of the work. Suggested: job and record with the CLI on top, schedule and updates, maintenance,
-  API, web. Each part is useful and releasable alone.
+- The order of the work. Suggested: job, record and watchdog with the CLI on top, schedule and updates,
+  maintenance, API, web. Each part is useful and releasable alone.
