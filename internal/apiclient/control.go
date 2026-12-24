@@ -56,3 +56,14 @@ func (c *Client) StopAll(ctx context.Context, b api.CountdownBody) (out []api.Jo
 func (c *Client) StartAll(ctx context.Context) (out []api.JobResult, err error) {
 	return out, c.send(ctx, http.MethodPost, "/api/v1/instances/start", nil, http.StatusOK, &out)
 }
+
+// ConfigState says whether the configuration was changed since it was applied, and what came of the last apply.
+func (c *Client) ConfigState(ctx context.Context) (out api.ConfigState, err error) {
+	return out, c.get(ctx, "/api/v1/config/state", &out)
+}
+
+// ApplyConfig begins to apply the configuration. What comes of it is in the ConfigState later.
+func (c *Client) ApplyConfig(ctx context.Context) error {
+	var out struct{}
+	return c.send(ctx, http.MethodPost, "/api/v1/config/apply", nil, http.StatusAccepted, &out)
+}

@@ -161,6 +161,8 @@ type Control interface {
 	api.Control
 	// Reloaded gets the site at the start and after every reload, when every server has its hub.
 	Reloaded(tree *site.Tree)
+	// Loaded gets the fingerprint of the files of that site, nil if there is none.
+	Loaded(fp map[string]string)
 	// Watch returns when ctx ends.
 	Watch(ctx context.Context)
 }
@@ -262,6 +264,27 @@ func (f *forgetDays) get(name string) time.Duration {
 	return vehicles.DefaultForgetDays * 24 * time.Hour
 }
 
+// siteReader loads the site, and says which files that were.
+type siteReader struct {
+	dir    string
+	load   func() (*site.Tree, error)
+	logf   func(string, ...any)
+	wanted bool // somebody asks for the fingerprint
+	prints site.Fingerprinter
+}
+
+// read takes the fingerprint before it loads the site. So a file that changes meanwhile is never taken for the
+// one that was loaded.
+func (r *siteReader) read() (tree *site.Tree, fp map[string]string, err error) {
+	if r.wanted {
+		if fp, err = r.prints.Fingerprint(r.dir); err != nil {
+			r.logf("the files of the site cannot be compared later: %v", err)
+		}
+	}
+	tree, err = r.load()
+	return tree, fp, err
+}
+
 // Run serves until ctx is done.
 func Run(ctx context.Context, cfg *config.Config, o Options) error {
 	logf := o.Logf
@@ -273,7 +296,8 @@ func Run(ctx context.Context, cfg *config.Config, o Options) error {
 		reg = admin.NewRegistry(TokenDir(cfg))
 	}
 	reg.Logf = logf
-	tree, err := o.Load()
+	sites := siteReader{dir: cfg.Paths.Site, load: o.Load, logf: logf, wanted: o.Control != nil}
+	tree, fp, err := sites.read()
 	if err != nil {
 		return err
 	}
@@ -284,6 +308,7 @@ func Run(ctx context.Context, cfg *config.Config, o Options) error {
 	go reg.Watch(ctx)
 	if o.Control != nil {
 		o.Control.Reloaded(tree)
+		o.Control.Loaded(fp)
 		cctx, ccancel := context.WithCancel(ctx)
 		var cwg sync.WaitGroup
 		cwg.Go(func() { o.Control.Watch(cctx) })
@@ -427,7 +452,7 @@ func Run(ctx context.Context, cfg *config.Config, o Options) error {
 			for _, r := range reloadTLS {
 				r()
 			}
-			t, err := o.Load()
+			t, fp, err := sites.read()
 			if err == nil {
 				err = AddHubs(reg, cfg, t)
 			}
@@ -437,6 +462,7 @@ func Run(ctx context.Context, cfg *config.Config, o Options) error {
 			}
 			if o.Control != nil {
 				o.Control.Reloaded(t)
+				o.Control.Loaded(fp)
 			}
 			msgs.stop()
 			if msgs, err = startMessengers(ctx, cfg, t, reg, logf); err != nil {

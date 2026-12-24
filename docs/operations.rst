@@ -361,6 +361,8 @@ they run ``systemctl --user reload dzo-serve.service`` if ``dzo serve`` runs, so
 this also when no unit changed, because the site can have changed. A restart job does the same when it writes the
 units. If the reload fails, dzo prints a warning and the command continues. ``--dry-run`` does not reload.
 
+``dzo serve`` can do the same for an admin, and it tells which changes are not applied yet: see :ref:`config-routes`.
+
 HTTPS for the web interface and the API, certificate renewal and port 443 are in :ref:`web-https`.
 
 Health checks and crash loops

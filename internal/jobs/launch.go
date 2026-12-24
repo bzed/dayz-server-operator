@@ -388,26 +388,36 @@ func (l Launcher) run(ctx context.Context, name, id string) error {
 	if err := checkName(name); err != nil {
 		return err
 	}
-	var args []string
-	if l.LC.UserMode {
-		args = append(args, "--user")
-	}
-	args = append(args, "--quiet", "--collect", "--expand-environment=no", "--unit="+UnitName(name))
-	for _, p := range []string{
-		"Type=exec", "Restart=on-failure", "RestartPreventExitStatus=1", "RestartSec=2", "StartLimitIntervalSec=600",
+	err := l.StartUnit(ctx, UnitName(name), []string{
+		"Restart=on-failure", "RestartPreventExitStatus=1", "RestartSec=2", "StartLimitIntervalSec=600",
 		"StartLimitBurst=5", "KillMode=mixed", "TimeoutStopSec=90",
-	} {
-		args = append(args, "-p", p)
+	}, "instance", "job", name, id)
+	if err != nil {
+		return fmt.Errorf("jobs: the job of %s was not started: %w", name, err)
 	}
-	args = append(args, "--setenv="+instance.ServicePathEnv, "--", l.Bin, "instance", "job", name, id)
+	return nil
+}
+
+// StartUnit runs a command of dzo as a transient unit with the given properties, and returns when systemd has
+// started its process. Everybody on the host can read args.
+func (l Launcher) StartUnit(ctx context.Context, unit string, properties []string, args ...string) error {
+	var line []string
+	if l.LC.UserMode {
+		line = append(line, "--user")
+	}
+	line = append(line, "--quiet", "--collect", "--expand-environment=no", "--unit="+unit, "-p", "Type=exec")
+	for _, p := range properties {
+		line = append(line, "-p", p)
+	}
+	line = append(append(line, "--setenv="+instance.ServicePathEnv, "--", l.Bin), args...)
 	if l.ConfigPath != "" {
 		// The unit has another working directory.
 		config, err := filepath.Abs(l.ConfigPath)
 		if err != nil {
-			return fmt.Errorf("jobs: %w", err)
+			return err
 		}
 		if config != defaultConfig {
-			args = append(args, "--config", config)
+			line = append(line, "--config", config)
 		}
 	}
 	command := l.SystemdRun
@@ -416,7 +426,7 @@ func (l Launcher) run(ctx context.Context, name, id string) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, l.timeout())
 	defer cancel()
-	cmd := exec.CommandContext(ctx, command, args...) //nolint:gosec // the command and the paths are the operator's, the name and the id are checked
+	cmd := exec.CommandContext(ctx, command, line...) //nolint:gosec // the command and the paths are the operator's, the callers check the rest
 	out, err := cmd.CombinedOutput()
 	if err == nil {
 		return nil
@@ -424,7 +434,7 @@ func (l Launcher) run(ctx context.Context, name, id string) error {
 	if cerr := ctx.Err(); cerr != nil {
 		err = cerr // it says more than "killed"
 	}
-	return fmt.Errorf("jobs: the job of %s was not started: systemd-run: %w: %s", name, err, strings.TrimSpace(string(out)))
+	return fmt.Errorf("systemd-run: %w: %s", err, strings.TrimSpace(string(out)))
 }
 
 func (l Launcher) timeout() time.Duration {

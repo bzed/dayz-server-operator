@@ -20,6 +20,19 @@ type fakeControl struct {
 	down     bool
 	mark     bool
 	requests []jobs.Request
+	applied  string
+}
+
+func (f *fakeControl) ConfigState(context.Context) (api.ConfigState, error) {
+	return api.ConfigState{Changed: []string{"site.yaml"}, Applying: f.applied != "", Last: &api.ApplyResult{OK: true, Actor: f.applied}}, nil
+}
+
+func (f *fakeControl) Apply(_ context.Context, actor string) error {
+	if f.applied != "" {
+		return api.ErrApplying
+	}
+	f.applied = actor
+	return nil
 }
 
 func (f *fakeControl) Launch(_ context.Context, r jobs.Request) (string, error) {
@@ -99,6 +112,18 @@ func TestControlRoundTrip(t *testing.T) {
 	assert.Equal(t, []api.JobResult{{Instance: "alpha", JobID: "id-stop"}}, all)
 	assert.Equal(t, 30, f.requests[3].Minutes)
 	assert.True(t, f.requests[3].StartAfterReboot)
+
+	cs, err := c.ConfigState(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"site.yaml"}, cs.Changed)
+	require.NoError(t, c.ApplyConfig(ctx))
+	cs, err = c.ConfigState(ctx)
+	require.NoError(t, err)
+	assert.True(t, cs.Applying)
+	require.NotNil(t, cs.Last)
+	assert.Equal(t, f.applied, cs.Last.Actor)
+	require.ErrorAs(t, c.ApplyConfig(ctx), &ae)
+	assert.Equal(t, apiclient.Error{Status: 409, Message: "the configuration is being applied already"}, *ae)
 
 	h, err := c.Restarts(ctx, "alpha", 7)
 	require.NoError(t, err)

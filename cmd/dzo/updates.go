@@ -437,7 +437,7 @@ func newRestartCmd() *cobra.Command {
 
 func newUnitsCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "units", Short: "The systemd units dzo generates and keeps in sync"}
-	var configPath, quadletDir, unitDir string
+	var configPath, quadletDir, unitDir, result string
 	var dry bool
 	var deploy []string
 	sync := &cobra.Command{
@@ -451,10 +451,16 @@ func newUnitsCmd() *cobra.Command {
 			"until it is restarted (dzo restart); --deploy <name> (or *) writes the new generations now.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return syncUnits(cmd, configPath, quadletDir, unitDir, deploy, dry)
+			run := func() error { return syncUnits(cmd, configPath, quadletDir, unitDir, deploy, dry) }
+			if result != "" {
+				return withResult(cmd, configPath, result, run)
+			}
+			return run()
 		},
 	}
 	configFlag(sync, &configPath)
+	sync.Flags().StringVar(&result, "result", "", "the apply of dzo serve gives this: write the result and the output to this file")
+	_ = sync.Flags().MarkHidden("result") // it fails only for an unknown flag
 	sync.Flags().BoolVar(&dry, "dry-run", false, "only say what would change")
 	sync.Flags().StringSliceVar(&deploy, "deploy", nil, "instances (or *) whose pending updates are deployed now")
 	sync.Flags().StringVar(&quadletDir, "quadlet-dir", "", "quadlet directory (default ~/.config/containers/systemd)")

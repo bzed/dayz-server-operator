@@ -658,8 +658,8 @@ Keys:
    The name of the instance; required, and it must be the name of the directory
    ``instances/<name>/``. It is the name in every command, the unit names
    (``dzo-<name>.service``) and the directory below ``paths.instances``. A name must not
-   start with ``job@``, because dzo uses the units ``dzo-job@<name>.service`` for its own
-   jobs, or with ``-``, because commands read it as a flag. A name must not be ``watchdog``,
+   start with ``job@`` or ``apply@``, because dzo uses the units ``dzo-job@<name>.service`` and
+   ``dzo-apply@site.service`` for its own jobs, or with ``-``, because commands read it as a flag. A name must not be ``watchdog``,
    because dzo uses the unit ``dzo-watchdog.service`` for its watchdog. The site does not load
    with such a name.
 

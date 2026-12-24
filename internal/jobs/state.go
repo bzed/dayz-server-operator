@@ -39,8 +39,8 @@ type State struct {
 	AnnounceUnknown bool     `json:"announce_unknown,omitempty"`
 }
 
-// anAdmin stands for a name that the reader may not see.
-const anAdmin = "an admin"
+// AnAdmin stands for a name that the reader may not see.
+const AnAdmin = "an admin"
 
 // Shown is the record without the bookkeeping of the job, which clients have no use for.
 func (r Record) Shown() Record {
@@ -61,7 +61,7 @@ func (s State) WithoutActors() State {
 	hide := func(name *string) {
 		if *name != "" && *name != EndedByShutdown {
 			names = append(names, *name)
-			*name = anAdmin
+			*name = AnAdmin
 		}
 	}
 	if s.Job != nil {
@@ -79,7 +79,7 @@ func (s State) WithoutActors() State {
 	slices.SortFunc(names, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
 	var pairs []string
 	for _, n := range names {
-		pairs = append(pairs, n, anAdmin)
+		pairs = append(pairs, n, AnAdmin)
 	}
 	texts := strings.NewReplacer(pairs...)
 	s.WaitingWhy = texts.Replace(s.WaitingWhy)

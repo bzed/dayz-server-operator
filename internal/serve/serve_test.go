@@ -174,7 +174,10 @@ type fakeControl struct {
 	reloaded    chan []string // the names of the site, only of servers that have a hub
 	ended       chan struct{}
 	begun       chan struct{} // if set, a launch closes it and goes on until it is ended
+	loaded      []map[string]string
 }
+
+func (f *fakeControl) Loaded(fp map[string]string) { f.loaded = append(f.loaded, fp) }
 
 func (f *fakeControl) Reloaded(tree *site.Tree) {
 	var names []string
@@ -282,6 +285,54 @@ func TestRunTellsTheControl(t *testing.T) {
 	default:
 		require.FailNow(t, "Run did not wait for the end of Watch")
 	}
+}
+
+// Control must take a change that comes while the site is read for one that is not loaded.
+func TestRunTakesTheFingerprintBeforeItLoads(t *testing.T) {
+	cfg, tree := fixture(t)
+	file := filepath.Join(cfg.Paths.Site, "site.yaml")
+	require.NoError(t, os.MkdirAll(cfg.Paths.Site, 0o750))
+	change := func(text string) { require.NoError(t, os.WriteFile(file, []byte(text), 0o600)) }
+	print := func() map[string]string {
+		fp, err := site.Fingerprint(cfg.Paths.Site)
+		require.NoError(t, err)
+		return fp
+	}
+	change("# 1")
+	first := print()
+	reg := admin.NewRegistry(TokenDir(cfg))
+	ctl := &fakeControl{hubs: reg, reloaded: make(chan []string, 3), ended: make(chan struct{})}
+	reload, loads := make(chan struct{}), 0
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		done <- Run(ctx, cfg, Options{
+			Version: "test", Reload: reload, Hubs: reg, Control: ctl, Logf: t.Logf,
+			Load: func() (*site.Tree, error) {
+				if loads++; loads == 2 {
+					return nil, os.ErrInvalid
+				}
+				change(fmt.Sprintf("# %d", loads+1))
+				return tree, nil
+			},
+		})
+	}()
+	again := func() {
+		select {
+		case reload <- struct{}{}:
+		case err := <-done:
+			require.FailNow(t, "Run has ended", "%v", err)
+		}
+	}
+	again() // does not load
+	second := print()
+	again()
+	cancel()
+	require.NoError(t, <-done)
+	require.Len(t, ctl.loaded, 2)
+	assert.Equal(t, first, ctl.loaded[0])
+	assert.Equal(t, second, ctl.loaded[1])
+	assert.Equal(t, []string{"site.yaml"}, site.Diff(first, second))
 }
 
 // selfSigned writes a certificate for 127.0.0.1 and its key under dir and returns the paths.

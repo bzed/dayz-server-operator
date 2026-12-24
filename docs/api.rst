@@ -48,7 +48,8 @@ ignored.
 
 A token has no list of permitted actions: its role and its instances are the only limits. So a token with the role
 ``operator`` or ``admin`` that exists already can also restart, stop and start its servers (``server.control``,
-see :ref:`control-routes`) after the update to this version. If a script must not do that, give it a token with a
+see :ref:`control-routes`) after the update to this version. A token with the role ``admin`` for every instance can also
+apply the configuration (``config.apply``, see :ref:`config-routes`). If a script must not do that, give it a token with a
 lower role.
 
 A token created with ``--web`` is for ``dzo web`` and the only kind that acts for logged-in people
@@ -85,6 +86,10 @@ Routes without an instance in the path check the permission like this:
    * - ``POST /instances/stop``, ``POST /instances/start``
      - ``server.control_all`` is installation-wide: admin on ``*`` (and a token for every instance). An admin on
        each instance by name is not enough
+   * - ``POST /config/apply``
+     - ``config.apply`` is installation-wide, in the same way
+   * - ``GET /config/state``
+     - ``view`` on at least one instance; what the answer has depends on the role, see :ref:`config-routes`
    * - ``GET /instances``, ``GET /``, ``GET /tiles/...``
      - ``view`` on at least one instance; the list holds the instances with any role
    * - ``POST /bans``
@@ -587,6 +592,79 @@ dzo writes one audit entry for each server when the result is known, also for a 
 ``server.stop``, ``server.start``, ``server.cancel``, ``server.maintenance``, ``server.stop_all`` and
 ``server.start_all``. The entry has the countdown, the message and the id of the job. A refusal of the whole
 request for all servers is one entry without an instance.
+
+.. _config-routes:
+
+Changed configuration
+---------------------
+
+A change of the site has no effect until it is applied (:ref:`applying`). These routes tell if there is such a change,
+and apply it.
+
+``GET /config/state`` answers ``200``:
+
+.. code-block:: json
+
+   {
+     "changed": ["dzo-restart-chernarus.timer", "instances/chernarus/instance.yaml"],
+     "last": {"time": "2026-12-24T17:48:00Z", "ok": true, "output": "units are up to date\n", "actor": "web:76561198000000000"},
+     "announce": {"minutes": 30, "lock": 10, "kick": 3, "text": "Scheduled restart"}
+   }
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 80
+
+   * - Field
+     - Content
+   * - ``changed``
+     - the files that are not applied yet, at most 200 of them. These are the files of the site that are not the same as
+       when ``dzo serve`` loaded it, with their path below the site directory. These are also the unit files that
+       ``dzo units sync`` would write or remove. An empty list means that everything is applied. A unit that
+       dzo holds back because an update waits for the next start is not in the list
+   * - ``more``
+     - ``true`` when there are other changed files that are not in ``changed``: you may not see them, or there are too many
+   * - ``error``
+     - why the configuration does not load, for example a syntax error in an ``instance.yaml``. The field is left out when
+       there is no error. While there is one, you cannot apply the configuration
+   * - ``applying``
+     - ``true`` while ``POST /config/apply`` works
+   * - ``last``
+     - what came of the last ``POST /config/apply``: ``time``, ``ok``, ``output`` (the last 16 KiB) and ``actor``. If the
+       service ended without a result, for example after its time limit of five minutes, ``ok`` is ``false`` and ``output`` says
+       so. An apply on the command line is not here
+   * - ``announce``
+     - the countdown in ``defaults.restarts.announce`` of ``site.yaml``, for a form that stops all servers
+
+dzo compares the files when somebody asks, but at most once a minute, and again after a reload of ``dzo serve`` and
+after an apply. So a change can show up to one minute late. It compares the content: a file with only a new time is not
+changed. Files of git (``.git``) do not count. dzo does not follow symbolic links, but a link to another target is a change. For a file
+above 64 MiB dzo compares the size and the time. With more than 50000 files in the site there is no
+comparison: ``error`` says so. Then apply the configuration on the command line.
+
+What you see depends on your role:
+
+* With a role on some instances only, ``changed`` has the files of these instances, and ``more`` tells that there are others.
+* ``error`` has the full text for an ``operator`` or ``admin`` on ``*``. Others with ``operator`` or ``admin`` on an instance see
+  the errors of that instance. In place of all other errors there is the text ``the configuration has an error, ask an admin``.
+* ``output``, the name in ``actor`` and the text in ``announce`` are for an ``operator`` or ``admin`` on ``*``. For others, ``actor``
+  is ``an admin``.
+
+``POST /config/apply`` runs ``dzo units sync`` as the systemd unit ``dzo-apply@site.service``. It has no body and needs
+``config.apply`` (``admin`` on ``*``). It writes the units and the timers, and ``dzo serve`` reads the site again. It does not
+start, stop or restart a game server. The answer is ``202`` with ``{"applying": true}`` when the unit has started. Then ask
+for ``GET /config/state`` until ``applying`` is gone, and look at ``last``.
+
+The errors have ``{"error"}``: ``409`` when the configuration has an error (the text has it) or is being applied already,
+``400`` for a body other than ``{}``, ``403`` without the permission, ``429`` for the rate limit of 30 per minute,
+``502`` or ``504`` when systemd did not start the unit, and ``503`` when this ``dzo serve`` cannot do it. Each request
+with the permission writes an audit entry with the action ``config.apply``.
+
+The unit runs ``dzo units sync --result <paths.db>/apply.json``. ``--result`` is an internal flag. It writes the result to the
+file that ``last`` comes from.
+
+dzo hides the passwords of the RCon, the URLs of the webhooks and the user in a URL in ``error`` and ``output``. The full log
+is in ``journalctl --user -u dzo-apply@site``.
 
 .. _acting:
 

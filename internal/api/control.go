@@ -48,6 +48,11 @@ type Control interface {
 	History(name string, limit int) ([]jobs.Entry, error)
 	// State returns what is known also beside an error.
 	State(ctx context.Context, name string) (jobs.State, error)
+	// ConfigState compares the configuration with what is applied.
+	ConfigState(ctx context.Context) (ConfigState, error)
+	// Apply begins to apply the configuration. ErrApplying while that is done already, and a *ConfigError for a
+	// configuration that does not load.
+	Apply(ctx context.Context, actor string) error
 }
 
 // CountdownBody is the body of the restart and stop routes. What is left out comes from the settings of the
@@ -307,16 +312,24 @@ func (s *Server) carryOut(ctx context.Context, answer <-chan time.Time, deeds []
 			out[i].open = false
 			out[i].err = refuse(http.StatusServiceUnavailable, "dzo serve is shutting down, it is not known whether the request was taken back in time")
 		}
-		s.logf("%s of %s by %s: there is no result yet, dzo serve %s", e.Action, e.Instance, e.Actor, next)
+		s.logf("%s by %s: there is no result yet, dzo serve %s", what(e), e.Actor, next)
 	}
 	return out
+}
+
+// what names a deed in the log.
+func what(e admin.AuditEntry) string {
+	if e.Instance == "" {
+		return e.Action
+	}
+	return e.Action + " of " + e.Instance
 }
 
 // failedLate tells that a deed failed after its request was answered. The audit log has it, but that is for
 // admins, so a launch also goes to the history of the server.
 func (s *Server) failedLate(d deed, err error) {
 	_, text := controlError(err, RoleAdmin)
-	s.logf("%s of %s by %s failed after the answer: %s", d.entry.Action, d.entry.Instance, d.entry.Actor, text)
+	s.logf("%s by %s failed after the answer: %s", what(d.entry), d.entry.Actor, text)
 	if d.launch == nil {
 		return
 	}
@@ -365,6 +378,7 @@ func controlError(err error, role Role) (code int, text string) {
 		unknown *jobs.UnknownError
 		invalid *jobs.InvalidError
 		busy    *jobs.BusyError
+		broken  *ConfigError
 	)
 	switch {
 	case errors.As(err, &refused):
@@ -376,6 +390,13 @@ func controlError(err error, role Role) (code int, text string) {
 		return http.StatusServiceUnavailable, plain(unknown)
 	case errors.As(err, &invalid):
 		return http.StatusBadRequest, plain(invalid)
+	case errors.As(err, &broken):
+		if role.Rank() < RoleOperator.Rank() {
+			return http.StatusConflict, configError
+		}
+		return http.StatusConflict, plain(broken)
+	case errors.Is(err, ErrApplying):
+		return http.StatusConflict, ErrApplying.Error()
 	case errors.Is(err, jobs.ErrNoJob):
 		return http.StatusNotFound, "no job is running"
 	case errors.Is(err, jobs.ErrStaleJob):

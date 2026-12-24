@@ -406,6 +406,8 @@ type Result struct {
 	Written, Removed []string
 	Unchanged        int
 	Warnings         []string
+	// Servers tells of the files which are about one server of the site, and about which.
+	Servers map[string]string
 }
 
 func (o Options) quadletFile(name string) string {
@@ -478,6 +480,7 @@ func Sync(ctx context.Context, o Options, tree *site.Tree, lc instance.Lifecycle
 		}
 	}
 	owner := o.owners(tree.InstanceNames())
+	res.Servers = owner
 	want := map[string]bool{}
 	for _, f := range files {
 		want[filepath.Join(o.dir(f.Dir), f.Name)] = true

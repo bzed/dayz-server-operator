@@ -44,6 +44,23 @@ type fakeControl struct {
 	histErr  error
 	limit    int
 	failed   []string
+
+	config    ConfigState
+	configErr error
+	applyErr  error
+	applied   []string
+}
+
+func (f *fakeControl) ConfigState(context.Context) (ConfigState, error) {
+	return f.config, f.configErr
+}
+
+func (f *fakeControl) Apply(_ context.Context, actor string) error {
+	if f.applyErr != nil {
+		return f.applyErr
+	}
+	f.applied = append(f.applied, actor)
+	return nil
 }
 
 func (f *fakeControl) NotLaunched(r jobs.Request, why string) error {
@@ -781,7 +798,8 @@ func TestControlIsRateLimited(t *testing.T) {
 func TestWithoutControl(t *testing.T) {
 	e := newEnv(t)
 	tok := e.token(RoleAdmin, nil, false)
-	for _, r := range append(append(serverRoutes("alpha"), allRoutes...), controlRoute{"GET", alphaPath + "/restarts", ""}) {
+	for _, r := range append(append(serverRoutes("alpha"), allRoutes...), controlRoute{"GET", alphaPath + "/restarts", ""},
+		controlRoute{"GET", statePath, ""}, controlRoute{"POST", applyPath, ""}) {
 		code, b := e.do(r.method, r.path, tok, r.body)
 		assert.Equal(t, 503, code, r.path)
 		assert.NotEmpty(t, errorText(t, b))

@@ -383,6 +383,8 @@ func (s *Server) Handler() http.Handler {
 	route("PUT "+base+"/instances/{instance}/maintenance", PermServerControl, true, s.controlled(s.setMaintenance))
 	route("POST "+base+"/instances/stop", PermServerControlAll, false, s.controlled(s.stopAll))
 	route("POST "+base+"/instances/start", PermServerControlAll, false, s.controlled(s.startAll))
+	route("GET "+base+"/config/state", PermView, false, s.controlled(s.configState))
+	route("POST "+base+"/config/apply", PermConfigApply, false, s.controlled(s.applyConfig))
 	route("GET "+base+"/bans", PermBanView, false, s.listBans)
 	route("POST "+base+"/bans", PermBanInstance, false, s.createBan)
 	route("GET "+base+"/bans/{id}", PermBanView, false, s.getBan)

@@ -50,6 +50,7 @@ func newServeCmd() *cobra.Command {
 				Logf: logf, Notify: newNotifier(cfg), Lookups: true,
 				Hubs: hubs, Control: control.New(control.Options{
 					Cfg: cfg, Hubs: hubs, Lifecycle: instance.Lifecycle{UserMode: true}, Launcher: launcherOf(cmd, cfg, configPath), Logf: logf,
+					Units: siteUnits(configPath), Scrub: scrubberOfAll(cfg),
 				}),
 			})
 		},

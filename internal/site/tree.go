@@ -146,10 +146,10 @@ func LoadTree(dir string) (*Tree, error) {
 			wrong(dirName, fmt.Errorf("%s: name %q does not match directory %q", path, inst.Name, dirName))
 			continue
 		}
-		// The unit of the first would be dzo-job@<name>.service, the job of another server. Commands read
-		// the second as a flag.
-		if strings.HasPrefix(inst.Name, "job@") || strings.HasPrefix(inst.Name, "-") {
-			wrong(dirName, fmt.Errorf("%s: name %q must not start with \"job@\" or \"-\"", path, inst.Name))
+		// The unit of the first would be dzo-job@<name>.service, the job of another server, and that of the
+		// second dzo-apply@site.service, which applies the configuration. Commands read the third as a flag.
+		if strings.HasPrefix(inst.Name, "job@") || strings.HasPrefix(inst.Name, "apply@") || strings.HasPrefix(inst.Name, "-") {
+			wrong(dirName, fmt.Errorf("%s: name %q must not start with \"job@\", \"apply@\" or \"-\"", path, inst.Name))
 			continue
 		}
 		// Its unit would be dzo-watchdog.service, the watchdog of the restart jobs.

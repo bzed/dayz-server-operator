@@ -4,7 +4,8 @@
 // Package control knows for dzo serve what happens to every server: the job that runs or failed, the next
 // scheduled restart, the updates that wait and the maintenance. It takes this from the files of the jobs,
 // from systemd and from the update check, never from the schedule in the site, and says so when something is
-// not known. It also launches and cancels the jobs for the API.
+// not known. It also launches and cancels the jobs for the API, and compares the configuration with what is
+// applied (apply.go).
 package control
 
 import (
@@ -20,6 +21,7 @@ import (
 	"github.com/bzed/dayz-server-operator/internal/instance"
 	"github.com/bzed/dayz-server-operator/internal/jobs"
 	"github.com/bzed/dayz-server-operator/internal/site"
+	"github.com/bzed/dayz-server-operator/internal/units"
 	"github.com/bzed/dayz-server-operator/internal/updates"
 )
 
@@ -37,6 +39,11 @@ type Options struct {
 	Lifecycle instance.Lifecycle
 	// Launcher starts and cancels the jobs. Its Store is that of Cfg.
 	Launcher jobs.Launcher
+	// Units are the options of a unit sync, with the configuration as it is now: dzo units sync reads it anew
+	// too. ConfigState and Apply need them.
+	Units func() (units.Options, error)
+	// Scrub hides the secrets in an error or an output. Nil hides nothing.
+	Scrub func(string) string
 	// Logf receives what cannot be read, once until it changes. Nil logs nothing.
 	Logf func(format string, args ...any)
 	// Now is the clock, and each value of Tick makes Watch look at the files. Tests set them; nil means the
@@ -51,6 +58,7 @@ type Control struct {
 	store    jobs.Store
 	launcher jobs.Launcher
 	mods     modCache
+	config   applied
 	// wake makes Watch look at once.
 	wake chan struct{}
 
@@ -110,13 +118,15 @@ type waiting struct {
 func New(o Options) *Control {
 	store := jobs.Store{Dir: o.Cfg.Paths.DB}
 	o.Launcher.Store = store
-	return &Control{o: o, store: store, launcher: o.Launcher, mods: modCache{cfg: o.Cfg}, wake: make(chan struct{}, 1), logged: map[string]string{}}
+	return &Control{o: o, store: store, launcher: o.Launcher, mods: modCache{cfg: o.Cfg},
+		config: applied{looking: make(chan struct{}, 1)}, wake: make(chan struct{}, 1), logged: map[string]string{}}
 }
 
 // Reloaded gives the site that dzo serve works with now, whose servers have their hubs already. Each gets a
 // state at once; what only systemd knows is unknown in that of a new server until Watch has asked it.
 func (c *Control) Reloaded(tree *site.Tree) {
 	c.mods.reset(tree)
+	c.config.setAnnounce(tree)
 	servers := map[string]*server{}
 	for _, name := range tree.InstanceNames() {
 		m := c.mods.of(name)

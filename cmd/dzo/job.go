@@ -524,10 +524,30 @@ func (l *jobLog) Close() {
 // before the path: a password may have one in it.
 var urlUser = regexp.MustCompile(`(\w+://)[^/\s]*@`)
 
-// scrubber hides the secrets that an error or a hook may print: the password of the RCon, the URLs of the
-// webhooks, and the user in any URL (a git remote). The password may be made or changed while the job runs,
+// scrubber hides the secrets that an error or a hook of a server may print: the password of its RCon, the URLs of
+// the webhooks, and the user in any URL (a git remote). The password may be made or changed while the job runs,
 // so it is read every time, and the old ones stay hidden.
 func scrubber(cfg *config.Config, name string) func(string) string {
+	return scrubberOf(cfg, func() []string {
+		if filepath.Base(name) != name {
+			return nil
+		}
+		return []string{name}
+	})
+}
+
+// scrubberOfAll is scrubber for the output of a command that works on every server.
+func scrubberOfAll(cfg *config.Config) func(string) string {
+	return scrubberOf(cfg, func() (names []string) {
+		es, _ := os.ReadDir(filepath.Join(cfg.Paths.Secrets, "rcon")) // no directory, no password
+		for _, e := range es {
+			names = append(names, e.Name())
+		}
+		return names
+	})
+}
+
+func scrubberOf(cfg *config.Config, servers func() []string) func(string) string {
 	var mu sync.Mutex
 	var hide []string // guarded by mu
 	add := func(s string) {
@@ -535,22 +555,21 @@ func scrubber(cfg *config.Config, name string) func(string) string {
 			hide = append(hide, s)
 		}
 	}
-	readPassword := func() {
-		if filepath.Base(name) != name {
-			return
-		}
-		if b, err := os.ReadFile(filepath.Join(cfg.Paths.Secrets, "rcon", name)); err == nil { //nolint:gosec // dzo's own secrets directory
-			add(string(b))
+	readPasswords := func() {
+		for _, name := range servers() {
+			if b, err := os.ReadFile(filepath.Join(cfg.Paths.Secrets, "rcon", name)); err == nil { //nolint:gosec // dzo's own secrets directory
+				add(string(b))
+			}
 		}
 	}
 	for _, w := range cfg.Notify.Discord {
 		add(w.URL)
 	}
-	readPassword()
+	readPasswords()
 	return func(s string) string {
 		mu.Lock()
 		defer mu.Unlock()
-		readPassword()
+		readPasswords()
 		for _, secret := range hide {
 			s = strings.ReplaceAll(s, secret, "***")
 		}

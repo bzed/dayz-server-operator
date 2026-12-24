@@ -69,7 +69,7 @@ cat `+dir+`/units
 	lc := instance.Lifecycle{Command: filepath.Join(dir, "systemctl"), UserMode: true}
 	e.c = New(Options{
 		Cfg: cfg, Hubs: e.hubs, Lifecycle: lc, Launcher: jobs.Launcher{LC: lc, Bin: "/usr/bin/dzo"},
-		Now: e.now, Tick: e.tick, Logf: e.logf,
+		Now: e.now, Tick: e.tick, Logf: e.logf, Units: e.unitOptions,
 	})
 	e.reload()
 	return e
@@ -124,12 +124,13 @@ restarts: {schedule: ["04:00"], announce: {minutes: 30, lock: 10, kick: 3, text:
 // reload does what dzo serve does at its start and after a SIGHUP.
 func (e *env) reload() {
 	e.t.Helper()
-	tree := e.tree()
+	fp, tree := e.loadedNow(), e.tree()
 	for _, name := range tree.InstanceNames() {
 		e.hubs.Add(admin.NewHub(name))
 	}
 	e.hubs.Retain(tree.InstanceNames())
 	e.c.Reloaded(tree)
+	e.c.Loaded(fp)
 }
 
 func (e *env) tree() *site.Tree {
