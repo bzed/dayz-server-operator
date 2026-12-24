@@ -564,7 +564,8 @@ the documentation networks (``192.0.2.0/24``, ``198.51.100.0/24``,
 ``DZO_SCREENSHOT_TILES``
    the directory with the map tiles, ``maptiles`` below ``paths.cache``. Build
    the tiles first with ``dzo map tiles build chernarusplus`` (:doc:`admin-map`).
-   Unset, the map shows the plain grid; do not commit those images. Keep every
+   Unset, the map shows the plain grid; do not commit those images: put the committed ``map.webp`` and
+   ``map-player.webp`` back (``git checkout``). Keep every
    map image below the original resolution of the imagery (1 pixel per metre),
    because the imagery is Bohemia Interactive's artwork.
 

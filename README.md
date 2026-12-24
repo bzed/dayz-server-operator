@@ -83,7 +83,7 @@ The pages are real, the players are invented. The
 
 | | |
 |---|---|
-| **Dashboard**: every instance at a glance<br><img src="docs/images/dashboard.webp" alt="Dashboard with three instances"> | **Events**: kills, chat, joins and base building, live<br><img src="docs/images/events.webp" alt="Event log of an instance"> |
+| **Dashboard**: every instance at a glance<br><img src="docs/images/dashboard.webp" alt="Dashboard with three instances: a restart countdown, a waiting mod update and a server in maintenance"> | **Events**: kills, chat, joins and base building, live<br><img src="docs/images/events.webp" alt="Event log of an instance"> |
 | **Map**: act on a player where they stand<br><img src="docs/images/map-player.webp" alt="Map zoomed to a player with the action menu open"> | **Vehicles**: owner, last driver and garage<br><img src="docs/images/vehicles.webp" alt="Vehicle table"> |
 | **Player history**: BattlEye, Steam and your own bans<br><img src="docs/images/player.webp" alt="Page of a banned player"> | **Bases**: who owns a base, its members and actions<br><img src="docs/images/bases.webp" alt="Bases table with the panel of a flag"> |
 

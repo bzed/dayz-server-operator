@@ -29,7 +29,7 @@ find their ports taken. Stop the unit first (``systemctl --user stop dzo-web``)
 if you want to run one in the foreground, for example to see its output.
 
 .. figure:: images/dashboard.webp
-   :alt: The dashboard with three instances
+   :alt: The dashboard with three instances: one counts down to a restart, one has a mod update that waits, one is in maintenance
 
    The dashboard. The players, names and addresses in all screenshots are invented.
 
@@ -343,6 +343,11 @@ The dashboard and the overview also show these parts:
 The overview also has the list **Last restarts**. Open it to see the last ten restarts, stops and starts with the
 time, the reason and the result.
 
+.. figure:: images/restarts.webp
+   :alt: The restarts of an instance: a countdown with the times of the lock and the kick, and the list of the last restarts
+
+   The restarts of an instance on its overview, with an update restart that counts down.
+
 The instance bar shows the time and a short reason in one line. On a narrow screen the reason is cut, but the time is
 always complete. Hold the pointer over the reason to see all of it.
 
@@ -393,6 +398,11 @@ instance. The buttons that you see depend on what the server does now:
      - **Start**
 
 **Restart...** and **Stop...** open a form:
+
+.. figure:: images/restart-form.webp
+   :alt: The restart form with the countdown, the lock, the kick and the message to the players
+
+   The form of a restart.
 
 * **Countdown**, **Lock** and **Kick** are minutes before the server goes down. From the lock on, nobody can join. At
   the kick, the players have to leave. The form starts with the numbers of ``restarts.announce`` of the instance
