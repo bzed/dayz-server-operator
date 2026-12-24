@@ -537,6 +537,28 @@ in the container, and ``DZO_E2E_PODMAN_OPTS`` replaces the sandbox options (a
 host without AppArmor drops ``--security-opt apparmor=unconfined`` there). On
 an SELinux host, add ``:Z`` to the checkout bind mount.
 
+Screenshots
+~~~~~~~~~~~
+
+``make screenshots`` makes the images in ``docs/images``, which the README and this
+documentation show. Run it after a visible change of the web interface, look at
+the images and commit them. It needs a browser, like ``make e2e``.
+
+The images show the real pages and the real API over an invented installation.
+``internal/web/screenshots_test.go`` (build tags ``e2e screenshots``) holds that
+installation. Do not use real data in it: use invented names, addresses from
+the documentation networks (``192.0.2.0/24``, ``198.51.100.0/24``,
+``203.0.113.0/24``) and the Steam IDs that the file has.
+
+``DZO_SCREENSHOT_TILES``
+   the directory with the map tiles, ``maptiles`` below ``paths.cache``. Build
+   the tiles first with ``dzo map tiles build chernarusplus`` (:doc:`admin-map`).
+   Unset, the map shows the plain grid; do not commit those images. Keep every
+   map image below the original resolution of the imagery (1 pixel per metre),
+   because the imagery is Bohemia Interactive's artwork.
+
+``DZO_E2E_CHROME`` and ``DZO_E2E_ASSETS`` work as for ``make e2e``.
+
 The supervisor against a real podman
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

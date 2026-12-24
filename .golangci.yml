@@ -7,6 +7,7 @@ run:
   timeout: 5m
   build-tags:
     - e2e
+    - screenshots
 
 linters:
   default: standard

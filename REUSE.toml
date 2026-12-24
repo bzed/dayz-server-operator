@@ -115,6 +115,18 @@ path = "docs/cheatsheet/dzo-cheatsheet.pdf"
 SPDX-FileCopyrightText = ["2026 Bernd Zeimetz <bernd@bzed.de>", "2017 IBM Corp. (IBM Plex, https://github.com/IBM/plex)"]
 SPDX-License-Identifier = "AGPL-3.0-or-later AND OFL-1.1"
 
+# The screenshots of README.md and docs/ (make screenshots). The map images show Bohemia Interactive's
+# satellite imagery of Chernarus, scaled down; see LICENSES/LicenseRef-BohemiaInteractive.txt.
+[[annotations]]
+path = "docs/images/*.webp"
+SPDX-FileCopyrightText = "2026 Bernd Zeimetz <bernd@bzed.de>"
+SPDX-License-Identifier = "AGPL-3.0-or-later"
+
+[[annotations]]
+path = ["docs/images/map.webp", "docs/images/map-player.webp"]
+SPDX-FileCopyrightText = ["2026 Bernd Zeimetz <bernd@bzed.de>", "Bohemia Interactive a.s. (the satellite imagery of the map)"]
+SPDX-License-Identifier = "AGPL-3.0-or-later AND LicenseRef-BohemiaInteractive"
+
 # PBO prefix files hold a bare prefix string and cannot carry a header.
 [[annotations]]
 path = "testmods/**/$PBOPREFIX$"

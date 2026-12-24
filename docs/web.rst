@@ -28,6 +28,11 @@ instance runs the dzo-admin mod. With the units running, ``dzo serve`` and ``dzo
 find their ports taken. Stop the unit first (``systemctl --user stop dzo-web``)
 if you want to run one in the foreground, for example to see its output.
 
+.. figure:: images/dashboard.webp
+   :alt: The dashboard with three instances
+
+   The dashboard. The players, names and addresses in all screenshots are invented.
+
 Another host
 ------------
 
@@ -328,6 +333,11 @@ Instance
    and the last driver when they are known, for example
    ``Offroad_02 (owner Bob, last driver Dora)``. Owner and last driver are named apart, also when they are the same person.
 
+   .. figure:: images/vehicles.webp
+      :alt: The vehicle table and the vehicles in the Expansion garage
+
+      The vehicles of an instance, and those in the garage of DayZ Expansion.
+
    Click a column header to sort a table in the browser. A second click on the same header reverses
    the order. Until you click a header, the vehicle table sorts by owner, then class, and the player
    and base tables sort by name. The table of stored vehicles sorts by class. Each table keeps the
@@ -476,8 +486,18 @@ Instance
    parts, ``parts 3/7``, then ``decays in 2d 3h`` (the time until decay wears the first part down),
    ``decay off`` or ``worn down``. A row without a state reads ``-``.
 
+   .. figure:: images/bases.webp
+      :alt: The bases table with the open panel of a territory flag
+
+      The bases of an instance, with the panel of a flag open.
+
    The section needs a ``dzo-admin`` that marks the flags, the territories and the rebuilt houses, and
    that reports builders (0.9.0). Without the records the rows show ``unknown`` and no time.
+
+   .. figure:: images/players.webp
+      :alt: The player table with the open panel of a player
+
+      The players of an instance, with the panel of one player open.
 
    Banning is a link
    in the panel to the ban form with the player filled in. Hover over a player's name (or tap its
@@ -631,6 +651,11 @@ Events
    RCon, so RCon must be reachable, as it must for bans. The same feed is on the console with ``dzo events``
    (:doc:`cli`) and in Discord with the ``killfeed`` (:doc:`configuration`).
 
+   .. figure:: images/events.webp
+      :alt: The events page with kills, chat, joins and base building
+
+      The event log of an instance.
+
 Live map
    The map shows players, vehicles, active events and marker layers, and it updates as the server
    reports. The marker layers include the rebuilt houses and wells with the time until decay wears
@@ -656,6 +681,11 @@ Live map
    needs) or spawn a vehicle there. Menu entries
    you lack the role for are not shown. See :doc:`admin-map`.
 
+   .. figure:: images/map.webp
+      :alt: The live map of Chernarus with players, vehicles and events
+
+      The live map. :doc:`admin-map` explains it in detail.
+
 Players
    The player database of an installation (``Players`` in the header). It needs the ``player.history``
    permission, that is the moderator role or higher, :doc:`moderation`. The list has a search over
@@ -674,6 +704,12 @@ Players
    the instances the player is on. Each instance links the map there, opened on the player (see
    :doc:`admin-map`, "Links to a player"). The online line of a player's page has the same links.
    ``online`` comes from the mod's player list, so it can be a few seconds behind the map.
+
+   .. figure:: images/player-database.webp
+      :alt: The list of all known players, two of them flagged
+
+      The player database. Red marks show the players that something flags.
+
    A player's page shows, under the name
    with the other names used, the Steam ID and the BI GUID beside it in the header. The header also
    shows the ID types the game and its mods know the player by. Below that is a **verdict row** of
@@ -706,6 +742,11 @@ Players
    the profile on steamcommunity.com in a new tab. On a phone the three cells stack in the same order. The Steam ID of a ban's
    target links to the player's page.
 
+   .. figure:: images/player.webp
+      :alt: The page of a player with a BattlEye ban and a ban of ours
+
+      A player's page with the verdict row.
+
 Bans
    One page per installation (``Bans`` in the header). It has
    the list of bans with a state filter and
@@ -721,9 +762,19 @@ Bans
    player and linked to the ban). You can also unlink an item, or link other evidence filed against
    the player. See :doc:`moderation`.
 
+   .. figure:: images/bans.webp
+      :alt: The list of bans
+
+      The bans of an installation.
+
 Audit log
    Who did what, when, from where (web, CLI or API), and the result. Needs the
    ``admin`` role.
+
+   .. figure:: images/audit.webp
+      :alt: The audit log
+
+      The audit log.
 
 Documentation
    This documentation is served under ``/docs/`` without login.

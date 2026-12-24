@@ -56,6 +56,32 @@ func TestE2EEventsPageTailsTheFeed(t *testing.T) {
 	require.Never(t, func() bool { return b.count("#evlog li") > 1000 }, time.Second, 100*time.Millisecond)
 }
 
+// The "new events" button shows only while the reader is scrolled up and something new came in.
+func TestE2EEventsNewButtonShowsOnlyWhenScrolledUp(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	useRealAssets(t, e.assets)
+	for i := range 60 {
+		e.hub.AddFeed(admin.FeedEvent{Kind: admin.FeedChat, Name: "Bob", Text: fmt.Sprint("line ", i)})
+	}
+	b := newBrowser(t)
+	// state is "shown", "hidden" or the error of the look, which is neither: it also runs in the goroutine of
+	// Eventually, which must not fail the test itself.
+	state := func() string {
+		var s string
+		if err := chromedp.Run(b.ctx, chromedp.Evaluate(`document.getElementById('evnew').offsetParent !== null ? 'shown' : 'hidden'`, &s)); err != nil {
+			return err.Error()
+		}
+		return s
+	}
+	b.run(t, chromedp.Navigate(e.url("/b/main/i/alpha/events")), chromedp.WaitVisible(`#evlog li`))
+	require.Equal(t, "hidden", state(), "nothing new at the end of the log")
+	b.run(t, chromedp.Evaluate(`document.getElementById('evlog').scrollTop = 0`, nil))
+	e.hub.AddFeed(admin.FeedEvent{Kind: admin.FeedChat, Name: "Bob", Text: "new"})
+	require.Eventually(t, func() bool { return state() == "shown" }, 10*time.Second, 50*time.Millisecond, "a new event while scrolled up shows the button")
+	b.run(t, chromedp.Click(`#evnew`))
+	require.Eventually(t, func() bool { return state() == "hidden" }, 5*time.Second, 50*time.Millisecond, "the button goes away at the end")
+}
+
 func TestE2EEventsFilterHidesAGroup(t *testing.T) {
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)

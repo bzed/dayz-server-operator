@@ -33,6 +33,11 @@ Files: internal/web/static/icons/*
 Copyright: 2024 Fonticons, Inc. (https://fontawesome.com), Font Awesome Free 6.7.2
 License: CC-BY-4.0
 
+Files: docs/images/map.webp docs/images/map-player.webp
+Copyright: 2026 Bernd Zeimetz <bernd@bzed.de>
+           Bohemia Interactive a.s. (the satellite imagery of the map)
+License: AGPL-3.0-or-later and LicenseRef-BohemiaInteractive
+
 Files: internal/web/vendor/htmx/*
 Copyright: Big Sky Software (https://github.com/bigskysoftware/htmx)
 License: 0BSD
@@ -62,6 +67,13 @@ License: CC-BY-4.0
  The icons are licensed under the Creative Commons Attribution 4.0 International
  licence. The licence text is in LICENSES/CC-BY-4.0.txt of the source package, and
  at https://creativecommons.org/licenses/by/4.0/legalcode .
+
+License: LicenseRef-BohemiaInteractive
+ The map background is the satellite imagery of the DayZ map Chernarus, the
+ artwork and property of Bohemia Interactive a.s. The screenshots show it scaled
+ down, to illustrate the web interface of dzo. The licence of dzo does not cover
+ the imagery and grants no rights to it. See
+ LICENSES/LicenseRef-BohemiaInteractive.txt of the source package.
 
 License: public-domain
  No copyright is claimed on the flags. Each SVG states the Creative Commons

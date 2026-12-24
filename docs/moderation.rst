@@ -26,6 +26,11 @@ player (default: ``You are banned from this server``). BattlEye keeps at most 64
 so dzo refuses a longer one instead of cutting it silently. Put the details, the log lines and the
 screenshots in the reason and the evidence. Those stay in the database and dzo never sends them to the player.
 
+.. figure:: images/ban.webp
+   :alt: The page of a ban with its targets, the edit form and the evidence
+
+   A ban in the web interface, with a note as evidence. The player is invented.
+
 **Scope**: ``instances`` lists the instances a ban applies to, ``global`` means every instance of this
 installation. A ban can be edited (reason, message, expiry, scope, targets, linked evidence) and revoked.
 A revoked ban stays in the list and in its history. Every change is recorded with who made it and the old
