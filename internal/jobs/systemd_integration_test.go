@@ -24,16 +24,24 @@ const (
 	// unitWait is how long a test waits for something that takes at most a few seconds.
 	unitWait = 30 * time.Second
 	unitTick = 50 * time.Millisecond
+	// minSystemd is the oldest systemd that dzo supports, see docs/installation.rst.
+	minSystemd = 257
 )
 
-// The [Service] sections of the dummies. All end by themselves if nothing removes them.
+// The [Service] sections of the dummies. If the test is killed and removes nothing, each of them ends within
+// ten minutes. Only the timer of "schedule" stays until the logout, and runs /bin/true. "WAIT.x" waits until the
+// test opens the gate x, see dummy.open and waitGate.
 const (
-	plainService = "Type=exec\nExecStart=sleep infinity\nRuntimeMaxSec=600\n"
+	plainService = "Type=exec\nExecStart=sleep infinity\nRuntimeMaxSec=300\n"
 	// It never says that it is ready, like a server that hangs in its boot.
-	bootingService = "Type=notify\nExecStart=sleep infinity\nTimeoutStartSec=600\n"
-	slowService    = "Type=notify\nNotifyAccess=all\nExecStart=sh -c 'sleep 3; systemd-notify --ready; exec sleep infinity'\nRuntimeMaxSec=600\n"
-	brokenService  = "Type=notify\nExecStart=false\nRestart=always\nRestartSec=60\n" // like that of a server
-	lazyService    = plainService + "ExecStop=sleep 1\n"
+	bootingService = "Type=notify\nExecStart=sleep infinity\nTimeoutStartSec=300\n"
+	slowService    = "Type=notify\nNotifyAccess=all\nExecStart=sh -c 'WAIT.boot; systemd-notify --ready; exec sleep infinity'\nTimeoutStartSec=300\nRuntimeMaxSec=300\n"
+	// Like that of a server. brokenLimit ends it.
+	brokenService = "Type=notify\nExecStart=false\nRestart=always\nRestartSec=60\n"
+	brokenLimit   = "StartLimitIntervalSec=600\nStartLimitBurst=2\n"
+	lazyService   = plainService + "ExecStop=WAIT.stop\n"
+	// The oneshot that the server of lazyService waits for.
+	firstService = "Type=oneshot\nExecStart=WAIT.first\nTimeoutStartSec=300\n"
 )
 
 // TestJobsWithRealSystemd runs the launcher, the runner, the watchdog and instance.Lifecycle against the
@@ -170,10 +178,14 @@ func testKilledInTheBoot(d *dummy) {
 	d.phase(jobs.PhaseStarting)
 	d.state("activating")
 	d.killJob()
+	d.logs("going on with the start", 1)
+	d.logs(logStart, 2)
+	d.is("activating", 1, 0) // the boot went on, and the new process waits for it too
+	assert.Equal(t, jobs.PhaseStarting, d.phase().Phase)
+	d.open("boot")
 	rec := d.ended(id)
 	assert.Equal(t, jobs.PhaseDone, rec.Phase, rec.Error)
-	assert.Equal(t, 1, strings.Count(d.logged(), "going on with the start"))
-	d.is("active", 1, 0) // the boot went on
+	d.is("active", 1, 0)
 }
 
 // testWatchdogFinishes loses the unit of a job, as with a restart of the user manager.
@@ -353,18 +365,27 @@ func testStates(d *dummy) {
 	state, err = d.s.lc.State(t.Context(), d.name)
 	require.NoError(t, err)
 	assert.Equal(t, instance.StateQueued, state)
-	rec := d.ended(d.launch(jobs.KindStart, 0, nil))
+	id := d.launch(jobs.KindStart, 0, nil)
+	d.logs(logState+instance.StateQueued, 1)
+	d.open("first")
+	rec := d.ended(id)
 	assert.Equal(t, jobs.PhaseDone, rec.Phase, rec.Error)
+	assert.NotContains(t, d.logged(), logDown, "nothing is installed below a start")
 	assert.Regexp(t, "^was already (running|starting)$", rec.Note)
 	d.is("active", 1, 0)
 
 	stopped := make(chan error, 1)
 	go func() { stopped <- d.s.lc.Stop(t.Context(), d.name) }()
 	d.state("deactivating")
-	rec = d.ended(d.launch(jobs.KindStart, 0, nil))
+	id = d.launch(jobs.KindStart, 0, nil)
+	d.logs(logState+"deactivating", 1)
+	assert.NotContains(t, d.logged(), logDown, "the server is still there")
+	d.open("stop")
+	rec = d.ended(id)
 	require.NoError(t, <-stopped)
 	assert.Equal(t, jobs.PhaseDone, rec.Phase, rec.Error)
 	assert.Empty(t, rec.Note, "it waits for the end of the stop")
+	assert.Contains(t, d.logged(), logDown)
 	d.is("active", 2, 1)
 }
 

@@ -349,20 +349,32 @@ func TestRefreshAndApplyFailures(t *testing.T) {
 }
 
 func TestALaunchThatKeepsFailingIsToldOnce(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can write to a read-only directory")
+	}
 	ev := newEnv(t, "updates: {policy: auto}\n")
 	ev.mod("g2")
-	fails := func(why string) string {
+	store := jobs.Store{Dir: filepath.Join(t.TempDir(), "db")}
+	requests := filepath.Join(store.Dir, "jobs", "requests")
+	fails := func() string {
 		ev.events = nil
-		// As from jobs.Store.PutRequest: the temporary file has another name each time.
-		ev.launchErr = fmt.Errorf("jobs: safefs: openat jobs/requests/.tmp-%s: %s", jobs.NewID(), why)
+		// The temporary file has another name each time.
+		ev.launchErr = store.PutRequest(jobs.Request{ID: jobs.NewID(), Instance: "x"})
+		require.Error(t, ev.launchErr)
 		require.Equal(t, "failed", ev.outcome(ev.check(true)).Action)
 		assert.Equal(t, ev.launchErr.Error(), mustState(t, ev).Instances["x"].LastError)
 		ev.advance(time.Hour)
 		return ev.kinds()
 	}
-	assert.Equal(t, "job_failed", fails("no space left on device"))
-	assert.Empty(t, fails("no space left on device"), "the same error, an hour later")
-	assert.Equal(t, "job_failed", fails("read-only file system"), "another error")
+	require.NoError(t, os.MkdirAll(filepath.Dir(requests), 0o750))
+	require.NoError(t, os.Mkdir(requests, 0o500))
+	assert.Equal(t, "job_failed", fails())
+	first := ev.launchErr.Error()
+	assert.Empty(t, fails(), "the same error, an hour later")
+	assert.NotEqual(t, first, ev.launchErr.Error(), "its text is another one")
+	require.NoError(t, os.Remove(requests))
+	write(t, requests, "")
+	assert.Equal(t, "job_failed", fails(), "another error")
 }
 
 func TestAnInstanceThatDoesNotResolveDoesNotStopTheOthers(t *testing.T) {

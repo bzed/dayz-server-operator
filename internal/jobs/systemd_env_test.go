@@ -42,8 +42,11 @@ type realSystemd struct {
 	lc      instance.Lifecycle
 	epoch   time.Time
 	restart time.Time // the next one of the schedule
-	units   []string  // all that may be loaded
-	files   []string  // and directories, in the order of their removal
+
+	mu     sync.Mutex
+	closed bool     // the cleanup has begun, no unit may come any more
+	units  []string // all that may be loaded
+	files  []string // and directories, in the order of their removal
 
 	skipQuadlet string
 	once        sync.Once
@@ -53,7 +56,15 @@ func newRealSystemd(t *testing.T) *realSystemd {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	out, _ := exec.CommandContext(ctx, "systemctl", "--user", "is-system-running").Output() // "degraded" is an exit code too
+	out, err := exec.CommandContext(ctx, "systemctl", "--version").Output()
+	if err != nil {
+		t.Skipf("there is no systemctl: %v", err)
+	}
+	if v, ok := systemdVersion(string(out)); !ok || v < minSystemd {
+		first, _, _ := strings.Cut(string(out), "\n")
+		t.Skipf("dzo needs systemd %d, this is %q", minSystemd, first)
+	}
+	out, _ = exec.CommandContext(ctx, "systemctl", "--user", "is-system-running").Output() // "degraded" is an exit code too
 	state := strings.TrimSpace(string(out))
 	if !slices.Contains([]string{"running", "degraded", "starting"}, state) {
 		t.Skipf("there is no systemd of the user (%q)", state)
@@ -79,7 +90,8 @@ func newRealSystemd(t *testing.T) *realSystemd {
 	}
 	s.lc.Command = filepath.Join(s.out, "systemctl")
 	t.Cleanup(s.cleanup)
-	interrupt, stop := signal.NotifyContext(t.Context(), os.Interrupt, syscall.SIGTERM)
+	// SIGPIPE: the reader of the output is gone, as with "| head" or a closed terminal.
+	interrupt, stop := signal.NotifyContext(t.Context(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGPIPE)
 	t.Cleanup(stop)
 	go func() {
 		<-interrupt.Done()
@@ -88,11 +100,42 @@ func newRealSystemd(t *testing.T) *realSystemd {
 			_ = os.Remove(s.lc.Command)
 			_ = os.Remove(filepath.Join(s.out, "systemd-run"))
 			s.cleanup()
-			_ = os.RemoveAll(filepath.Dir(s.out)) // the parent of all t.TempDir()
+			for range 5 { // a test may still write
+				if os.RemoveAll(filepath.Dir(s.out)) == nil { // the parent of all t.TempDir()
+					break
+				}
+			}
 			os.Exit(1)
 		}
 	}()
 	return s
+}
+
+// systemdVersion reads the output of systemctl --version, "systemd 257 (257.13-1~deb13u1)".
+func systemdVersion(out string) (version int, ok bool) {
+	fields := strings.Fields(out)
+	if len(fields) < 2 || fields[0] != "systemd" {
+		return 0, false
+	}
+	version, err := strconv.Atoi(fields[1])
+	return version, err == nil
+}
+
+func TestSystemdVersion(t *testing.T) {
+	for out, want := range map[string]int{
+		"systemd 257 (257.13-1~deb13u1)\n+PAM +AUDIT\n": 257,
+		"systemd 262 (262.2-1)\n":                       262,
+		"systemd 255 (255.4-1ubuntu8.8)\n+PAM\n":        255,
+		"systemd 99\n":                                  99,
+		"":                                              0,
+		"systemd\n":                                     0,
+		"systemd abc (257)\n":                           0,
+		"busybox 257\n":                                 0,
+	} {
+		got, ok := systemdVersion(out)
+		assert.Equal(t, want, got, "%q", out)
+		assert.Equal(t, want > 0, ok, "%q", out)
+	}
 }
 
 // hostZone is the time zone of systemd, which TZ of this process does not change.
@@ -141,8 +184,14 @@ func (s *realSystemd) write(file, text string) {
 	require.NoError(s.t, os.WriteFile(file, []byte(text), 0o600))
 }
 
-// unitFile writes a unit, or a drop-in of one.
+// unitFile writes a unit, or a drop-in of one, unless the cleanup of an interrupt has begun.
 func (s *realSystemd) unitFile(name, text string) {
+	s.t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
 	file := filepath.Join(s.unitDir, name)
 	s.files = append(s.files, file)
 	if dir := filepath.Dir(file); dir == s.unitDir {
@@ -165,19 +214,33 @@ out=$(systemctl "$@") || exit
 printf '%s\n' "$out" | sed 's/^Id=dzo-NAME-restart\./Id=dzo-restart-NAME./'
 `
 
+// waitGate waits until its argument exists, or the file "open" that the cleanup makes. It gives up after about
+// two minutes, for a test that was killed.
+const waitGate = `i=0
+while [ ! -e "$1" ] && [ ! -e DIR/open ] && [ $i -lt 2400 ]; do
+	sleep 0.05
+	i=$((i + 1))
+done
+`
+
 // load writes the units and tells systemd: the services of the dummies, and what dzo generates for them.
 func (s *realSystemd) load(dummies []*dummy) {
+	s.write(filepath.Join(s.out, "wait-gate"), strings.ReplaceAll(waitGate, "DIR", s.out))
 	for _, d := range dummies {
+		s.mu.Lock()
 		s.units = append(s.units, d.job)
+		s.mu.Unlock()
 		b, err := json.Marshal(s.cfg(d))
 		require.NoError(s.t, err)
 		s.write(d.config, string(b))
 		unit := ""
 		switch d.suffix {
 		case "states":
-			slow := "dzo-" + d.name + "-slow.service"
-			s.unitFile(slow, "[Service]\nType=oneshot\nExecStart=sleep 2\n")
-			unit = "Wants=" + slow + "\nAfter=" + slow + "\n"
+			first := "dzo-" + d.name + "-first.service"
+			s.unitFile(first, "[Service]\n"+d.gated(firstService))
+			unit = "Wants=" + first + "\nAfter=" + first + "\n"
+		case "failed":
+			unit = brokenLimit
 		case "schedule":
 			// Not in the subtest: a program that was just written is busy while another one forks.
 			program := filepath.Join(s.out, "renamed-units")
@@ -185,11 +248,11 @@ func (s *realSystemd) load(dummies []*dummy) {
 			require.NoError(s.t, os.Chmod(program, 0o700)) //nolint:gosec // a program
 		case "removed-units":
 			s.unitFile("dzo-"+d.name+"-old.service", "[Service]\n"+plainService)
-			s.unitFile("dzo-"+d.name+"-old.timer", "[Timer]\nOnCalendar=*-12-31 23:59\n")
+			s.unitFile("dzo-"+d.name+"-old.timer", "[Timer]\nOnActiveSec=1h\n")
 		}
 		if d.service != "" {
-			s.unitFile(d.unit, fmt.Sprintf("[Unit]\n%s[Service]\n%sTimeoutStopSec=10\nExecStartPre=sh -c 'echo >>%s'\nExecStopPost=sh -c 'echo >>%s'\n",
-				unit, d.service, d.startsFile(), d.stopsFile()))
+			s.unitFile(d.unit, fmt.Sprintf("[Unit]\n%s[Service]\n%sTimeoutStopSec=60\nExecStartPre=sh -c 'echo >>%s'\nExecStopPost=sh -c 'echo >>%s'\n",
+				unit, d.gated(d.service), d.startsFile(), d.stopsFile()))
 		}
 	}
 	s.generated(dummies)
@@ -254,6 +317,10 @@ func (s *realSystemd) quadlet(d *dummy, f units.File) {
 // cleanup stops and removes every unit of the test, each by its full name. It also runs after a failure.
 func (s *realSystemd) cleanup() {
 	s.once.Do(func() {
+		s.mu.Lock()
+		s.closed = true // so units and files do not change any more
+		s.mu.Unlock()
+		_ = os.WriteFile(filepath.Join(s.out, "open"), nil, 0o600) // else a stop may wait for its gate
 		left := ""
 		for range 3 { // a call of an interrupted test may have been under way
 			if left = s.remove(); left == "" {
@@ -305,6 +372,14 @@ func (s *realSystemd) remove() string {
 
 func (d *dummy) startsFile() string { return filepath.Join(d.s.out, d.name+".starts") }
 func (d *dummy) stopsFile() string  { return filepath.Join(d.s.out, d.name+".stops") }
+
+// gated is a [Service] section in which each "WAIT" waits for a gate of this dummy.
+func (d *dummy) gated(service string) string {
+	return strings.ReplaceAll(service, "WAIT", "sh "+filepath.Join(d.s.out, "wait-gate")+" "+filepath.Join(d.s.out, d.name))
+}
+
+// open lets a service go on that waits for this gate, for good.
+func (d *dummy) open(gate string) { d.s.write(filepath.Join(d.s.out, d.name+"."+gate), "") }
 
 func (d *dummy) read(file string) string {
 	b, err := os.ReadFile(file) //nolint:gosec // of this test
@@ -370,6 +445,14 @@ func (d *dummy) state(want string) {
 	d.eventually("the server is not "+want, func() bool {
 		got, err := d.s.lc.State(d.t.Context(), d.name)
 		return err == nil && got == want
+	})
+}
+
+// logs waits until the log of the job has a text that often.
+func (d *dummy) logs(text string, times int) {
+	d.t.Helper()
+	d.eventually(fmt.Sprintf("the job does not log %q %d times", text, times), func() bool {
+		return strings.Count(d.logged(), text) >= times
 	})
 }
 

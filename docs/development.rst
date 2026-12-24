@@ -418,11 +418,13 @@ Tests
 
 The test suite needs no Steam account and no DayZ server: fakes and recorded
 fixtures replace steamcmd, systemd, podman, RCon and the Steam API.
-One test, ``TestJobsWithRealSystemd`` in ``internal/jobs``, uses the systemd of
-your user. It starts dummy services and removes them again. The names of its
-units start with ``dzo-zztest`` or ``dzo-job@zztest``. It skips where there is no
-user systemd, for example in most containers.
 Coverage must stay at 85 % or more; CI fails below that.
+
+One test, ``TestJobsWithRealSystemd`` in ``internal/jobs``, uses the systemd of
+your user. It starts dummy services and removes them again. It also reloads the
+user manager (``systemctl --user daemon-reload``). The names of its units start
+with ``dzo-zztest`` or ``dzo-job@zztest``. The test skips where there is no user
+systemd, for example in most containers, and where systemd is older than 257.
 
 Test conventions
 ~~~~~~~~~~~~~~~~

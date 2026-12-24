@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -31,12 +32,22 @@ func TestMain(m *testing.M) {
 // clockScale is how much faster the clock of these jobs runs: a minute of a countdown takes two seconds.
 const clockScale = 30
 
-// What Steps.Down of a job process does, beside the reload of systemd that every real one has.
+// What Steps.Down of a job process does.
 const (
 	downHangs   = "hang"  // it finishes pointHook and hangs, but only the first process of a job
 	downCrashes = "crash" // it finishes pointHook and kills its process, every time
 
 	pointHook = "hook"
+
+	// downLimit ends the hanging, if the test was killed.
+	downLimit = 2 * time.Minute
+)
+
+// What a job process writes to its log beside the lines of the runner.
+const (
+	logDown  = "works on the server"
+	logStart = "starts the server"
+	logState = "the server is " // each time that it has changed
 )
 
 // jobConfig is the configuration file of a job process.
@@ -66,13 +77,12 @@ func jobProcess(name, id, config string) int {
 	logf := func(f string, a ...any) { appendLine(c.logFile(name), fmt.Sprintf(f, a...)) }
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	lc := instance.Lifecycle{UserMode: true}
 	boot, err := jobs.BootID()
 	if err != nil {
 		logf("%v", err)
 	}
 	rec, err := jobs.Runner{
-		Store: jobs.Store{Dir: c.DB}, Server: lc, BootID: boot, Now: c.now, Log: logf,
+		Store: jobs.Store{Dir: c.DB}, Server: &loggedServer{Lifecycle: instance.Lifecycle{UserMode: true}, log: logf}, BootID: boot, Now: c.now, Log: logf,
 		Sleep: func(ctx context.Context, d time.Duration) {
 			t := time.NewTimer(d / clockScale)
 			defer t.Stop()
@@ -84,6 +94,7 @@ func jobProcess(name, id, config string) int {
 		Steps: jobs.Steps{
 			Dial: func(context.Context) (instance.Commander, error) { return rconLog(c.rconFile(name)), nil },
 			Down: func(ctx context.Context, _ jobs.Record, done func(string) bool, finish func(string) error) ([]string, error) {
+				logf(logDown)
 				first := !done(pointHook)
 				if c.Down != "" {
 					_ = finish(pointHook) // never fails
@@ -92,10 +103,12 @@ func jobProcess(name, id, config string) int {
 				case c.Down == downCrashes:
 					_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
 				case c.Down == downHangs && first:
+					ctx, cancel := context.WithTimeout(ctx, downLimit)
+					defer cancel()
 					<-ctx.Done()
 					return nil, ctx.Err()
 				}
-				return nil, lc.DaemonReload(ctx)
+				return nil, nil
 			},
 		},
 	}.Run(ctx, name, id)
@@ -110,6 +123,32 @@ func jobProcess(name, id, config string) int {
 		return 0
 	}
 	return 1
+}
+
+// loggedServer logs what the runner sees of the server and does to it, so that a test knows when a job has
+// come to a point.
+type loggedServer struct {
+	instance.Lifecycle
+	log func(string, ...any)
+
+	mu   sync.Mutex
+	last string
+}
+
+func (s *loggedServer) State(ctx context.Context, name string) (string, error) {
+	state, err := s.Lifecycle.State(ctx, name)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err == nil && state != s.last {
+		s.log(logState + state)
+		s.last = state
+	}
+	return state, err
+}
+
+func (s *loggedServer) Start(ctx context.Context, name string) error {
+	s.log(logStart)
+	return s.Lifecycle.Start(ctx, name)
 }
 
 // rconLog is an RCon that writes the commands to a file.
