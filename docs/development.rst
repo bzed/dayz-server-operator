@@ -512,7 +512,9 @@ never skips it.
 Every test has its own server and its own browser, and the tests run beside each
 other. Begin a new test with ``t.Parallel()``, and do not share anything between
 tests. Four tests run at a time. ``make e2e E2E_PARALLEL=2`` changes this number, for
-a small machine.
+a small machine. ``E2E_RUN`` (default ``^TestE2E``) and ``E2E_SKIP`` (default: none)
+are regular expressions of test names. They run a part of the suite, for example
+``make e2e E2E_RUN='^TestE2EMap'``.
 
 ``DZO_E2E_CHROME``
    the browser binary; default: chromedp's lookup (``google-chrome``,
@@ -534,7 +536,9 @@ CI runs ``make e2e`` in a ``debian:trixie`` container with Debian's
 ``chromium``, as an unprivileged user with the sandbox on, and a second run in
 ``debian:forky``. The JavaScript is compiled into the binary, so a suite only
 brings the browser of its release. ``debian:forky`` covers the browser that the
-next Debian release ships.
+next Debian release ships. A CI runner is small. Thus it runs one test at a
+time, and three runners share the suite of each release. The matrix in
+``.github/workflows/ci.yml`` gives the parts.
 
 On a machine that is not Debian trixie, ``make e2e-container`` runs the same
 suite in a ``debian:trixie`` podman container. The container is built from

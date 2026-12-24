@@ -92,9 +92,12 @@ vulncheck:
 ## e2e: browser tests of the web UI (chromedp, build tag e2e). Needs Chrome/Chromium; the JavaScript is
 ## compiled in, and DZO_E2E_CHROME and DZO_E2E_ASSETS override the browser and the assets directory (see
 ## docs/development.rst). The tests run beside each other, each with its own browser: E2E_PARALLEL at a time.
+## E2E_RUN and E2E_SKIP (regular expressions of test names) run a part of them.
 E2E_PARALLEL ?= 4
+E2E_RUN ?= ^TestE2E
+E2E_SKIP ?=
 e2e:
-	$(GO) test -tags e2e -count=1 -race -parallel $(E2E_PARALLEL) -run '^TestE2E' ./internal/web/
+	$(GO) test -tags e2e -count=1 -race -parallel $(E2E_PARALLEL) -run '$(E2E_RUN)' $(if $(E2E_SKIP),-skip '$(E2E_SKIP)') ./internal/web/
 
 ## screenshots: make docs/images, the screenshots of README.md and docs/, from an invented installation. Needs
 ## Chrome/Chromium; DZO_SCREENSHOT_TILES is the maptiles directory with the imagery (docs/development.rst).
