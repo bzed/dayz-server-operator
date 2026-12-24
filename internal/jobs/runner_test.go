@@ -354,6 +354,31 @@ func TestFailedCheckChangesNothing(t *testing.T) {
 	assert.Empty(t, b.sent(notify.KindRestartStarted))
 }
 
+// A caller that knows of a broken site has it checked before the players of a restart are kicked. A stop
+// needs no site, and a server that is down gets its start in any case.
+func TestCheckRestartChecksOnlyARestart(t *testing.T) {
+	for kind, checked := range map[jobs.Kind]bool{jobs.KindRestart: true, jobs.KindStop: false, jobs.KindStart: false} {
+		t.Run(string(kind), func(t *testing.T) {
+			b := newBench(t)
+			b.runner.CheckRestart = true
+			b.onCheck = func(context.Context) error { return errBoom }
+			if kind == jobs.KindStart {
+				b.setState("inactive")
+			}
+			r := b.run(b.ask(kind, nil))
+			if checked {
+				assert.Equal(t, jobs.PhaseFailed, r.Phase)
+				assert.Equal(t, []string{"check"}, b.did())
+				assert.Empty(t, b.said())
+				return
+			}
+			assert.Equal(t, jobs.PhaseDone, r.Phase)
+			assert.NotContains(t, b.did(), "check")
+			assert.Contains(t, b.did(), string(kind))
+		})
+	}
+}
+
 func TestCheckTimeDoesNotShortenTheCountdown(t *testing.T) {
 	b := newBench(t)
 	var checked time.Time

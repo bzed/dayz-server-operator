@@ -265,7 +265,8 @@ The update engine
 
 ``dzo-update-check.timer`` runs ``dzo update check --apply`` hourly. For every
 instance whose ``check_interval`` is due it refreshes the mods, then compares
-what the running unit uses with the cache. A difference is a pending update.
+what the server runs with the cache. A difference is a pending update. dzo records
+what the server runs at every start.
 
 * ``auto``: inside the update window (and outside ``quiet_hours``), after
   ``batch_delay`` and respecting ``min_restart_interval``, the instance is
@@ -277,12 +278,15 @@ what the running unit uses with the cache. A difference is a pending update.
 
 A running instance keeps its unit until it is restarted, so ``dzo units sync``
 never changes a server under players; ``--deploy <name>`` writes the new
-generations at once. A new server build is only reported, never applied
-automatically. While Steam wants a login nothing is downloaded or restarted.
+generations at once. The update stays pending until the server starts with it. The
+restart that brings it takes the snapshot and runs the update hooks. A new server
+build is only reported, never applied automatically. While Steam wants a login
+nothing is downloaded or restarted.
 
 ``dzo restart <name>`` does the same cycle by hand; ``--cancel`` ends a running
 countdown and unlocks the server. ``dzo update gc`` removes generations nobody
-uses any more.
+uses any more. It keeps what a server runs, also after ``dzo instance apply`` wrote a
+newer generation to the unit. While an instance does not resolve, it removes nothing.
 
 Mods and the experimental server
 --------------------------------

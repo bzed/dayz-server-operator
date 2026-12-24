@@ -201,6 +201,14 @@ func (i *Instance) RConListen() string {
 	return i.rconBind()
 }
 
+// StopLimit is how long systemd lets the server stop before it kills it (TimeoutStopSec of the unit).
+func (i *Instance) StopLimit() time.Duration {
+	if i.Stop.Method == site.StopKill {
+		return 30 * time.Second
+	}
+	return i.Stop.Timeout.Std() + stopTimeout + 30*time.Second
+}
+
 // AdminName is the local servermod that enables the admin integration.
 const AdminName = "dzo-admin"
 
@@ -609,13 +617,11 @@ func buildQuadlet(inst *Instance) quadlet.ContainerSpec {
 	case site.StopKill:
 		// No shutdown request: podman stops the container with a one-second grace.
 		spec.StopTimeout = killStopTimeout
-		spec.TimeoutStopSec = 30 * time.Second
 	default:
 		// Ask over RCon first (dzo instance shutdown), then podman's own stop as the fallback.
-		to := inst.Stop.Timeout.Std()
-		spec.ExecStop = []string{dzoBin + " instance shutdown " + inst.Name + " --timeout " + to.String()}
-		spec.TimeoutStopSec = to + stopTimeout + 30*time.Second
+		spec.ExecStop = []string{dzoBin + " instance shutdown " + inst.Name + " --timeout " + inst.Stop.Timeout.Std().String()}
 	}
+	spec.TimeoutStopSec = inst.StopLimit()
 	if inst.Container.Memory != nil {
 		spec.Memory = *inst.Container.Memory
 	}

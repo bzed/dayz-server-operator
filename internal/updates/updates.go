@@ -18,10 +18,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/bzed/dayz-server-operator/internal/cache"
 	"github.com/bzed/dayz-server-operator/internal/config"
 	"github.com/bzed/dayz-server-operator/internal/instance"
 	"github.com/bzed/dayz-server-operator/internal/notify"
@@ -285,7 +288,7 @@ func (e *Engine) Check(ctx context.Context, apply bool) (Report, error) {
 		}
 		is := st.inst(n)
 		is.LastCheck = now
-		pending := units.Pending(insts[n])
+		pending := pendingOf(insts[n])
 		switch {
 		case len(pending) == 0:
 			is.Pending, is.PendingSince, is.Notified = nil, time.Time{}, ""
@@ -314,6 +317,17 @@ func (e *Engine) pause(ctx context.Context, st *State, now time.Time, reason str
 		e.notify(ctx, notify.Event{Kind: notify.KindSteamLoginRequired, Data: map[string]any{"Reason": reason}}, nil)
 	}
 	e.logf("paused: %s; nothing is downloaded and no server is restarted for an update until `dzo steam login` succeeds", reason)
+}
+
+// pendingOf lists the mods that wait for the next start of the server, and BuildKey if a newer server
+// build is installed; sorted.
+func pendingOf(inst *resolve.Instance) []string {
+	out := units.Waiting(inst)
+	if slices.Contains(units.Pending(inst), BuildKey) {
+		out = append(out, BuildKey)
+		sort.Strings(out)
+	}
+	return out
 }
 
 // fingerprint identifies a pending set by the mods and the generations they
@@ -402,9 +416,10 @@ type genStore interface {
 }
 
 // GC removes generations that no instance uses any more and that are older
-// than minAge: neither current, nor the one a deployed unit was written with.
-// A running server never sees files change, because it only ever uses what its
-// unit names, and that is never removed here. It returns what it removed.
+// than minAge: neither current, nor in the unit of a server, nor what a server
+// runs since before its unit was rewritten. So a running server never sees
+// files change. While an instance does not resolve, it is not known what that
+// one uses, and nothing is removed. It returns what it removed.
 func (e *Engine) GC(minAge time.Duration) ([]string, error) {
 	tree, err := e.Load()
 	if err != nil {
@@ -413,38 +428,38 @@ func (e *Engine) GC(minAge time.Duration) ([]string, error) {
 	type target struct {
 		label string
 		root  string
-		keep  map[string]bool
 		store genStore
 	}
-	targets := map[string]*target{}
-	add := func(label, root string, store genStore) *target {
-		if targets[root] == nil {
-			targets[root] = &target{label: label, root: root, keep: map[string]bool{}, store: store}
-		}
-		return targets[root]
-	}
-	cache := e.Cfg.Paths.Cache
+	targets := map[string]target{}
+	keep := map[[2]string]bool{} // the root of a store and a generation
+	root := e.Cfg.Paths.Cache
 	for name := range e.Cfg.Products {
-		s := product.ProductStore(cache, name)
-		add("product "+name, s.Root, s)
+		s := product.ProductStore(root, name)
+		targets[s.Root] = target{label: "product " + name, root: s.Root, store: s}
 	}
 	for _, n := range tree.InstanceNames() {
 		inst, err := resolve.Resolve(e.Cfg, tree, n)
 		if err != nil {
-			continue
+			return nil, fmt.Errorf("updates: nothing was removed: %w", err)
 		}
-		applied, _ := units.Applied(inst)
-		if t := targets[product.ProductStore(cache, inst.Product.Name).Root]; t != nil && applied.Build != "" {
-			t.keep[applied.Build] = true
+		// By name, so that it also finds a mod that has left the list.
+		modStore := func(name string) *cache.Store {
+			name = strings.TrimPrefix(name, "@")
+			if id, err := strconv.ParseUint(name, 10, 64); err == nil { // the name of a local mod is never a number
+				return product.ModStore(root, inst.Product.WorkshopAppID, id)
+			}
+			return product.LocalModStore(root, name)
 		}
 		for _, m := range inst.Mods {
-			s := product.ModStore(cache, inst.Product.WorkshopAppID, m.ID)
-			if m.Local != "" {
-				s = product.LocalModStore(cache, m.Local)
-			}
-			t := add("mod "+m.Name, s.Root, s)
-			if g := applied.Mods[m.Name]; g != "" {
-				t.keep[g] = true
+			s := modStore(m.Name)
+			targets[s.Root] = target{label: "mod " + m.Name, root: s.Root, store: s}
+		}
+		applied, _ := units.Applied(inst)
+		running, _ := units.Running(inst)
+		for _, g := range []units.Gens{applied, running} {
+			keep[[2]string{product.ProductStore(root, inst.Product.Name).Root, g.Build}] = true
+			for name, gen := range g.Mods {
+				keep[[2]string{modStore(name).Root, gen}] = true
 			}
 		}
 	}
@@ -457,7 +472,7 @@ func (e *Engine) GC(minAge time.Duration) ([]string, error) {
 		}
 		cur, _ := t.store.Current()
 		for _, id := range ids {
-			if id == cur || t.keep[id] {
+			if id == cur || keep[[2]string{t.root, id}] {
 				continue
 			}
 			fi, err := os.Stat(filepath.Join(t.root, id))

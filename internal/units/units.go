@@ -6,8 +6,9 @@
 // run restarts, backups, update checks and the exporter, and removes the ones
 // that no longer apply. Every generated file starts with a header, and only
 // files with that header are ever removed. It also records which generations
-// an instance's unit was written with, which is how a pending update is
-// recognised: the cache has a newer generation than the running unit.
+// an instance's unit was written with, and which ones its server was started
+// with (running.go). The first tells which unit is held back, the second
+// which updates wait for the next start.
 package units
 
 import (
@@ -136,8 +137,10 @@ func GensOf(inst *resolve.Instance) Gens {
 func gensFile(runtimeDir string) string { return filepath.Join(runtimeDir, "generations.json") }
 
 // Applied returns the generations the instance's unit was last written with.
-func Applied(inst *resolve.Instance) (Gens, bool) {
-	b, err := os.ReadFile(gensFile(inst.Paths.Runtime)) //nolint:gosec // dzo's own runtime dir
+func Applied(inst *resolve.Instance) (Gens, bool) { return readGens(gensFile(inst.Paths.Runtime)) }
+
+func readGens(file string) (Gens, bool) {
+	b, err := os.ReadFile(file) //nolint:gosec // dzo's own runtime dir
 	if err != nil {
 		return Gens{}, false
 	}
@@ -148,8 +151,17 @@ func Applied(inst *resolve.Instance) (Gens, bool) {
 	return g, true
 }
 
+func writeGens(file string, g Gens) error {
+	b, err := json.MarshalIndent(g, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeAtomic(file, append(b, '\n'), 0o640)
+}
+
 // Pending lists what changed in the cache since the unit was written: the
-// server build (as "build") and the mods (by name), sorted.
+// server build (as "build") and the mods (by name), sorted. It says which
+// unit is held back; what a restart brings to the server is Waiting.
 func Pending(inst *resolve.Instance) []string {
 	applied, ok := Applied(inst)
 	if !ok {
@@ -172,10 +184,6 @@ func Pending(inst *resolve.Instance) []string {
 
 // Record writes the generations of the instance's current unit.
 func Record(inst *resolve.Instance) error {
-	b, err := json.MarshalIndent(GensOf(inst), "", "  ")
-	if err != nil {
-		return err
-	}
 	// The instance directory may not exist yet (units are written before the first render): create
 	// it as the subvolume a backup needs, not as the plain directory MkdirAll would leave.
 	if _, err := backup.EnsureInstanceDir(inst.Paths.Root); err != nil {
@@ -184,7 +192,7 @@ func Record(inst *resolve.Instance) error {
 	if err := os.MkdirAll(inst.Paths.Runtime, 0o750); err != nil {
 		return err
 	}
-	if err := writeAtomic(gensFile(inst.Paths.Runtime), append(b, '\n'), 0o640); err != nil {
+	if err := writeGens(gensFile(inst.Paths.Runtime), GensOf(inst)); err != nil {
 		return err
 	}
 	// Pin the build the unit runs, so that a later `dzo product update` does not move the instance.

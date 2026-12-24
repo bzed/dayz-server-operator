@@ -17,6 +17,7 @@ import (
 
 	"github.com/bzed/dayz-server-operator/internal/config"
 	"github.com/bzed/dayz-server-operator/internal/instance"
+	"github.com/bzed/dayz-server-operator/internal/jobs"
 	"github.com/bzed/dayz-server-operator/internal/quadlet"
 	"github.com/bzed/dayz-server-operator/internal/resolve"
 )
@@ -101,25 +102,27 @@ func TestUpgradeFuncPinsTheBuildAndRevertsOnFailure(t *testing.T) {
 	conf := loadCfg(t, cfg)
 
 	good := instance.Lifecycle{Command: writeFakeSystemctlCmd(t, 0), UserMode: true}
+	upgrade := func(c *cobra.Command, wipe bool) error {
+		return atOnce(upgradeFunc(c, conf, cfg, "x", good), jobs.Request{Build: "2", PrevBuild: "1", Wipe: wipe})(t.Context())
+	}
 	c, out := testCmd()
-	require.NoError(t, upgradeFunc(c, conf, cfg, inst, "2", false, good)(t.Context()), "upgrade: %s", out)
+	require.NoError(t, upgrade(c, false), "upgrade: %s", out)
 	b, _ := os.ReadFile(resolve.BuildPinFile(inst.Paths.Runtime)) //nolint:gosec // test fixture
 	assert.Equal(t, "2", strings.TrimSpace(string(b)), "pin")
 	assert.Contains(t, out.String(), "now runs build 2")
 	assert.Contains(t, out.String(), "no snapshot")
 
-	// A unit that cannot be written (the site no longer loads) puts the pin back.
+	// No wipe without a snapshot (the test directory is not btrfs).
 	require.NoError(t, resolve.PinBuild(inst.Paths.Runtime, "1"))
+	c, _ = testCmd()
+	require.ErrorContains(t, upgrade(c, true), "snapshot", "wipe without snapshot")
+
+	// A unit that cannot be written (the site no longer loads) leaves the pin alone.
 	writeFile(t, filepath.Join(data, "site", "instances", "x", "instance.yaml"), "name: x\nbogus: [\n")
 	c, _ = testCmd()
-	require.Error(t, upgradeFunc(c, conf, cfg, inst, "2", false, good)(t.Context()), "a site that does not load must fail the upgrade")
+	require.Error(t, upgrade(c, false), "a site that does not load must fail the upgrade")
 	b, _ = os.ReadFile(resolve.BuildPinFile(inst.Paths.Runtime)) //nolint:gosec // test fixture
 	assert.Equal(t, "1", strings.TrimSpace(string(b)), "the pin must be back at 1")
-
-	// No wipe without a snapshot (the test directory is not btrfs).
-	c, _ = testCmd()
-	err = upgradeFunc(c, conf, cfg, inst, "2", true, good)(t.Context())
-	assert.ErrorContains(t, err, "snapshot", "wipe without snapshot")
 }
 
 func TestInstanceModsAndModRemove(t *testing.T) {

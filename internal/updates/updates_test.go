@@ -365,6 +365,72 @@ func TestGCKeepsWhatIsInUse(t *testing.T) {
 	assert.Empty(t, removed, "nothing left to remove")
 }
 
+// started is a start of the server: its render records what it runs.
+func (ev *env) started() {
+	ev.t.Helper()
+	inst, err := resolve.Resolve(ev.cfg, ev.tree(), "x")
+	require.NoError(ev.t, err)
+	require.NoError(ev.t, units.RecordRunning(inst))
+}
+
+func TestGCKeepsWhatRuns(t *testing.T) {
+	ev := newEnv(t, "")
+	ev.started() // g1, build 1
+	ev.mod("g2")
+	ev.build("2")
+	inst, err := resolve.Resolve(ev.cfg, ev.tree(), "x")
+	require.NoError(t, err)
+	require.NoError(t, resolve.PinBuild(inst.Paths.Runtime, "2"))
+	require.NoError(t, ev.deploy()) // `dzo instance apply`: the unit has g2 and build 2 now
+	ev.now = time.Now().Add(time.Hour)
+	removed, err := ev.e.GC(0)
+	require.NoError(t, err)
+	assert.Empty(t, removed, "the server still runs g1 and build 1")
+
+	ev.started()
+	removed, err = ev.e.GC(0)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"mod @tools/g1", "product dayz-stable/1"}, removed)
+}
+
+func TestGCKeepsARunningModThatLeftTheList(t *testing.T) {
+	ev := newEnv(t, "")
+	ev.started()
+	yaml := filepath.Join(ev.data, "site", "instances")
+	write(t, filepath.Join(yaml, "y", "instance.yaml"), strings.NewReplacer("name: x", "name: y", "2302", "2402", "2306", "2406", "27016", "27116").Replace(instanceYAML))
+	without, _, _ := strings.Cut(instanceYAML, "mods:")
+	write(t, filepath.Join(yaml, "x", "instance.yaml"), without)
+	require.NoError(t, ev.deploy())
+	ev.mod("g2")
+	ev.now = time.Now().Add(time.Hour)
+	removed, err := ev.e.GC(0)
+	require.NoError(t, err)
+	assert.Empty(t, removed, "x still runs g1, y uses the same mod")
+}
+
+func TestGCRemovesNothingWhenAnInstanceIsUnknown(t *testing.T) {
+	ev := newEnv(t, "")
+	ev.mod("g2")
+	ev.mod("g3")
+	write(t, filepath.Join(ev.data, "site", "instances", "bad", "instance.yaml"), strings.NewReplacer("name: x", "name: bad", "dayz-stable", "nope", "2302", "2402", "2306", "2406", "27016", "27116").Replace(instanceYAML))
+	ev.now = time.Now().Add(time.Hour)
+	removed, err := ev.e.GC(0)
+	require.ErrorContains(t, err, "nothing was removed")
+	assert.Empty(t, removed)
+}
+
+func TestAnUpdateStaysPendingUntilTheServerRunsIt(t *testing.T) {
+	ev := newEnv(t, "updates: {policy: manual}\n")
+	ev.started()
+	ev.mod("g2")
+	ev.build("2")
+	require.NoError(t, ev.deploy()) // `dzo instance apply`
+	assert.Equal(t, []string{"@tools", "build"}, ev.outcome(ev.check(false)).Pending)
+	ev.started()
+	ev.advance(2 * time.Hour)
+	assert.Equal(t, []string{"build"}, ev.outcome(ev.check(false)).Pending)
+}
+
 func TestAnnouncementDefaultsText(t *testing.T) {
 	inst := &resolve.Instance{}
 	assert.Equal(t, "MOD UPDATE! Restart", announcement(inst).Text, "default text")

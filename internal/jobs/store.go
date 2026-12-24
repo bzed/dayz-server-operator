@@ -202,6 +202,15 @@ func (s Store) Save(r Record) error {
 	return s.writeJSON(rel, r)
 }
 
+// LogPath is the log of the last job of a server, "" for an invalid name.
+func (s Store) LogPath(name string) string {
+	rel, err := serverFile(jobsDir, name, logSuffix)
+	if err != nil {
+		return ""
+	}
+	return s.path(rel)
+}
+
 func requestFile(id string) (string, error) {
 	if !validID(id) {
 		return "", fmt.Errorf("jobs: invalid job id %q", id)

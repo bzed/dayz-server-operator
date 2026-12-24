@@ -58,6 +58,9 @@ type Runner struct {
 	Server Server
 	Steps  Steps
 	BootID string // the running boot of the host, see BootID
+	// CheckRestart runs Steps.Check before a restart that did not ask for it. It is for a caller that
+	// knows already that the site is broken: without it the players would be kicked for nothing.
+	CheckRestart bool
 	// StopWait is how long a start waits for a server that is just stopping, 0 means five minutes. It
 	// has to be longer than systemd waits before it kills the server.
 	StopWait time.Duration
@@ -174,7 +177,7 @@ func (j *job) begin(ctx context.Context, req Request, last Record) error {
 	case req.Kind == KindStart && j.up(ctx):
 		next, rec.Note = PhaseDone, noteRunning
 		_ = j.clearMark() // logged, and void while the server runs
-	case req.Check:
+	case req.Check, j.CheckRestart && req.Kind == KindRestart:
 		next = PhaseChecking
 	default:
 		next = j.lead(ctx, req.Kind)

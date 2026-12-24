@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,6 +22,7 @@ import (
 	"github.com/bzed/dayz-server-operator/internal/backup"
 	"github.com/bzed/dayz-server-operator/internal/config"
 	"github.com/bzed/dayz-server-operator/internal/instance"
+	"github.com/bzed/dayz-server-operator/internal/jobs"
 	"github.com/bzed/dayz-server-operator/internal/mission"
 	"github.com/bzed/dayz-server-operator/internal/product"
 	"github.com/bzed/dayz-server-operator/internal/quadlet"
@@ -207,7 +209,8 @@ func newInstanceUpgradeCmd() *cobra.Command {
 			if now {
 				a.Minutes, a.Lock, a.Kick = 0, 0, 0
 			}
-			return r.Restart(cmd.Context(), inst.Name, a, upgradeFunc(cmd, cfg, configPath, inst, build, wipe, lc))
+			return r.Restart(cmd.Context(), inst.Name, a,
+				atOnce(upgradeFunc(cmd, cfg, configPath, inst.Name, lc), jobs.Request{Build: build, PrevBuild: inst.Product.Build, Wipe: wipe}))
 		},
 	}
 	configFlag(c, &configPath)
@@ -224,65 +227,109 @@ func newInstanceUpgradeCmd() *cobra.Command {
 	return c
 }
 
-// upgradeFunc is what runs while the instance is down for an upgrade: pre_update hooks, the
-// snapshots, the wipe, the pin to the new build and the unit that runs it, post_update hooks. A
-// failure puts the pin back, and the restart starts the server again as it was.
-func upgradeFunc(cmd *cobra.Command, cfg *config.Config, configPath string, inst *resolve.Instance, build string, wipe bool, lc instance.Lifecycle) func(context.Context) error {
-	return func(ctx context.Context) (err error) {
-		out := cmd.OutOrStdout()
-		if err := instanceHooks(ctx, out, cfg, inst, hookPreUpdate, nil, map[string]any{"build": build}); err != nil {
-			return fmt.Errorf("%w, nothing was changed", err)
+// upgradeFunc is what an upgrade does while the server is down: pre_update hooks, the snapshots, the
+// wipe, the pin to the new build and the unit that runs it, post_update hooks. The build, the one before
+// and the wipe are in the record of the job. A failure puts the pin back, and the server starts again
+// as it was. Mod updates that wait come with it, as with every restart.
+func upgradeFunc(cmd *cobra.Command, cfg *config.Config, configPath, name string, lc instance.Lifecycle) downFunc {
+	return func(ctx context.Context, r jobs.Record, done func(string) bool, finish func(string) error) (mods []string, err error) {
+		if r.PrevBuild == "" {
+			return nil, errors.New("the request does not name the build to go back to, nothing was changed")
 		}
-		if berr := backup.Check(cfg, inst); berr != nil {
-			if wipe {
-				return fmt.Errorf("no wipe without a snapshot: %w", berr)
+		switched := done(pointUnits)
+		defer func() {
+			if err != nil && !switched { // also the pin that a process before this one has set
+				err = errors.Join(err, unpin(cfg, name, r))
 			}
-			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: no snapshot before the upgrade: %v\n", berr)
-		} else {
-			m := backup.For(cfg, inst)
-			if res, took, err := backup.Before(ctx, m, inst.Backup, backup.Update); err != nil {
-				return fmt.Errorf("the update snapshot failed, nothing was changed: %w", err)
-			} else if took {
-				_, _ = fmt.Fprintf(out, "snapshot %s\n", res.Snapshot.ID)
+		}()
+		d, err := newDowntime(cmd, cfg, configPath, name, lc, r, done, finish)
+		if err != nil {
+			return nil, err
+		}
+		out := cmd.OutOrStdout()
+		if !switched { // Resolve falls back to the newest build if the pinned one is gone
+			gens, err := product.ProductStore(cfg.Paths.Cache, d.inst.Product.Name).Generations()
+			if err != nil {
+				return nil, err
 			}
-			if wipe {
-				res, err := m.Create(ctx, backup.Destructive)
+			if !slices.Contains(gens, r.Build) {
+				return nil, fmt.Errorf("build %q of %s is not installed, nothing was changed", r.Build, d.inst.Product.Name)
+			}
+		}
+		mods = d.waiting()
+		if r.Wipe && !done(pointDestructive) {
+			if err := backup.Check(cfg, d.inst); err != nil {
+				return nil, fmt.Errorf("no wipe without a snapshot, nothing was changed: %w", err)
+			}
+		}
+		if err := d.preUpdate(ctx, map[string]any{"build": r.Build}); err != nil {
+			return nil, err
+		}
+		reasons := []backup.Reason{backup.Update}
+		if len(mods) > 0 {
+			reasons = append(reasons, backup.ModUpdate)
+		}
+		if err := d.point(pointSnapshot, func() error { return d.snapshot(ctx, reasons...) }); err != nil {
+			return nil, err
+		}
+		if r.Wipe {
+			if err := d.point(pointDestructive, func() error {
+				res, err := backup.For(cfg, d.inst).Create(ctx, backup.Destructive)
 				if err != nil {
 					return fmt.Errorf("the destructive snapshot failed, nothing was wiped: %w", err)
 				}
 				_, _ = fmt.Fprintf(out, "snapshot %s (destructive)\n", res.Snapshot.ID)
+				printWarnings(cmd.ErrOrStderr(), res.Warnings)
+				return nil
+			}); err != nil {
+				return nil, err
+			}
+			if err := d.point(pointWipe, func() error {
+				n, err := removeStorage(d.inst.Paths.Storage)
+				if err != nil {
+					return fmt.Errorf("wiping %s: %w", d.inst.Paths.Storage, err)
+				}
+				_, _ = fmt.Fprintf(out, "wiped %s (%d entries)\n", d.inst.Paths.Storage, n)
+				return nil
+			}); err != nil {
+				return nil, err
 			}
 		}
-		if wipe {
-			n, err := removeStorage(inst.Paths.Storage)
-			if err != nil {
-				return fmt.Errorf("wiping %s: %w", inst.Paths.Storage, err)
+		if err := d.point(pointUnits, func() error {
+			if err := resolve.PinBuild(d.inst.Paths.Runtime, r.Build); err != nil {
+				return err
 			}
-			_, _ = fmt.Fprintf(out, "wiped %s (%d entries)\n", inst.Paths.Storage, n)
-		}
-		prev, _ := os.ReadFile(resolve.BuildPinFile(inst.Paths.Runtime))
-		if err := resolve.PinBuild(inst.Paths.Runtime, build); err != nil {
-			return err
-		}
-		defer func() {
-			if err != nil { // the unit was not switched: keep the instance on its build
-				_ = resolve.PinBuild(inst.Paths.Runtime, strings.TrimSpace(string(prev)))
+			if err := d.switchUnits(ctx, mods); err != nil {
+				// Some of it may be done. The unit must not run a build that the pin does not name.
+				if perr := unpin(cfg, name, r); perr != nil {
+					return errors.Join(err, perr)
+				}
+				if serr := d.syncUnits(ctx); serr != nil {
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: writing the unit of build %s again: %v\n", r.PrevBuild, serr)
+				}
+				return err
 			}
-		}()
-		tree, err := site.LoadTree(cfg.Paths.Site)
-		if err != nil {
-			return err
+			switched = true
+			_, _ = fmt.Fprintf(out, "%s now runs build %s\n", name, r.Build)
+			return nil
+		}); err != nil {
+			return nil, err
 		}
-		o := unitOptions(cfg, configPath, "", "")
-		o.Deploy = []string{inst.Name}
-		res, err := units.Sync(ctx, o, tree, lc, false)
-		printWarnings(cmd.ErrOrStderr(), res.Warnings)
-		if err != nil {
-			return err
-		}
-		_, _ = fmt.Fprintf(out, "%s now runs build %s\n", inst.Name, build)
-		return instanceHooks(ctx, out, cfg, inst, hookPostUpdate, nil, map[string]any{"build": build})
+		return mods, d.postUpdate(ctx, map[string]any{"build": r.Build})
 	}
+}
+
+// unpin pins an instance to the build before an upgrade again, if the upgrade has changed the pin.
+func unpin(cfg *config.Config, name string, r jobs.Record) error {
+	runtime := filepath.Join(cfg.Paths.Instances, name, "runtime")
+	b, err := os.ReadFile(resolve.BuildPinFile(runtime))
+	if errors.Is(err, fs.ErrNotExist) || err == nil && strings.TrimSpace(string(b)) != r.Build {
+		return nil
+	}
+	if err := resolve.PinBuild(runtime, r.PrevBuild); err != nil {
+		return fmt.Errorf("pinning %s to build %s again: %w", name, r.PrevBuild, err)
+	}
+	return nil
 }
 
 func newInstanceModsCmd() *cobra.Command {

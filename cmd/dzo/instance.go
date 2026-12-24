@@ -32,6 +32,7 @@ import (
 	"github.com/bzed/dayz-server-operator/internal/serve"
 	"github.com/bzed/dayz-server-operator/internal/servermods"
 	"github.com/bzed/dayz-server-operator/internal/site"
+	"github.com/bzed/dayz-server-operator/internal/units"
 )
 
 // newInstanceCmd wires the lifecycle operations internal/instance
@@ -45,7 +46,7 @@ func newInstanceCmd() *cobra.Command {
 		Use:   "instance",
 		Short: "Instance lifecycle: create, start, stop and restart, and the guard against restart loops",
 	}
-	cmd.AddCommand(newInstanceCreateCmd(), newInstanceApplyCmd(), newInstanceRemoveCmd(), newInstanceCloneCmd(), newInstanceUpgradeCmd(), newInstanceModsCmd(), newInstanceShowCmd(), newInstanceRenderCmd(), newInstanceStartCmd(), newInstanceStopCmd(), newInstanceRestartCmd(), newInstanceShutdownCmd(), newInstanceHookCmd(), newInstanceAckFailureCmd(), newInstanceSuperviseCmd())
+	cmd.AddCommand(newInstanceCreateCmd(), newInstanceApplyCmd(), newInstanceRemoveCmd(), newInstanceCloneCmd(), newInstanceUpgradeCmd(), newInstanceModsCmd(), newInstanceShowCmd(), newInstanceRenderCmd(), newInstanceStartCmd(), newInstanceStopCmd(), newInstanceRestartCmd(), newInstanceShutdownCmd(), newInstanceHookCmd(), newInstanceAckFailureCmd(), newInstanceSuperviseCmd(), newInstanceJobCmd())
 	return cmd
 }
 
@@ -183,14 +184,16 @@ func renderInstance(cmd *cobra.Command, cfg *config.Config, inst *resolve.Instan
 		return fmt.Errorf("rendering bans.txt: %w", err)
 	}
 	_, _ = fmt.Fprintln(cmd.OutOrStdout(), msg)
+	// The render that starts the unit (ExecStartPre) runs while the unit is "activating". Without an
+	// answer (no user manager) the state is "".
+	state, _ := instance.Lifecycle{UserMode: true}.State(cmd.Context(), inst.Name)
 	if inst.AdminEnabled() {
 		warnStaleAdminMod(cmd.ErrOrStderr(), tree, inst)
 		// Every render rotates the mod's token (§C13). The mod reads its config once, at
 		// start: rotating it under a running server cuts the server off (HTTP 401 until the
-		// next restart), and a changed config would not apply anyway. The render that starts
-		// the unit (ExecStartPre) runs while the unit is "activating": so only "active" keeps
-		// the config, not IsRunning. Without an answer (no user manager) it is written too.
-		if state, _ := (instance.Lifecycle{UserMode: true}).State(cmd.Context(), inst.Name); state == "active" {
+		// next restart), and a changed config would not apply anyway. Only "active" keeps the
+		// config, not IsRunning: the render of the start has to write it.
+		if state == "active" {
 			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "dzo-admin config kept (the server is running; it is written at the next start)")
 		} else {
 			if err := serve.WriteModConfig(cfg, inst); err != nil {
@@ -203,6 +206,9 @@ func renderInstance(cmd *cobra.Command, cfg *config.Config, inst *resolve.Instan
 	// unit does not start on a mission the hook rejected.
 	if err := instanceHooks(cmd.Context(), cmd.OutOrStdout(), cfg, inst, hookPostRender, nil, nil); err != nil {
 		return err
+	}
+	if state == "activating" { // last: a failed render starts nothing
+		return units.RecordRunning(inst)
 	}
 	return nil
 }

@@ -269,7 +269,9 @@ Logs
 * Profile logs are rotated into an archive outside the instance, see below.
 * After an unclean exit the unit's ``ExecStopPost`` runs ``dzo logs crash-summary``: the last 25 lines
   of the newest ``error.log``, script log, crash log and RPT go to the journal and to Discord. It
-  runs before the next start rotates the files.
+  runs before the next start rotates the files. It also adds the crash to the restart history of the
+  server, ``<paths.db>/restarts/<name>.jsonl``. An exit while dzo itself stops or starts the server is not
+  a crash.
 
 .. _audit-log:
 

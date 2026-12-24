@@ -407,3 +407,9 @@ func readOnly(t *testing.T, s jobs.Store) {
 		}
 	})
 }
+
+func TestLogPath(t *testing.T) {
+	s := newStore(t)
+	assert.Equal(t, filepath.Join(s.Dir, "jobs", "x.log"), s.LogPath("x"))
+	assert.Empty(t, s.LogPath("../x"))
+}

@@ -22,6 +22,7 @@ import (
 	"github.com/bzed/dayz-server-operator/internal/config"
 	"github.com/bzed/dayz-server-operator/internal/exporter"
 	"github.com/bzed/dayz-server-operator/internal/instance"
+	"github.com/bzed/dayz-server-operator/internal/jobs"
 	"github.com/bzed/dayz-server-operator/internal/notify"
 	"github.com/bzed/dayz-server-operator/internal/resolve"
 	"github.com/bzed/dayz-server-operator/internal/runfiles"
@@ -73,10 +74,34 @@ func newNotifier(cfg *config.Config) func(context.Context, notify.Event) error {
 	return n.Notify
 }
 
+// rconDialer connects to the RCon of a server. It returns a session and not a single connection: a
+// countdown lasts minutes, and a hiccup of RCon (or the server) in between must not end it. The session
+// outlives the context, which only bounds the wait for the first connection: an unreachable server fails
+// fast, so that a restart goes ahead without announcing. commandTimeout is that of one try of a command,
+// 0 means the default of the session.
+func rconDialer(addr, password string, commandTimeout time.Duration, logf func(string, ...any)) func(context.Context) (instance.Commander, error) {
+	return func(ctx context.Context) (instance.Commander, error) {
+		s := &battleye.Session{
+			Addr: addr, Password: password,
+			Options:    []battleye.Option{battleye.WithLoginTimeout(5 * time.Second)},
+			MinBackoff: time.Second, MaxBackoff: 10 * time.Second, CommandTimeout: commandTimeout,
+			Log: logf,
+		}
+		first, cancel := context.WithTimeout(ctx, 8*time.Second)
+		defer cancel()
+		if err := s.WaitConnected(first); err != nil {
+			_ = s.Close()
+			return nil, fmt.Errorf("RCon is not reachable: %w", err)
+		}
+		return s, nil
+	}
+}
+
 // rconRestarter builds the graceful restarter of an instance: systemctl for the
 // unit, and RCon with the instance's password for the announcements.
 func rconRestarter(cmd *cobra.Command, cfg *config.Config, inst *resolve.Instance, lc instance.Lifecycle) instance.Restarter {
 	cancel := filepath.Join(inst.Paths.Runtime, "restart-cancel")
+	logf := func(f string, a ...any) { _, _ = fmt.Fprintf(cmd.ErrOrStderr(), inst.Name+": "+f+"\n", a...) }
 	return instance.Restarter{
 		Lifecycle: lc,
 		Notify:    lazyNotifier(cfg, inst.Name),
@@ -85,24 +110,9 @@ func rconRestarter(cmd *cobra.Command, cfg *config.Config, inst *resolve.Instanc
 			if err != nil {
 				return nil, err
 			}
-			// A session, not a single connection: a countdown lasts minutes, and a hiccup of RCon
-			// (or the server) in between must not end the restart. Unreachable at the start still
-			// fails fast, so the restart goes ahead without announcing.
-			s := &battleye.Session{
-				Addr: inst.RConAddr(), Password: pw,
-				Options:    []battleye.Option{battleye.WithLoginTimeout(5 * time.Second)},
-				MinBackoff: time.Second, MaxBackoff: 10 * time.Second,
-				Log: func(f string, a ...any) { _, _ = fmt.Fprintf(cmd.ErrOrStderr(), inst.Name+": "+f+"\n", a...) },
-			}
-			first, cancel := context.WithTimeout(ctx, 8*time.Second)
-			defer cancel()
-			if err := s.WaitConnected(first); err != nil {
-				_ = s.Close()
-				return nil, fmt.Errorf("RCon is not reachable: %w", err)
-			}
-			return s, nil
+			return rconDialer(inst.RConAddr(), pw, 0, logf)(ctx)
 		},
-		Log: func(f string, a ...any) { _, _ = fmt.Fprintf(cmd.ErrOrStderr(), inst.Name+": "+f+"\n", a...) },
+		Log: logf,
 		Cancelled: func() bool {
 			if _, err := os.Stat(cancel); err != nil {
 				return false
@@ -113,51 +123,34 @@ func rconRestarter(cmd *cobra.Command, cfg *config.Config, inst *resolve.Instanc
 	}
 }
 
-// deployFunc is what runs while an instance is down for a restart: a snapshot
-// if updates are pending (a failed one aborts: nothing is changed and the
-// server starts again as it was), then the unit is rewritten with the current
-// generations.
-func deployFunc(cmd *cobra.Command, cfg *config.Config, configPath, name string, lc instance.Lifecycle) func(context.Context) error {
-	return func(ctx context.Context) error {
-		tree, err := site.LoadTree(cfg.Paths.Site)
+// deployFunc is what a restart or a start does while the server is down. If mod
+// updates wait: the pre_update hooks and a snapshot (when one of them fails,
+// nothing is changed and the server starts again as it was). Then, always, the
+// unit is rewritten with the current generations and configuration. Then the
+// post_update hooks. A newer server build is not deployed: the instance is
+// pinned to its build until `dzo instance upgrade`.
+func deployFunc(cmd *cobra.Command, cfg *config.Config, configPath, name string, lc instance.Lifecycle) downFunc {
+	return func(ctx context.Context, r jobs.Record, done func(string) bool, finish func(string) error) ([]string, error) {
+		d, err := newDowntime(cmd, cfg, configPath, name, lc, r, done, finish)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		inst, err := resolve.Resolve(cfg, tree, name)
-		if err != nil {
-			return err
-		}
-		// A newer server build is not deployed by a restart: the instance is pinned to its build
-		// until `dzo instance upgrade`, so it is not an update this restart applies.
-		pending := slices.DeleteFunc(units.Pending(inst), func(k string) bool { return k == updates.BuildKey })
-		if p := pending; len(p) > 0 {
-			// pre_update: the instance is down and nothing has been changed yet; a failing hook
-			// aborts, and the restart starts the server again as it was.
-			if err := instanceHooks(ctx, cmd.OutOrStdout(), cfg, inst, hookPreUpdate, nil, map[string]any{"pending": p}); err != nil {
-				return fmt.Errorf("%w, nothing was changed", err)
+		mods := d.waiting()
+		if len(mods) > 0 {
+			if err := d.preUpdate(ctx, map[string]any{"pending": mods}); err != nil {
+				return nil, err
 			}
-			reason := backup.ModUpdate
-			if err := backup.Check(cfg, inst); err != nil {
-				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: no snapshot before the update: %v\n", err)
-			} else {
-				res, took, err := backup.Before(ctx, backup.For(cfg, inst), inst.Backup, reason)
-				if err != nil {
-					return fmt.Errorf("the %s snapshot failed, nothing was changed: %w", reason, err)
-				}
-				if took {
-					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "snapshot %s\n", res.Snapshot.ID)
-				}
-				printWarnings(cmd.ErrOrStderr(), res.Warnings)
+			if err := d.point(pointSnapshot, func() error { return d.snapshot(ctx, backup.ModUpdate) }); err != nil {
+				return nil, err
 			}
 		}
-		o := unitOptions(cfg, configPath, "", "")
-		o.Deploy = []string{name}
-		res, err := units.Sync(ctx, o, tree, lc, false)
-		printWarnings(cmd.ErrOrStderr(), res.Warnings)
-		if err == nil && len(pending) > 0 {
-			err = instanceHooks(ctx, cmd.OutOrStdout(), cfg, inst, hookPostUpdate, nil, map[string]any{"applied": pending})
+		if err := d.point(pointUnits, func() error { return d.switchUnits(ctx, mods) }); err != nil {
+			return nil, err
 		}
-		return err
+		if len(mods) > 0 {
+			err = d.postUpdate(ctx, map[string]any{"applied": mods})
+		}
+		return mods, err
 	}
 }
 
@@ -208,7 +201,7 @@ func newUpdateCheckCmd() *cobra.Command {
 		Use:   "check [--apply]",
 		Short: "Refresh the mods and find pending updates; with --apply, update the instances whose policy and window allow it now",
 		Long: "Run hourly by dzo-update-check.timer. For every instance whose check_interval is due it brings the cache up to " +
-			"date (workshop mods and local servermods), then looks at what its running unit lags behind: policy auto updates " +
+			"date (workshop mods and local servermods), then looks at what its server lags behind: policy auto updates " +
 			"it in one announced cycle (stop, snapshot, deploy, start) inside its update window; notify tells the admins once; " +
 			"manual only records. A new server build is only reported. While Steam wants a login nothing is downloaded and " +
 			"nothing is restarted.",
@@ -251,7 +244,7 @@ func newUpdateCheckCmd() *cobra.Command {
 				return installMods(cmd, &f, cfg, tree, set, false)
 			}
 			e.Apply = func(ctx context.Context, inst *resolve.Instance, a instance.Announcement) error {
-				return rconRestarter(cmd, cfg, inst, lc).Restart(ctx, inst.Name, a, deployFunc(cmd, cfg, f.config, inst.Name, lc))
+				return rconRestarter(cmd, cfg, inst, lc).Restart(ctx, inst.Name, a, atOnce(deployFunc(cmd, cfg, f.config, inst.Name, lc), jobs.Request{}))
 			}
 			rep, err := e.Check(cmd.Context(), apply)
 			if err != nil {
@@ -377,7 +370,9 @@ func newUpdateGCCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "gc",
 		Short: "Remove generations of the server build and mods that no instance uses and that are older than --min-age",
-		Args:  cobra.NoArgs,
+		Long: "The current generation, the one in the unit of an instance and the one its server runs always stay. While an " +
+			"instance does not resolve, it is not known what it uses, and nothing is removed.",
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfg, err := config.Load(configPath)
 			if err != nil {
@@ -452,7 +447,7 @@ func newRestartCmd() *cobra.Command {
 			if now {
 				a.Minutes, a.Lock, a.Kick = 0, 0, 0
 			}
-			err = r.Restart(cmd.Context(), args[0], a, deployFunc(cmd, cfg, configPath, args[0], lc))
+			err = r.Restart(cmd.Context(), args[0], a, atOnce(deployFunc(cmd, cfg, configPath, args[0], lc), jobs.Request{}))
 			if errors.Is(err, instance.ErrCancelled) {
 				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "the restart was cancelled")
 				return nil

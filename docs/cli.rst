@@ -58,7 +58,8 @@ Products and updates
    * - ``dzo update status``
      - pending updates and what the update engine decided last
    * - ``dzo update gc [--min-age <d>]``
-     - remove generations of server builds and mods that no instance uses (default: older than 14 days)
+     - remove generations of server builds and mods that no instance uses (default: older than 14 days).
+       What a server runs always stays. While an instance does not resolve, the command removes nothing and fails
    * - ``dzo cache list | gc <store dir> [--keep N]``
      - low-level: list the generations of one store, or remove all but the newest ``--keep`` (default 3); the
        current one always stays
@@ -113,7 +114,8 @@ Instances
    * - ``dzo logs archive <name> [--since 7d] [--match <re>]``
      - list the archived profile logs
    * - ``dzo logs crash-summary <name>``
-     - after an unclean exit: tails of the newest logs to the journal and Discord (the unit runs it)
+     - after an unclean exit: an entry in the restart history, and tails of the newest logs to the journal
+       and Discord (the unit runs it)
    * - ``dzo shell <name> [-- command…]``
      - a debug container with the instance's mounts and no network (``--network host`` to reach its ports)
    * - ``dzo exec <name> <command…>``
