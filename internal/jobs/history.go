@@ -17,6 +17,9 @@ const (
 	maxError    = 4096 // bytes of the error text of an entry, so the file stays readable
 )
 
+// EndedByShutdown is the EndedBy of a job that a shutdown of the host cancelled.
+const EndedByShutdown = "system shutdown"
+
 // Entry is one finished restart, stop or start in the history of a server.
 type Entry struct {
 	ID      string    `json:"id,omitempty"`
@@ -99,10 +102,13 @@ func (s Store) History(name string, limit int) ([]Entry, error) {
 
 // Held reports whether the update check must not restart a server, and why. h is its history,
 // newest first. A cancelled countdown, or a failed update restart, holds the server until a
-// restart or start through dzo has run; a crash, a reboot and a stop do not end the hold.
+// restart or start through dzo has run; a crash, a reboot and a stop do not end the hold. A
+// countdown that a shutdown of the host cancelled does not count at all.
 func Held(h []Entry) (held bool, why string) {
 	for _, e := range h {
 		switch {
+		case e.Result == PhaseCancelled && e.EndedBy == EndedByShutdown:
+			continue
 		case e.Result == PhaseCancelled:
 			return true, fmt.Sprintf("a %s was cancelled", e.Kind)
 		case e.Result == PhaseFailed && e.Reason == ReasonUpdate:

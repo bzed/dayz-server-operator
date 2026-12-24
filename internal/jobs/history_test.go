@@ -108,6 +108,8 @@ func entry(kind jobs.Kind, reason jobs.Reason, result jobs.Phase) jobs.Entry {
 func TestHeld(t *testing.T) {
 	cancelled := entry(jobs.KindRestart, jobs.ReasonManual, jobs.PhaseCancelled)
 	done := func(k jobs.Kind, r jobs.Reason) jobs.Entry { return entry(k, r, jobs.PhaseDone) }
+	shutdown, anna := cancelled, cancelled
+	shutdown.EndedBy, anna.EndedBy = jobs.EndedByShutdown, "anna"
 	tests := []struct {
 		name string
 		h    []jobs.Entry
@@ -124,6 +126,10 @@ func TestHeld(t *testing.T) {
 		{"manual start", []jobs.Entry{done(jobs.KindStart, jobs.ReasonManual), cancelled}, false},
 		{"upgrade", []jobs.Entry{done(jobs.KindRestart, jobs.ReasonUpgrade), cancelled}, false},
 		{"manual failed alone", []jobs.Entry{entry(jobs.KindRestart, jobs.ReasonManual, jobs.PhaseFailed)}, false},
+		{"cancelled by shutdown", []jobs.Entry{shutdown}, false},
+		{"cancelled by shutdown, cancelled by anna", []jobs.Entry{shutdown, anna}, true},
+		{"cancelled by shutdown, scheduled, cancelled", []jobs.Entry{shutdown, done(jobs.KindRestart, jobs.ReasonScheduled), cancelled}, false},
+		{"ended by a stop", []jobs.Entry{anna}, true},
 		{"empty", nil, false},
 	}
 	for _, tt := range tests {

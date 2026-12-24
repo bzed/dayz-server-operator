@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf8"
 )
 
 // Kind is what a job does.
@@ -57,7 +56,7 @@ const (
 // The limits of a timeline.
 const (
 	maxMinutes = 24 * 60
-	maxText    = 400 // characters
+	maxText    = 400 // bytes, as for a broadcast
 )
 
 // Timeline is the countdown of a job, in minutes before the server goes down (see
@@ -70,14 +69,14 @@ type Timeline struct {
 }
 
 // Validate refuses a timeline unless 1440 >= minutes >= lock >= kick >= 0 and the text has at most
-// 400 characters, none of them a control character.
+// 400 bytes, none of them a control character.
 func (t Timeline) Validate() error {
 	if t.Kick < 0 || t.Lock < t.Kick || t.Minutes < t.Lock || t.Minutes > maxMinutes {
 		return fmt.Errorf("jobs: need %d >= minutes >= lock >= kick >= 0, got minutes %d, lock %d, kick %d",
 			maxMinutes, t.Minutes, t.Lock, t.Kick)
 	}
-	if n := utf8.RuneCountInString(t.Text); n > maxText {
-		return fmt.Errorf("jobs: the message has %d characters, at most %d", n, maxText)
+	if len(t.Text) > maxText {
+		return fmt.Errorf("jobs: the message has %d bytes, at most %d", len(t.Text), maxText)
 	}
 	if strings.ContainsFunc(t.Text, unicode.IsControl) {
 		return fmt.Errorf("jobs: the message has a control character")

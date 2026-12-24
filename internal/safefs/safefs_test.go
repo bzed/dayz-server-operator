@@ -92,3 +92,38 @@ func TestOpenDirRefusesEscapingLink(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, r.Close())
 }
+
+// The fsync itself cannot be observed; the variant must keep every other property of WriteFile.
+func TestWriteFileSync(t *testing.T) {
+	base := t.TempDir()
+	victim := filepath.Join(base, "victim")
+	require.NoError(t, os.WriteFile(victim, []byte("ORIGINAL"), 0o600))
+	tree := filepath.Join(base, "tree")
+	require.NoError(t, os.MkdirAll(tree, 0o750))
+	require.NoError(t, os.Symlink(victim, filepath.Join(tree, "leaf")))
+	require.NoError(t, os.Symlink(base, filepath.Join(tree, "esc")))
+	root, err := os.OpenRoot(tree)
+	require.NoError(t, err)
+	defer func() { _ = root.Close() }()
+
+	for name, want := range map[string]string{"leaf": "new", "top": "a", "d/e/f": "b"} {
+		require.NoError(t, safefs.WriteFileSync(root, name, []byte(want), 0o600), name)
+		fi, err := os.Lstat(filepath.Join(tree, name))
+		require.NoError(t, err)
+		require.True(t, fi.Mode().IsRegular(), name)
+		require.Equal(t, os.FileMode(0o600), fi.Mode().Perm(), name)
+		got, err := os.ReadFile(filepath.Join(tree, name))
+		require.NoError(t, err)
+		require.Equal(t, want, string(got), name)
+	}
+	got, err := os.ReadFile(victim)
+	require.NoError(t, err)
+	require.Equal(t, "ORIGINAL", string(got))
+
+	require.Error(t, safefs.WriteFileSync(root, "esc/planted", []byte("x"), 0o600))
+	require.NoFileExists(t, filepath.Join(base, "planted"))
+	require.Error(t, safefs.WriteFileSync(root, "d", []byte("x"), 0o600), "a directory is not replaced")
+	left, err := filepath.Glob(filepath.Join(tree, ".tmp-*"))
+	require.NoError(t, err)
+	require.Empty(t, left)
+}

@@ -94,7 +94,7 @@ func (s Store) readJSON(rel string, v any) (found bool, err error) {
 	return true, nil
 }
 
-// write replaces a file atomically, mode 0600; missing directories get mode 0750.
+// write replaces a file atomically and durably, mode 0600; missing directories get mode 0750.
 func (s Store) write(rel string, data []byte) error {
 	if s.Dir == "" {
 		return errors.New("jobs: no directory")
@@ -107,7 +107,7 @@ func (s Store) write(rel string, data []byte) error {
 		return fmt.Errorf("jobs: %w", err)
 	}
 	defer func() { _ = root.Close() }() // the write reports its own errors
-	if err := safefs.WriteFile(root, rel, data, fileMode); err != nil {
+	if err := safefs.WriteFileSync(root, rel, data, fileMode); err != nil {
 		return fmt.Errorf("jobs: %w", err)
 	}
 	return nil

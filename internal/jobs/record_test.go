@@ -18,7 +18,7 @@ func TestTimelineValidate(t *testing.T) {
 		{Minutes: 30, Lock: 7, Kick: 3, Text: "maintenance"},
 		{},
 		{Minutes: 1440, Lock: 1440, Kick: 1440},
-		{Text: strings.Repeat("ä", 400)},
+		{Text: strings.Repeat("ä", 200)}, // 400 bytes
 	} {
 		require.NoError(t, tl.Validate(), "%+v", tl)
 	}
@@ -29,11 +29,16 @@ func TestTimelineValidate(t *testing.T) {
 		{Kick: -1},
 		{Minutes: 1441},
 		{Text: strings.Repeat("a", 401)},
+		{Text: strings.Repeat("ä", 201)},
 		{Text: "a\nb"},
 		{Text: "a\x00b"},
 	} {
 		assert.Error(t, tl.Validate(), "%+v", tl)
 	}
+}
+
+func TestTimelineTextLimitIsInBytes(t *testing.T) {
+	require.ErrorContains(t, jobs.Timeline{Text: strings.Repeat("ä", 201)}.Validate(), "402 bytes")
 }
 
 func TestPhases(t *testing.T) {
