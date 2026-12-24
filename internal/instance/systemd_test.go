@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -119,4 +120,35 @@ func TestNextRestartOldTimerWithoutMinutes(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, got.Known)
 	assert.True(t, got.Next.IsZero(), "never a guess")
+}
+
+// systemd 257 ignores --timestamp=unix for NextElapseUSecRealtime and prints a date.
+func TestNextRestartReadsTheDateOfSystemd257(t *testing.T) {
+	want := time.Unix(1798164420, 0).Add(30 * time.Minute)
+	date := time.Unix(1798164420, 0).UTC().Format("Mon 2006-01-02 15:04:05") + " UTC"
+	for _, elapse := range []string{"@1798164420", date} {
+		lc, _ := showSystemctl(t, strings.Replace(timerBlock, "@1798164420", elapse, 1)+serviceBlock, 0)
+		got, err := lc.NextRestart(t.Context(), "x")
+		require.NoError(t, err)
+		require.True(t, got.Known, elapse)
+		assert.True(t, got.Next.Equal(want), "%s: next = %v", elapse, got.Next)
+	}
+	for _, elapse := range []string{"Fri 2026-12-25 05:00:00 CET", "Fri 2026-12-25 05:00:00", "Fri 2026-12-25 05:00:00 +0100", "n/a"} {
+		lc, _ := showSystemctl(t, strings.Replace(timerBlock, "@1798164420", elapse, 1)+serviceBlock, 0)
+		got, err := lc.NextRestart(t.Context(), "x")
+		require.NoError(t, err)
+		assert.False(t, got.Known, elapse)
+	}
+}
+
+func TestShowAsksForUTC(t *testing.T) {
+	t.Setenv("TZ", "Europe/Berlin")
+	t.Setenv("LC_ALL", "de_DE.UTF-8")
+	t.Setenv("XDG_RUNTIME_DIR", "/run/user/4242")
+	p := filepath.Join(t.TempDir(), "systemctl")
+	script := "#!/bin/sh\necho \"ActiveState=$TZ,$LC_ALL,$XDG_RUNTIME_DIR\"\n"
+	require.NoError(t, os.WriteFile(p, []byte(script), 0o755)) //nolint:gosec // test fixture, needs to run
+	got, err := Lifecycle{Command: p}.State(t.Context(), "x")
+	require.NoError(t, err)
+	assert.Equal(t, "UTC,C,/run/user/4242", got)
 }

@@ -17,15 +17,20 @@ import (
 const maxLeadMinutes = 1440
 
 // show asks systemd about units in one call. It answers with one property map per unit, by Id.
-// --timestamp=unix gives the times as epoch seconds, which no time zone can shift.
+// The times must not depend on a time zone. systemd 262 prints epoch seconds with --timestamp=unix.
+// systemd 257 (Debian trixie) ignores that option for NextElapseUSecRealtime and prints a date in
+// the local zone, so the call also asks for UTC and the C locale (day names). See parseElapse.
 func (l Lifecycle) show(ctx context.Context, units ...string) ([]map[string]string, error) {
 	args := []string{"show", "--timestamp=unix", "-p", "Id,LoadState,ActiveState,NextElapseUSecRealtime,ExecStart"}
 	if l.UserMode {
 		args = append([]string{"--user"}, args...)
 	}
 	args = append(args, units...)
+	cmd := exec.CommandContext(ctx, l.command(), args...) //nolint:gosec // command/args are operator-configured or built from a validated instance name, not external input
+	// Added to the environment, not replacing it: --user needs XDG_RUNTIME_DIR.
+	cmd.Env = append(cmd.Environ(), "TZ=UTC", "LC_ALL=C")
 	// Output, not CombinedOutput: a warning on stderr is not a property.
-	out, err := exec.CommandContext(ctx, l.command(), args...).Output() //nolint:gosec // command/args are operator-configured or built from a validated instance name, not external input
+	out, err := cmd.Output()
 	if err != nil {
 		msg := string(out)
 		var exit *exec.ExitError
@@ -110,19 +115,27 @@ func (l Lifecycle) NextRestart(ctx context.Context, name string) (Schedule, erro
 	default:
 		return Schedule{}, nil
 	}
-	epoch, ok := strings.CutPrefix(t["NextElapseUSecRealtime"], "@")
+	next, ok := parseElapse(t["NextElapseUSecRealtime"])
 	if !ok {
 		return Schedule{}, nil
-	}
-	sec, err := strconv.ParseInt(epoch, 10, 64)
-	if err != nil {
-		return Schedule{}, nil //nolint:nilerr // a time dzo cannot read is an unknown time, not a failed query
 	}
 	lead, ok := countdownLead(units[service]["ExecStart"])
 	if !ok {
 		return Schedule{}, nil
 	}
-	return Schedule{Next: time.Unix(sec, 0).Add(lead), Known: true}, nil
+	return Schedule{Next: next.Add(lead), Known: true}, nil
+}
+
+// parseElapse reads a time of systemd: "@<seconds>" (systemd 262), or the date systemd 257 prints
+// whatever --timestamp says, "Mon 2006-01-02 15:04:05 UTC". Only UTC is accepted: a zone name alone
+// does not say the offset.
+func parseElapse(value string) (time.Time, bool) {
+	if epoch, ok := strings.CutPrefix(value, "@"); ok {
+		sec, err := strconv.ParseInt(epoch, 10, 64)
+		return time.Unix(sec, 0), err == nil
+	}
+	t, err := time.ParseInLocation("Mon 2006-01-02 15:04:05 UTC", value, time.UTC)
+	return t, err == nil
 }
 
 // countdownLead reads --minutes from the argv of an ExecStart property. A service without it
