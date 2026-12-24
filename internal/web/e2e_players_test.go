@@ -29,7 +29,8 @@ func TestE2EPlayerPageFromThePanel(t *testing.T) {
 	b := newBrowser(t)
 	b.run(t, chromedp.Navigate(e.url("/b/main/i/alpha")), chromedp.WaitVisible(`button[data-rowpanel]`))
 	b.clickUntil(t, `button[data-rowpanel]`, func() bool { return b.count("tr.rowpanel") == 1 })
-	b.run(t, chromedp.WaitVisible(`.playerpanel a[href^="/b/main/players/"]`), chromedp.Click(`.playerpanel a[href^="/b/main/players/"]`), chromedp.WaitVisible(`.verdictrow`))
+	b.followLink(t, `.playerpanel a[href^="/b/main/players/"]`)
+	b.run(t, chromedp.WaitVisible(`.verdictrow`))
 	var path string
 	b.run(t, chromedp.Evaluate(`location.pathname`, &path))
 	require.Equal(t, "/b/main/players/"+webSteam, path)

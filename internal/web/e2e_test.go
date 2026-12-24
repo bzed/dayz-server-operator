@@ -201,6 +201,24 @@ func (b *browser) clickUntil(t *testing.T, sel string, done func() bool) {
 	}, 15*time.Second, 300*time.Millisecond, "clicking %s had no effect", sel)
 }
 
+// followLink waits until the link sel is visible and clicks it. The look-up and the click are one step in the
+// page: htmx replaces the polled panels, and chromedp.Click fails or hangs when that happens between its
+// look-up of the node and the click.
+func (b *browser) followLink(t *testing.T, sel string) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		var clicked bool
+		// no b.run here: the condition runs in its own goroutine, which must not fail the test
+		err := chromedp.Run(b.ctx, chromedp.Evaluate(`(function(){
+			var a = document.querySelector(`+jsString(sel)+`);
+			if (!a || !a.checkVisibility()) return false;
+			a.click();
+			return true;
+		})()`, &clicked))
+		return err == nil && clicked
+	}, 15*time.Second, 50*time.Millisecond, "no visible link %s", sel)
+}
+
 // drag presses the left button on the centre of the first element that matches sel, moves through path (pixel
 // offsets from the start, in order) in steps interpolated moves per segment and releases. The 16 ms between the
 // moves paces the input like a hand; nothing waits for a result with it.
