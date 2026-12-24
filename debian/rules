@@ -43,3 +43,8 @@ override_dh_auto_install:
 override_dh_install:
 	dh_install
 	mv debian/dzo/usr/libexec/dzo/dzo-postinst.sh debian/dzo/usr/libexec/dzo/postinst
+
+# The pages name the pictures and the cheat sheet without .gz, and a browser does not
+# open the compressed files. Both formats are compressed already.
+override_dh_compress:
+	dh_compress -X.webp -X.pdf
