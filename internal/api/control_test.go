@@ -47,11 +47,13 @@ type fakeControl struct {
 
 	config    ConfigState
 	configErr error
+	limited   bool // ConfigState had a deadline
 	applyErr  error
 	applied   []string
 }
 
-func (f *fakeControl) ConfigState(context.Context) (ConfigState, error) {
+func (f *fakeControl) ConfigState(ctx context.Context) (ConfigState, error) {
+	_, f.limited = ctx.Deadline()
 	return f.config, f.configErr
 }
 

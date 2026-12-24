@@ -383,7 +383,8 @@ func TestRunningIsWhatTheStartedUnitNames(t *testing.T) {
 		e := newJobEnv(t, t.TempDir())
 		e.mod("g2")
 		e.let("reload-fails", true)
-		e.apply() // which only warns
+		_, err := runCmd(t, "instance", "apply", "x", "--config", e.cfgPath)
+		require.ErrorContains(t, err, "daemon-reload") // the unit is written all the same
 		require.Contains(t, e.unit(), "/tools/g2:")
 		e.setState("activating") // systemd starts the unit that it knows
 		out, err := runCmd(t, append(renderLine(t, e.loaded()), "--config", e.cfgPath)...)

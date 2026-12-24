@@ -60,6 +60,8 @@ func TestConfigRoutes(t *testing.T) {
 		assert.Equal(t, want, s, "%s of all servers", role)
 	}
 
+	assert.True(t, f.limited, "a look at a slow disk ends")
+
 	s, body := get(RoleViewer)
 	assert.Equal(t, f.config.Changed, s.Changed)
 	assert.False(t, s.More)

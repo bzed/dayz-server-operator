@@ -359,7 +359,12 @@ Applying a change
 ``dzo instance apply`` and ``dzo units sync`` write the units and the timers, then tell systemd to read them. Then
 they run ``systemctl --user reload dzo-serve.service`` if ``dzo serve`` runs, so it reads the site again. They do
 this also when no unit changed, because the site can have changed. A restart job does the same when it writes the
-units. If the reload fails, dzo prints a warning and the command continues. ``--dry-run`` does not reload.
+units. If the reload of ``dzo serve`` fails, dzo prints a warning and the command continues. ``--dry-run`` does not reload.
+
+If systemd does not read, enable or disable a unit, the command exits with an error that begins with ``daemon-reload:``,
+``enable:`` or ``disable:``. The unit files are correct then, but they are not in effect. dzo keeps their names in
+``<paths.db>/units.unapplied.json``. Correct the problem, then run ``dzo units sync`` again: it does all these steps again, also
+when no file changed. A restart job prints a warning for a failed ``enable`` or ``disable`` and starts the server.
 
 ``dzo serve`` can do the same for an admin, and it tells which changes are not applied yet: see :ref:`config-routes`.
 

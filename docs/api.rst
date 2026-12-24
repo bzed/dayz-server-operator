@@ -620,7 +620,8 @@ and apply it.
    * - ``changed``
      - the files that are not applied yet, at most 200 of them. These are the files of the site that are not the same as
        when ``dzo serve`` loaded it, with their path below the site directory. These are also the unit files that
-       ``dzo units sync`` would write or remove. An empty list means that everything is applied. A unit that
+       ``dzo units sync`` would write or remove, and the unit files that are written but that systemd did not read, enable
+       or disable yet, because a step failed. An empty list means that everything is applied. A unit that
        dzo holds back because an update waits for the next start is not in the list
    * - ``more``
      - ``true`` when there are other changed files that are not in ``changed``: you may not see them, or there are too many
@@ -630,9 +631,11 @@ and apply it.
    * - ``applying``
      - ``true`` while ``POST /config/apply`` works
    * - ``last``
-     - what came of the last ``POST /config/apply``: ``time``, ``ok``, ``output`` (the last 16 KiB) and ``actor``. If the
-       service ended without a result, for example after its time limit of five minutes, ``ok`` is ``false`` and ``output`` says
-       so. An apply on the command line is not here
+     - what came of the last ``POST /config/apply``: ``time``, ``ok``, ``output`` (the last 16 KiB) and ``actor``. ``ok`` is
+       ``true`` only if each step worked: the write of the units, ``daemon-reload``, ``enable``, ``disable`` and the reload of
+       ``dzo serve``. An update that waits and a server that is not deployed are not errors. ``ok`` is ``false`` also when the
+       unit did not start, when a signal or the time limit of five minutes ended it, and when it ended without a result.
+       ``output`` has the reason. An apply on the command line is not here
    * - ``announce``
      - the countdown in ``defaults.restarts.announce`` of ``site.yaml``, for a form that stops all servers
 
@@ -641,6 +644,12 @@ after an apply. So a change can show up to one minute late. It compares the cont
 changed. Files of git (``.git``) do not count. dzo does not follow symbolic links, but a link to another target is a change. For a file
 above 64 MiB dzo compares the size and the time. With more than 50000 files in the site there is no
 comparison: ``error`` says so. Then apply the configuration on the command line.
+
+``dzo serve`` compares the content of the files, at most once a minute, and again after an apply and after a reload. It
+does not read a file above 64 MiB. In one look, it reads at most 256 MiB of files that are new or changed, the smallest files
+first. For all other files it compares the size and the time of the last change. So dzo does not notice a change of
+such a file if the size stays the same and a tool sets the old time again. If only the time changes, such a file is in ``changed``.
+A look has 25 seconds for its answer (``504`` after that). The next request continues with it.
 
 What you see depends on your role:
 
@@ -652,8 +661,10 @@ What you see depends on your role:
 
 ``POST /config/apply`` runs ``dzo units sync`` as the systemd unit ``dzo-apply@site.service``. It has no body and needs
 ``config.apply`` (``admin`` on ``*``). It writes the units and the timers, and ``dzo serve`` reads the site again. It does not
-start, stop or restart a game server. The answer is ``202`` with ``{"applying": true}`` when the unit has started. Then ask
-for ``GET /config/state`` until ``applying`` is gone, and look at ``last``.
+start, stop or restart a game server. dzo examines the configuration first. The answer is ``202`` with
+``{"applying": true}`` when the unit has started. If that takes more than 25 seconds, the answer is also ``202``, and dzo
+continues. The unit can then still fail to start, for example because the configuration has an error. In both cases, ask for
+``GET /config/state`` until ``applying`` is gone, and look at ``last``: it also has the reason why the unit did not start.
 
 The errors have ``{"error"}``: ``409`` when the configuration has an error (the text has it) or is being applied already,
 ``400`` for a body other than ``{}``, ``403`` without the permission, ``429`` for the rate limit of 30 per minute,

@@ -63,8 +63,9 @@ func removeStorage(dir string) (int, error) {
 	return len(entries), nil
 }
 
-// syncUnits is `dzo units sync` and `dzo instance apply`.
-func syncUnits(cmd *cobra.Command, configPath, quadletDir, unitDir string, deploy []string, dry bool) error {
+// syncUnits is `dzo units sync` and `dzo instance apply`. A step that systemd refuses is an error, after all others
+// were tried. That of dzo serve is one only with needServe: by hand it is a warning, because the units are right.
+func syncUnits(cmd *cobra.Command, configPath, quadletDir, unitDir string, deploy []string, dry, needServe bool) error {
 	cfg, err := config.Load(configPath)
 	if err != nil {
 		return err
@@ -95,12 +96,15 @@ func syncUnits(cmd *cobra.Command, configPath, quadletDir, unitDir string, deplo
 	if len(res.Written) == 0 && len(res.Removed) == 0 {
 		_, _ = fmt.Fprintln(out, "units are up to date")
 	}
+	failed := res.Failed
 	if !dry { // also without a changed file: the site may have changed
-		if err := reloadServe(cmd.Context(), lc); err != nil {
+		if err := reloadServe(cmd.Context(), lc); err != nil && needServe {
+			failed = append(failed, err)
+		} else if err != nil {
 			printWarnings(cmd.ErrOrStderr(), []string{err.Error()})
 		}
 	}
-	return nil
+	return errors.Join(failed...)
 }
 
 // serveReloadLimit bounds the look at dzo serve and its reload.
@@ -172,7 +176,7 @@ func newInstanceApplyCmd() *cobra.Command {
 			for _, w := range debugClientWarnings(args[0], inst.Mods) {
 				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), w)
 			}
-			return syncUnits(cmd, configPath, "", "", []string{args[0]}, dry)
+			return syncUnits(cmd, configPath, "", "", []string{args[0]}, dry, false)
 		},
 	}
 	configFlag(c, &configPath)

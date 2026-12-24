@@ -19,7 +19,6 @@ import (
 	"github.com/bzed/dayz-server-operator/internal/api"
 	"github.com/bzed/dayz-server-operator/internal/jobs"
 	"github.com/bzed/dayz-server-operator/internal/product"
-	"github.com/bzed/dayz-server-operator/internal/site"
 	"github.com/bzed/dayz-server-operator/internal/units"
 )
 
@@ -180,9 +179,11 @@ func TestTheSiteIsLookedAtOnceAMinute(t *testing.T) {
 func TestAReloadDuringALook(t *testing.T) {
 	e := siteEnv(t)
 	e.edit("x", "Restart", "Reboot")
+	fp := e.loadedNow() // what dzo serve waited for
 	e.c.o.Units = func() (units.Options, error) {
 		e.c.o.Units = e.unitOptions
-		e.reload()
+		e.c.Reloaded(e.tree())
+		e.c.Loaded(fp)
 		return e.unitOptions()
 	}
 	e.config()
@@ -207,7 +208,12 @@ func TestBrokenSiteIsShown(t *testing.T) {
 	require.ErrorAs(t, e.c.Apply(t.Context(), "mara"), &broken)
 	assert.Contains(t, broken.Error(), "mapp")
 	assert.NoFileExists(t, filepath.Join(e.dir, "runs"))
-	assert.Nil(t, e.config().Last)
+	last := e.config().Last // the client may have had its answer before the look was over
+	require.NotNil(t, last)
+	assert.False(t, last.OK)
+	assert.Equal(t, "mara", last.Actor)
+	assert.Contains(t, last.Output, "not applied: the configuration has an error")
+	assert.Contains(t, last.Output, "mapp")
 
 	// It is looked at anew: the state may be a minute old.
 	e.edit("x", "mapp: m", "map: m")
@@ -385,6 +391,116 @@ func TestConfigStateOfAClientThatIsGone(t *testing.T) {
 	require.NoError(t, <-done)
 }
 
+// An end without a start is a result, too, unless another apply has the file.
+func TestApplyThatDoesNotBegin(t *testing.T) {
+	e := siteEnv(t)
+	good := e.read("systemctl")
+	ctx, cancel := context.WithCancel(t.Context())
+	e.c.o.Units = func() (units.Options, error) { cancel(); return e.unitOptions() }
+	require.ErrorIs(t, e.c.Apply(ctx, "mara"), context.Canceled)
+	e.c.o.Units = e.unitOptions
+	require.NotNil(t, e.config().Last)
+	assert.False(t, e.config().Last.OK)
+	assert.Contains(t, e.config().Last.Output, "canceled")
+
+	broken := "#!/bin/sh\nexit 1\n"
+	set := func(script string) {
+		e.write("systemctl", script)
+		require.NoError(t, os.Chmod(filepath.Join(e.dir, "systemctl"), 0o755)) //nolint:gosec // fixture
+	}
+	set(broken)
+	require.Error(t, e.c.Apply(t.Context(), "nils"))
+	assert.Contains(t, e.config().Last.Output, "it is not known whether")
+	assert.Equal(t, "nils", e.config().Last.Actor)
+
+	set(good)
+	require.NoError(t, e.c.Apply(t.Context(), "mara"))
+	was := e.read("db/apply.json")
+	set(broken)
+	require.Error(t, e.c.Apply(t.Context(), "nils"))
+	assert.Equal(t, was, e.read("db/apply.json"), "that one may still run")
+	set(good)
+	e.unit(unitName, "active", "")
+	require.ErrorIs(t, e.c.Apply(t.Context(), "nils"), api.ErrApplying)
+	assert.Equal(t, was, e.read("db/apply.json"))
+}
+
+// dzo serve reads the site after a fingerprint, and then the first look comes: no file is read twice. A look that
+// nobody waited for is done again.
+func TestALookIsNotDoneTwice(t *testing.T) {
+	e := siteEnv(t)
+	e.edit("x", "Restart", "Reboot")
+	ctx, cancel := context.WithCancel(t.Context())
+	e.c.o.Units = func() (units.Options, error) { cancel(); return e.unitOptions() }
+	_, err := e.c.ConfigState(ctx)
+	require.ErrorIs(t, err, context.Canceled)
+	e.c.o.Units = e.unitOptions
+	require.Equal(t, []string{"instances/x/instance.yaml"}, e.config().Changed)
+	e.reload()
+	ctx, cancel = context.WithCancel(t.Context())
+	e.c.o.Units = func() (units.Options, error) { cancel(); return e.unitOptions() }
+	_, err = e.c.ConfigState(ctx)
+	require.ErrorIs(t, err, context.Canceled)
+	e.c.o.Units = e.unitOptions
+	assert.Empty(t, e.config().Changed, "what was found before the reload is over")
+
+	// While a look is under way, the one of dzo serve waits, as long as it wants to.
+	e.forward(time.Minute)
+	inside, release := make(chan struct{}), make(chan struct{})
+	e.c.o.Units = func() (units.Options, error) { close(inside); <-release; return e.unitOptions() }
+	done := make(chan error, 1)
+	go func() { _, err := e.c.ConfigState(context.WithoutCancel(t.Context())); done <- err }()
+	<-inside
+	ctx, cancel = context.WithCancel(t.Context())
+	cancel()
+	_, err = e.c.Fingerprint(ctx)
+	require.ErrorIs(t, err, context.Canceled)
+	close(release)
+	require.NoError(t, <-done)
+}
+
+// The names of files are text of whoever writes the site.
+func TestNamesOfChangedFilesAreText(t *testing.T) {
+	e := siteEnv(t)
+	e.c.o.Scrub = func(s string) string { return strings.ReplaceAll(s, "hunter2", "***") }
+	e.write("site/instances/x/hunter2\n\x1b[31m.xml", "x")
+	e.write("site/instances/x/"+strings.Repeat("hunter2/", 3)+"a", "x")
+	e.write("db/units.unapplied.json", `{"id":"1","files":["`+e.dir+`/u/dzo-hunter2\u001b.timer","`+e.dir+`/u/dzo-restart-x.timer"]}`)
+	e.forward(time.Minute)
+	assert.Equal(t, []api.Scoped{
+		{Text: "dzo-***.timer"},
+		{Instance: "x", Text: "dzo-restart-x.timer"},
+		{Instance: "x", Text: "instances/x/***/***/***/a"},
+		{Instance: "x", Text: "instances/x/***[31m.xml"},
+	}, e.config().Files)
+}
+
+// What systemd has not taken shows without a wait for the next look, and is there once.
+func TestUnitsThatSystemdDidNotTake(t *testing.T) {
+	e := siteEnv(t)
+	require.Empty(t, e.config().Changed)
+	note := `{"id":"1","files":["` + e.dir + `/u/dzo-restart-x.timer","` + e.dir + `/u/dzo-y.service.d/10-dzo-maintenance.conf","` + e.dir + `/u/dzo-status.timer"]}`
+	e.write("db/units.unapplied.json", note)
+	e.write("instances/y/runtime/unread.json", "[]")
+	want := []api.Scoped{
+		{Instance: "x", Text: "dzo-restart-x.timer"}, {Text: "dzo-status.timer"},
+		{Instance: "y", Text: "dzo-y.container"}, {Instance: "y", Text: "dzo-y.service.d/10-dzo-maintenance.conf"},
+	}
+	assert.Equal(t, want, e.config().Files)
+	assert.Len(t, e.config().Changed, 4)
+	e.edit("x", "04:00", "05:00")
+	assert.Equal(t, []string{"dzo-restart-x.timer", "dzo-status.timer", "dzo-y.container", "dzo-y.service.d/10-dzo-maintenance.conf", "instances/x/instance.yaml"}, e.config().Changed)
+	e.edit("x", "05:00", "04:00")
+
+	// It needs a site that loads only for the names of the servers.
+	e.edit("x", "map: m", "mapp: m")
+	assert.Contains(t, e.config().Files, api.Scoped{Text: "dzo-y.container"})
+	e.edit("x", "mapp: m", "map: m")
+
+	e.sync()
+	assert.Empty(t, e.config().Changed)
+}
+
 // What the web gets has no names of servers in a form that nobody has checked.
 func TestTheScopesAreNotSent(t *testing.T) {
 	b, err := json.Marshal(api.ConfigState{Files: []api.Scoped{{Instance: "x"}}, Errors: []api.Scoped{{Instance: "x"}}})
@@ -395,7 +511,7 @@ func TestTheScopesAreNotSent(t *testing.T) {
 // loadedNow is what dzo serve gives: the site as it is before it is read.
 func (e *env) loadedNow() map[string]string {
 	e.t.Helper()
-	fp, err := site.Fingerprint(e.cfg.Paths.Site)
+	fp, err := e.c.Fingerprint(e.t.Context())
 	require.NoError(e.t, err)
 	return fp
 }

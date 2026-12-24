@@ -80,7 +80,8 @@ Instances
      - (re)generate the units and timers, and reload ``dzo serve`` if it runs (:ref:`applying`)
    * - ``dzo units sync [--dry-run] [--deploy <name>|*]``
      - write the quadlets and timers of every instance and of the host, and remove the ones that no longer apply.
-       It never starts or stops a game server. It reloads ``dzo serve`` if that runs (:ref:`applying`).
+       It never starts or stops a game server. It reloads ``dzo serve`` if that runs. It exits with an error if systemd
+       refuses a step (:ref:`applying`).
        ``--deploy`` writes the new generations of instances with pending
        updates now
    * - ``dzo watchdog``

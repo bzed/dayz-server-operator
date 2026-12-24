@@ -5,11 +5,14 @@ package main
 
 import (
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -37,7 +40,7 @@ func (e *jobEnv) serving() (c *control.Control, load func(), started string) {
 	})
 	load = func() {
 		e.t.Helper()
-		fp, err := site.Fingerprint(e.cfg.Paths.Site)
+		fp, err := c.Fingerprint(e.t.Context())
 		require.NoError(e.t, err)
 		tree, err := site.LoadTree(e.cfg.Paths.Site)
 		require.NoError(e.t, err)
@@ -131,4 +134,148 @@ func TestUnitsSyncResultHidesSecrets(t *testing.T) {
 	out, err = runCmd(t, "units", "sync", "--help")
 	require.NoError(t, err)
 	assert.NotContains(t, out, "--result", "it is for dzo serve")
+}
+
+// result is what dzo serve reads.
+func (e *jobEnv) result() api.ApplyResult {
+	e.t.Helper()
+	var r api.ApplyResult
+	b, err := os.ReadFile(filepath.Join(e.cfg.Paths.DB, "apply.json"))
+	require.NoError(e.t, err)
+	require.NoError(e.t, json.Unmarshal(b, &r))
+	return r
+}
+
+func (e *jobEnv) add(text string) {
+	e.t.Helper()
+	b, err := os.ReadFile(e.yaml())
+	require.NoError(e.t, err)
+	writeFile(e.t, e.yaml(), string(b)+text)
+}
+
+// The files are on disk after each of these. That alone is not "applied".
+func TestAnApplyThatSystemdRefuses(t *testing.T) {
+	timer := "restarts: {schedule: [\"04:00\"]}\n"
+	for _, tc := range []struct{ name, fails, says, listed string }{
+		{"daemon-reload", "reload-fails", "no reload", "dzo-restart-x.timer"},
+		{"enable", "enable-fails", "no enable", "dzo-restart-x.timer"},
+		{"disable", "disable-fails", "no disable", "dzo-restart-x.timer"},
+		{"reload of dzo serve", "serve-reload-fails", "dzo-serve.service", "instances/x/instance.yaml"},
+		{"signal in daemon-reload", "killed-in-daemon-reload", "ended by a signal", "dzo-restart-x.timer"},
+		{"signal in enable", "killed-in-enable", "ended by a signal", "dzo-restart-x.timer"},
+		{"signal in reload", "killed-in-reload", "ended by a signal", "instances/x/instance.yaml"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newJobEnv(t, t.TempDir())
+			e.add(timer)
+			if tc.name == "disable" { // it needs one that goes
+				e.apply()
+				b, err := os.ReadFile(e.yaml())
+				require.NoError(t, err)
+				writeFile(t, e.yaml(), strings.Replace(string(b), timer, "", 1))
+			}
+			e.let("serve", true)
+			c, load, started := e.serving()
+			state := func() api.ConfigState {
+				t.Helper()
+				s, err := c.ConfigState(t.Context())
+				require.NoError(t, err)
+				return s
+			}
+			if tc.listed != "dzo-restart-x.timer" {
+				e.add("params: {limitFPS: 77}\n") // after dzo serve has read the site
+			}
+			require.NoError(t, c.Apply(t.Context(), "mara"))
+			e.let(tc.fails, true)
+			require.Error(t, e.service(started))
+			r := e.result()
+			assert.False(t, r.OK)
+			assert.Contains(t, r.Output, tc.says)
+			assert.Contains(t, r.Output, "error: ")
+			assert.Equal(t, "mara", r.Actor)
+			assert.Contains(t, state().Changed, tc.listed)
+			require.NotNil(t, state().Last)
+			assert.False(t, state().Last.OK)
+
+			e.let(tc.fails, false)
+			require.NoError(t, c.Apply(t.Context(), "mara"))
+			require.NoError(t, e.service(started))
+			load() // the reload that it asked for
+			assert.True(t, e.result().OK, e.result().Output)
+			assert.Empty(t, state().Changed)
+		})
+	}
+}
+
+// The signal can come when no step is there to notice it.
+func TestAnApplyThatEndsBetweenTwoSteps(t *testing.T) {
+	e := newJobEnv(t, t.TempDir())
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+	cmd.SetOut(io.Discard)
+	err := withResult(cmd, e.cfgPath, filepath.Join(e.cfg.Paths.DB, "apply.json"), func() error {
+		if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+			return err
+		}
+		<-cmd.Context().Done()
+		return nil
+	})
+	require.ErrorContains(t, err, "ended by a signal")
+	assert.False(t, e.result().OK)
+	assert.Contains(t, e.result().Output, "ended by a signal")
+}
+
+// An admin at the command line sees it at once, dzo serve shows it until it is done.
+func TestUnitsSyncThatSystemdRefuses(t *testing.T) {
+	for _, tc := range []struct {
+		fails string
+		bad   bool
+	}{{"reload-fails", true}, {"enable-fails", true}, {"serve-reload-fails", false}} {
+		t.Run(tc.fails, func(t *testing.T) {
+			e := newJobEnv(t, t.TempDir())
+			c, load, _ := e.serving()
+			e.let("serve", true)
+			e.let(tc.fails, true)
+			e.add("restarts: {schedule: [\"04:00\"]}\n")
+			load()
+			changed := func() []string {
+				t.Helper()
+				s, err := c.ConfigState(t.Context())
+				require.NoError(t, err)
+				return s.Changed
+			}
+			require.Contains(t, changed(), "dzo-restart-x.timer")
+			out, err := runCmd(t, "instance", "apply", "x", "--config", e.cfgPath)
+			assert.Contains(t, e.calls(), "reload dzo-serve.service", "the site is read all the same")
+			load()
+			if !tc.bad {
+				require.NoError(t, err)
+				assert.Contains(t, out, "reloading dzo-serve.service")
+				assert.Empty(t, changed())
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, changed(), "dzo-restart-x.timer")
+			e.let(tc.fails, false)
+			_, err = runCmd(t, "units", "sync", "--config", e.cfgPath)
+			require.NoError(t, err)
+			assert.Empty(t, changed(), "at once")
+		})
+	}
+}
+
+// Nothing is wrong with these, a later start brings them.
+func TestAnApplyWithWaitingUpdates(t *testing.T) {
+	e := newJobEnv(t, t.TempDir())
+	e.mod("g2")
+	b, err := os.ReadFile(e.yaml())
+	require.NoError(t, err)
+	other := strings.NewReplacer("name: x", "name: z", "2302", "2502", "2306", "2506", "27016", "27516", "dayz-stable", "dayz-experimental").Replace(string(b))
+	writeFile(t, filepath.Join(e.data, "site", "instances", "z", "instance.yaml"), other)
+	out, err := runCmd(t, "units", "sync", "--result", filepath.Join(e.cfg.Paths.DB, "apply.json"), "--config", e.cfgPath)
+	require.NoError(t, err, out)
+	r := e.result()
+	assert.True(t, r.OK)
+	assert.Contains(t, r.Output, "@tools pending")
+	assert.Contains(t, r.Output, "instance z is not deployed")
 }

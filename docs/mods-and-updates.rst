@@ -317,7 +317,7 @@ Only one dzo process at a time writes the units. ``dzo units sync``, ``dzo insta
 and a restart wait for each other for 30 seconds at most. After that, the command stops
 with an error that names the lock file ``units.lock`` in ``paths.db``, and it writes no
 unit. Run it again when the other process has ended. If systemd did not read a new unit,
-the next ``dzo units sync`` tells systemd to read it again.
+the command exits with an error, and the next ``dzo units sync`` tells systemd to read it again.
 
 ``dzo restart <name>`` does the same cycle by hand; ``--cancel`` ends a running
 countdown, also that of an update, and unlocks the server. The updates then still wait, and the check does

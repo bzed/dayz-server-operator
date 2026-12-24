@@ -118,7 +118,7 @@ func TestSyncAfterAFailedReloadOfPutBack(t *testing.T) {
 	require.NoError(t, err, "now it has not")
 }
 
-// The reload of `dzo instance apply` failed, which is only a warning.
+// The reload of `dzo instance apply` failed, after it wrote the unit.
 func TestPutBackAfterAFailedReloadOfAnApply(t *testing.T) {
 	// The server ran g1, systemd has g2, and the admin went back to g1.
 	back := func(t *testing.T) *env {
@@ -126,7 +126,7 @@ func TestPutBackAfterAFailedReloadOfAnApply(t *testing.T) {
 		e := applied(t, false)
 		e.current("tools", "g1")
 		e.failReloads(1)
-		require.NotEmpty(t, e.sync(false).Warnings)
+		require.NotEmpty(t, e.sync(false).Failed)
 		require.Contains(t, e.unit(), "/tools/g1:")
 		return e
 	}
@@ -160,7 +160,7 @@ func TestPutBackAfterAFailedReloadOfAnApply(t *testing.T) {
 		e := back(t)
 		e.yaml("network: host", "network: host\nparams: {limitFPS: 77}")
 		e.failReloads(3)
-		require.NotEmpty(t, e.sync(false).Warnings)
+		require.NotEmpty(t, e.sync(false).Failed)
 		_, err := PutBack(t.Context(), e.opts, e.lc, "x", "")
 		require.ErrorContains(t, err, "daemon-reload", "the second write does not hide g2")
 	})
@@ -170,7 +170,7 @@ func TestPutBackAfterAFailedReloadOfAnApply(t *testing.T) {
 		require.NoError(t, RecordRunning(e.inst("x"), GensOf(e.inst("x"))))
 		e.yaml("network: host", "network: host\nparams: {limitFPS: 77}")
 		e.failReloads(3)
-		require.NotEmpty(t, e.sync(false).Warnings)
+		require.NotEmpty(t, e.sync(false).Failed)
 		res, err := PutBack(t.Context(), e.opts, e.lc, "x", "")
 		require.NoError(t, err, "whatever systemd has, it is no update")
 		assert.NotEmpty(t, res.Warnings)

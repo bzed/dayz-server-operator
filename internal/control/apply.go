@@ -76,7 +76,12 @@ const (
 )
 
 // found is what a look found.
-type found struct{ files, errs []api.Scoped }
+type found struct {
+	files, errs []api.Scoped
+	// opts say where the units are, and servers which server a unit file is about, by its path.
+	opts    units.Options
+	servers map[string]string
+}
 
 func (f found) text() string { return strings.Join(texts(f.errs), "\n") }
 
@@ -103,8 +108,30 @@ func (c *Control) Loaded(fp map[string]string) {
 	c.config.loaded, c.config.stale = fp, true
 }
 
+// Fingerprint returns that of the site as it is now. It shares its memory with the looks of ConfigState, so that
+// no file is read twice, and waits for the one that is under way.
+func (c *Control) Fingerprint(ctx context.Context) (map[string]string, error) {
+	leave, err := c.config.look(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer leave()
+	return c.config.prints.Fingerprint(ctx, c.o.Cfg.Paths.Site)
+}
+
+// look waits until no other look is under way.
+func (a *applied) look(ctx context.Context) (leave func(), err error) {
+	select {
+	case a.looking <- struct{}{}:
+		return func() { <-a.looking }, nil
+	case <-ctx.Done():
+		return nil, fmt.Errorf("control: %w", ctx.Err())
+	}
+}
+
 // ConfigState compares the configuration with what is applied. It looks at most once a minute, and again after a
-// reload of dzo serve and after an apply. An error means only that ctx has ended.
+// reload of dzo serve and after an apply. What systemd has not taken yet is always as of now. An error means only
+// that ctx has ended.
 func (c *Control) ConfigState(ctx context.Context) (api.ConfigState, error) {
 	var s api.ConfigState
 	// In this order: once the service is down, its result is there.
@@ -124,8 +151,8 @@ func (c *Control) ConfigState(ctx context.Context) (api.ConfigState, error) {
 	if err != nil {
 		return api.ConfigState{}, err
 	}
-	s.Files, s.Errors = f.files, f.errs
-	s.Changed, s.Error = texts(f.files), f.text()
+	s.Files, s.Errors = c.withUnapplied(f), f.errs
+	s.Changed, s.Error = texts(s.Files), f.text()
 	c.config.mu.Lock()
 	defer c.config.mu.Unlock()
 	s.Announce = c.config.announce
@@ -135,12 +162,11 @@ func (c *Control) ConfigState(ctx context.Context) (api.ConfigState, error) {
 // compare returns what the last look found, or looks again if that is old, or if fresh is set.
 func (c *Control) compare(ctx context.Context, fresh bool) (found, error) {
 	a := &c.config
-	select {
-	case a.looking <- struct{}{}:
-		defer func() { <-a.looking }()
-	case <-ctx.Done():
-		return found{}, fmt.Errorf("control: %w", ctx.Err())
+	leave, err := a.look(ctx)
+	if err != nil {
+		return found{}, err
 	}
+	defer leave()
 	result, now := stampsOf([]string{c.applyPath()})[0], c.now() // before the look, so that no change is lost
 	a.mu.Lock()
 	age := now.Sub(a.at)
@@ -154,6 +180,10 @@ func (c *Control) compare(ctx context.Context, fresh bool) (found, error) {
 	f := c.examine(ctx, loaded)
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if err := ctx.Err(); err != nil { // it stopped half way
+		a.stale = true
+		return found{}, fmt.Errorf("control: %w", err)
+	}
 	a.found, a.at, a.result = f, now, result
 	return f, nil
 }
@@ -163,57 +193,70 @@ func (c *Control) compare(ctx context.Context, fresh bool) (found, error) {
 // lock.
 func (c *Control) examine(ctx context.Context, loaded map[string]string) (f found) {
 	wrong := func(err error) { f.errs = append(f.errs, c.scoped(err)...) }
-	dir := c.o.Cfg.Paths.Site
 	o, err := c.o.Units()
 	if err != nil {
 		wrong(err)
-	} else {
-		dir = o.Cfg.Paths.Site
+		o = units.Options{Cfg: c.o.Cfg}
 	}
-	now, ferr := c.config.prints.Fingerprint(dir)
+	f.opts = o
+	now, ferr := c.config.prints.Fingerprint(ctx, o.Cfg.Paths.Site)
 	if ferr != nil { // for example no site at all, which would load as an empty one
 		wrong(ferr)
 		return f
 	}
 	for _, name := range site.Diff(loaded, now) {
-		f.files = append(f.files, api.Scoped{Instance: siteOwner(name), Text: name})
+		f.files = append(f.files, api.Scoped{Instance: siteOwner(name), Text: c.shown(name)})
 	}
 	if err == nil {
-		files, err := changedUnits(ctx, o, c.o.Lifecycle)
+		res, err := changedUnits(ctx, o, c.o.Lifecycle)
 		if err != nil {
 			wrong(err)
 		}
-		f.files = append(f.files, files...)
+		f.servers = res.Servers
+		f.files = append(f.files, c.unitFiles(f, slices.Concat(res.Written, res.Removed))...)
 	}
-	slices.SortFunc(f.files, func(a, b api.Scoped) int { return cmp.Compare(a.Text, b.Text) })
 	return f
 }
 
-// changedUnits lists the unit files that a sync would write or remove. The unit of a server that is held back
-// because of a waiting update is not one of them.
-func changedUnits(ctx context.Context, o units.Options, lc instance.Lifecycle) ([]api.Scoped, error) {
-	tree, err := site.LoadTree(o.Cfg.Paths.Site)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := resolve.ResolveAll(o.Cfg, tree); err != nil {
-		return nil, err
-	}
-	res, err := units.Sync(ctx, o, tree, lc, true)
-	if err != nil {
-		return nil, err
-	}
-	var out []api.Scoped
-	for _, path := range slices.Concat(res.Written, res.Removed) {
+// withUnapplied are the files of the last look and those that systemd has not taken, sorted.
+func (c *Control) withUnapplied(f found) []api.Scoped {
+	files := slices.Concat(f.files, c.unitFiles(f, units.Unapplied(f.opts)))
+	slices.SortFunc(files, func(a, b api.Scoped) int {
+		return cmp.Or(cmp.Compare(a.Text, b.Text), cmp.Compare(a.Instance, b.Instance))
+	})
+	return slices.Compact(files)
+}
+
+// unitFiles are the unit files with these paths, without the directories of the host.
+func (c *Control) unitFiles(f found, paths []string) []api.Scoped {
+	out := make([]api.Scoped, 0, len(paths))
+	for _, path := range paths {
 		name := filepath.Base(path)
-		for _, dir := range []string{o.QuadletDir, o.UnitDir} { // without the paths of the host
-			if rel, ok := strings.CutPrefix(path, dir+string(filepath.Separator)); ok {
+		for _, dir := range []string{f.opts.QuadletDir, f.opts.UnitDir} {
+			if rel, ok := strings.CutPrefix(path, dir+string(filepath.Separator)); ok && dir != "" {
 				name = rel
 			}
 		}
-		out = append(out, api.Scoped{Instance: res.Servers[path], Text: name})
+		out = append(out, api.Scoped{Instance: f.servers[path], Text: c.shown(name)})
 	}
-	return out, nil
+	return out
+}
+
+// shown is the name of a file for a client. Whoever writes the site chooses it, and can take a secret or an end of
+// line for it.
+func (c *Control) shown(name string) string { return jobs.Printable(tidy(c.scrub(name), maxProblem)) }
+
+// changedUnits tells which unit files a sync would write or remove. The unit of a server that is held back because
+// of a waiting update is not one of them.
+func changedUnits(ctx context.Context, o units.Options, lc instance.Lifecycle) (units.Result, error) {
+	tree, err := site.LoadTree(o.Cfg.Paths.Site)
+	if err != nil {
+		return units.Result{}, err
+	}
+	if _, err := resolve.ResolveAll(o.Cfg, tree); err != nil {
+		return units.Result{}, err
+	}
+	return units.Sync(ctx, o, tree, lc, true)
 }
 
 // siteOwner is the server that a file of the site belongs to, "" for one of the whole site.
@@ -263,7 +306,9 @@ func tidy(s string, limit int) string {
 }
 
 // Apply starts dzo units sync as a service of its own, which outlives dzo serve and reloads it. It looks at the
-// configuration first, whatever ConfigState said. No error means that the service has started.
+// configuration first, whatever ConfigState said. No error means that the service has started. Every other end is
+// in the result file as well, because the client may have its answer before: but not ErrApplying, whose apply writes
+// a result of its own.
 func (c *Control) Apply(ctx context.Context, actor string) error {
 	a := &c.config
 	a.mu.Lock()
@@ -280,21 +325,31 @@ func (c *Control) Apply(ctx context.Context, actor string) error {
 		a.phase = applyUnknown
 	}()
 
+	// The service takes the actor from the file: its command line is for everybody on the host.
+	began := applyRecord{ApplyResult: api.ApplyResult{Time: c.now(), Actor: actor}, Running: true}
+	failed := func(err error) error {
+		text := tidy(c.scrub(fmt.Sprintf("the configuration was not applied: %v", err)), maxProblem)
+		began.Running, began.Output = false, text
+		c.problem("result of the apply", began.write(c.applyPath()))
+		return &startError{text, err}
+	}
 	switch up, err := c.applyRuns(ctx); {
 	case err != nil:
-		return fmt.Errorf("it is not known whether the configuration is being applied: %w", err)
+		err = fmt.Errorf("it is not known whether the configuration is being applied: %w", err)
+		if rec := c.lastApply(); rec != nil && rec.Running { // maybe it is, and then this is its file
+			return err
+		}
+		return failed(err)
 	case up:
 		return api.ErrApplying
 	}
 	f, err := c.compare(ctx, true)
 	if err != nil {
-		return err
+		return failed(err)
 	}
 	if len(f.errs) > 0 {
-		return &api.ConfigError{Text: f.text()}
+		return failed(&api.ConfigError{Text: f.text()})
 	}
-	// The service takes the actor from the file: its command line is for everybody on the host.
-	began := applyRecord{ApplyResult: api.ApplyResult{Time: c.now(), Actor: actor}, Running: true}
 	if err := began.write(c.applyPath()); err != nil {
 		return err
 	}
@@ -310,10 +365,7 @@ func (c *Control) Apply(ctx context.Context, actor string) error {
 	if rec := c.lastApply(); rec != nil && !rec.Running { // over already
 		return nil
 	}
-	text := tidy(c.scrub(fmt.Sprintf("the configuration was not applied: %v", err)), maxProblem)
-	began.Running, began.Output = false, text
-	c.problem("result of the apply", began.write(c.applyPath()))
-	return &startError{text, err}
+	return failed(err)
 }
 
 // startError is an error with a text that hides the secrets.

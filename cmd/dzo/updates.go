@@ -451,7 +451,9 @@ func newUnitsCmd() *cobra.Command {
 			"until it is restarted (dzo restart); --deploy <name> (or *) writes the new generations now.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			run := func() error { return syncUnits(cmd, configPath, quadletDir, unitDir, deploy, dry) }
+			run := func() error {
+				return syncUnits(cmd, configPath, quadletDir, unitDir, deploy, dry, result != "")
+			}
 			if result != "" {
 				return withResult(cmd, configPath, result, run)
 			}

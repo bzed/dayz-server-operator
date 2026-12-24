@@ -101,7 +101,9 @@ func configAs(s ConfigState, who Principal) ConfigState {
 }
 
 func (s *Server) configState(w http.ResponseWriter, r *http.Request, c *call, ctl Control, _ <-chan time.Time) {
-	st, err := ctl.ConfigState(r.Context())
+	ctx, cancel := context.WithTimeout(r.Context(), maxWait) // the next request goes on with the look
+	defer cancel()
+	st, err := ctl.ConfigState(ctx)
 	if err != nil {
 		code, text := controlError(err, c.who.RoleOn("*"))
 		fail(w, code, "%s", text)

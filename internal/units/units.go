@@ -77,7 +77,7 @@ type Options struct {
 	// reboot never picks up a half-announced update. "*" deploys all.
 	Deploy []string
 	// Reload makes Sync tell systemd to read the units in any case, and a failure is an error: the caller
-	// starts a server next. Without it a failure is a warning, and there is a reload only if there is
+	// starts a server next. Without it a failure is in Result.Failed, and there is a reload only if there is
 	// something new to read.
 	Reload bool
 	// Check, if set, is asked below the lock, after the instances are resolved and before anything is
@@ -406,6 +406,9 @@ type Result struct {
 	Written, Removed []string
 	Unchanged        int
 	Warnings         []string
+	// Failed are the steps that systemd refused, after the files were written: they are right, and not in
+	// effect. Unapplied lists them until a later sync has done these steps.
+	Failed []error
 	// Servers tells of the files which are about one server of the site, and about which.
 	Servers map[string]string
 }
@@ -453,6 +456,7 @@ func (o Options) dir(d Dir) string {
 // never started or stopped by it. With dryRun nothing is written.
 //
 // It holds the lock of the units until systemd has read them. Do not call it, or PutBack, with that lock.
+// What systemd refuses is no error but in Result.Failed.
 func Sync(ctx context.Context, o Options, tree *site.Tree, lc instance.Lifecycle, dryRun bool) (Result, error) {
 	unlock := func() {}
 	if !dryRun {
@@ -485,32 +489,79 @@ func Sync(ctx context.Context, o Options, tree *site.Tree, lc instance.Lifecycle
 	for _, f := range files {
 		want[filepath.Join(o.dir(f.Dir), f.Name)] = true
 	}
+	enabled := map[string]string{} // the file of a unit to enable
 	var enable, install []string
 	held := map[string]bool{}
+	var write []File
 	for _, f := range files {
 		path := filepath.Join(o.dir(f.Dir), f.Name)
 		if f.Install {
 			install = append(install, f.Name)
+			enabled[f.Name] = path
 		}
 		if f.Hold {
 			res.Unchanged++
 			held[f.instance] = true
 			continue
 		}
-		if old, err := os.ReadFile(path); err == nil && string(old) == f.Content { //nolint:gosec // dzo's own unit dir
-			res.Unchanged++
-			if f.Enable != "" {
-				enable = append(enable, f.Enable)
-			}
-			continue
-		}
-		res.Written = append(res.Written, path)
 		if f.Enable != "" {
 			enable = append(enable, f.Enable)
+			enabled[f.Enable] = path
 		}
-		if dryRun {
+		if old, err := os.ReadFile(path); err == nil && string(old) == f.Content { //nolint:gosec // dzo's own unit dir
+			res.Unchanged++
 			continue
 		}
+		write = append(write, f)
+	}
+	instances := map[string]string{} // by the file of the unit
+	for _, name := range tree.InstanceNames() {
+		instances[o.quadletFile(name)], instances[o.serviceFile(name)] = name, name
+	}
+	var remove []string
+	var gone []string // timers and services to disable
+	for _, d := range []Dir{Quadlet, Systemd} {
+		es, _ := os.ReadDir(o.dir(d))
+		for _, e := range es {
+			p := filepath.Join(o.dir(d), e.Name())
+			if !strings.HasPrefix(e.Name(), "dzo-") || want[p] || e.IsDir() {
+				continue
+			}
+			if b, err := os.ReadFile(p); err != nil || !strings.HasPrefix(string(b), Header) { //nolint:gosec // dzo's own unit dir
+				continue // not ours
+			}
+			remove = append(remove, p)
+			switch {
+			case strings.HasSuffix(e.Name(), ".timer"):
+				gone = append(gone, e.Name())
+			case d == Systemd && strings.HasSuffix(e.Name(), ".service") && instances[p] == "":
+				// A stale timer, exporter or serve unit: disable it. An instance's
+				// own unit is not: a switch back to local mode removes it, but
+				// disabling (--now) would stop a running server.
+				gone = append(gone, e.Name())
+			}
+		}
+	}
+	dropIns, err := removeDropIns(o, want, true)
+	if err != nil {
+		return res, about("", err)
+	}
+	var changes []string
+	for _, f := range write {
+		changes = append(changes, filepath.Join(o.dir(f.Dir), f.Name))
+	}
+	if dryRun {
+		res.Written, res.Removed = changes, slices.Concat(remove, dropIns)
+		return res, nil
+	}
+
+	mark, left, err := takeNote(o, slices.Concat(changes, remove, dropIns), gone, want)
+	if err != nil {
+		return res, about("", err)
+	}
+	for i, f := range write {
+		path := changes[i]
+		res.Written = append(res.Written, path)
 		if f.instance != "" {
 			if err := markUnread(o, f.instance); err != nil {
 				return res, about(f.instance, err)
@@ -523,50 +574,21 @@ func Sync(ctx context.Context, o Options, tree *site.Tree, lc instance.Lifecycle
 			return res, about(owner[path], err)
 		}
 	}
-	instances := map[string]string{} // by the file of the unit
-	for _, name := range tree.InstanceNames() {
-		instances[o.quadletFile(name)], instances[o.serviceFile(name)] = name, name
-	}
-	var gone []string // timers and services to disable
-	for _, d := range []Dir{Quadlet, Systemd} {
-		es, _ := os.ReadDir(o.dir(d))
-		for _, e := range es {
-			p := filepath.Join(o.dir(d), e.Name())
-			if !strings.HasPrefix(e.Name(), "dzo-") || want[p] || e.IsDir() {
-				continue
-			}
-			if b, err := os.ReadFile(p); err != nil || !strings.HasPrefix(string(b), Header) { //nolint:gosec // dzo's own unit dir
-				continue // not ours
-			}
-			res.Removed = append(res.Removed, p)
-			switch {
-			case strings.HasSuffix(e.Name(), ".timer"):
-				gone = append(gone, e.Name())
-			case d == Systemd && strings.HasSuffix(e.Name(), ".service") && instances[p] == "":
-				// A stale timer, exporter or serve unit: disable it. An instance's
-				// own unit is not: a switch back to local mode removes it, but
-				// disabling (--now) would stop a running server.
-				gone = append(gone, e.Name())
-			}
-			if !dryRun {
-				if name := instances[p]; name != "" {
-					if err := markUnread(o, name); err != nil {
-						return res, about(name, err)
-					}
-				}
-				if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
-					return res, about(owner[p], err)
-				}
+	for _, p := range remove {
+		res.Removed = append(res.Removed, p)
+		if name := instances[p]; name != "" {
+			if err := markUnread(o, name); err != nil {
+				return res, about(name, err)
 			}
 		}
+		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return res, about(owner[p], err)
+		}
 	}
-	dropIns, err := removeDropIns(o, want, dryRun)
+	dropIns, err = removeDropIns(o, want, false)
 	res.Removed = append(res.Removed, dropIns...)
 	if err != nil {
 		return res, about("", err)
-	}
-	if dryRun {
-		return res, nil
 	}
 	if want[filepath.Join(o.dir(Systemd), "dzo-serve.service")] {
 		made, err := ensureAnnounceToken(o.Cfg)
@@ -584,38 +606,43 @@ func Sync(ctx context.Context, o Options, tree *site.Tree, lc instance.Lifecycle
 			}
 		}
 	}
-	// A mark is left of a sync that was cut off, or whose reload failed.
-	if o.Reload || len(res.Written) > 0 || len(res.Removed) > 0 || len(unread(o)) > 0 {
+	// A mark or a note is left of a sync that was cut off, or that systemd refused a step.
+	if o.Reload || left || len(res.Written) > 0 || len(res.Removed) > 0 || len(unread(o)) > 0 {
 		reload := lc.DaemonReload
 		if o.Reload {
 			reload = func(ctx context.Context) error { return reloadTwice(ctx, lc) }
 		}
-		if err := reload(ctx); err != nil {
+		if err := reload(ctx); err != nil { // the note stays
 			if o.Reload {
 				return res, err
 			}
-			res.Warnings = append(res.Warnings, "daemon-reload: "+err.Error())
+			res.Failed = append(res.Failed, fmt.Errorf("daemon-reload: %w", err))
 			return res, nil
 		}
 		res.Warnings = append(res.Warnings, clearUnread(o)...)
 	}
 	unlock()
-	if len(install) > 0 {
-		// Enable, never start: the unit comes up with the user manager after a
-		// reboot; a running server is left alone.
-		if err := lc.Enable(ctx, install...); err != nil {
-			res.Warnings = append(res.Warnings, "enable: "+err.Error())
+	var refused []string // the files of the units that systemd did not enable
+	step := func(what string, units []string, do func(context.Context, ...string) error) {
+		if len(units) == 0 {
+			return
+		}
+		if err := do(ctx, units...); err != nil {
+			res.Failed = append(res.Failed, fmt.Errorf("%s: %w", what, err))
+			for _, u := range units { // it does not say which
+				if path := enabled[u]; path != "" {
+					refused = append(refused, path)
+				}
+			}
 		}
 	}
-	if len(gone) > 0 {
-		if err := lc.Disable(ctx, gone...); err != nil {
-			res.Warnings = append(res.Warnings, "disable: "+err.Error())
-		}
-	}
-	if len(enable) > 0 {
-		if err := lc.EnableNow(ctx, enable...); err != nil {
-			res.Warnings = append(res.Warnings, "enable: "+err.Error())
-		}
+	// Enable, never start: the unit comes up with the user manager after a
+	// reboot; a running server is left alone.
+	step("enable", install, lc.Enable)
+	step("disable", mark.Disable, lc.Disable)
+	step("enable", enable, lc.EnableNow)
+	if err := closeNote(ctx, o, mark, len(res.Failed) == 0, refused); err != nil {
+		res.Failed = append(res.Failed, fmt.Errorf("the note of what is applied: %w", err))
 	}
 	return res, nil
 }

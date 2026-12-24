@@ -175,6 +175,11 @@ type fakeControl struct {
 	ended       chan struct{}
 	begun       chan struct{} // if set, a launch closes it and goes on until it is ended
 	loaded      []map[string]string
+	site        string
+}
+
+func (f *fakeControl) Fingerprint(ctx context.Context) (map[string]string, error) {
+	return new(site.Fingerprinter).Fingerprint(ctx, f.site)
 }
 
 func (f *fakeControl) Loaded(fp map[string]string) { f.loaded = append(f.loaded, fp) }
@@ -294,14 +299,14 @@ func TestRunTakesTheFingerprintBeforeItLoads(t *testing.T) {
 	require.NoError(t, os.MkdirAll(cfg.Paths.Site, 0o750))
 	change := func(text string) { require.NoError(t, os.WriteFile(file, []byte(text), 0o600)) }
 	print := func() map[string]string {
-		fp, err := site.Fingerprint(cfg.Paths.Site)
+		fp, err := new(site.Fingerprinter).Fingerprint(t.Context(), cfg.Paths.Site)
 		require.NoError(t, err)
 		return fp
 	}
 	change("# 1")
 	first := print()
 	reg := admin.NewRegistry(TokenDir(cfg))
-	ctl := &fakeControl{hubs: reg, reloaded: make(chan []string, 3), ended: make(chan struct{})}
+	ctl := &fakeControl{hubs: reg, site: cfg.Paths.Site, reloaded: make(chan []string, 3), ended: make(chan struct{})}
 	reload, loads := make(chan struct{}), 0
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
@@ -327,9 +332,10 @@ func TestRunTakesTheFingerprintBeforeItLoads(t *testing.T) {
 	again() // does not load
 	second := print()
 	again()
+	again() // the one before is over then, and the end of Run does not cut it off
 	cancel()
 	require.NoError(t, <-done)
-	require.Len(t, ctl.loaded, 2)
+	require.Len(t, ctl.loaded, 3)
 	assert.Equal(t, first, ctl.loaded[0])
 	assert.Equal(t, second, ctl.loaded[1])
 	assert.Equal(t, []string{"site.yaml"}, site.Diff(first, second))

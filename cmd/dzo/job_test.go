@@ -45,6 +45,7 @@ type jobEnv struct {
 const fakeSystemctl = `#!/bin/sh
 cd "$(dirname "$0")" || exit 1
 echo "$@" >> log
+[ -e "killed-in-$2" ] && { kill -TERM $PPID; exec sleep 60; }
 for a in "$@"; do
 	case $a in
 	show)
@@ -63,6 +64,12 @@ for a in "$@"; do
 		[ -z "$gens" ] || echo "$gens" | base64 -d > RUNTIME/running.json
 		[ -e start-fails ] && { echo failed > state; exit 1; }
 		echo active > state; exit 0 ;;
+	enable)
+		[ -e enable-fails ] && { echo no enable; exit 1; }
+		exit 0 ;;
+	disable)
+		[ -e disable-fails ] && { echo no disable; exit 1; }
+		exit 0 ;;
 	stop) [ -e stop-hangs ] && exec sleep 60; echo inactive > state; exit 0 ;;
 	daemon-reload)
 		[ -e reload-fails ] && { echo no reload; exit 1; }
@@ -301,6 +308,18 @@ func TestDeployWithNothingWaiting(t *testing.T) {
 	assert.Empty(t, e.hooked())
 	assert.Contains(t, e.unit(), "-limitFPS=77", "a restart applies the configuration")
 	assert.Equal(t, "1", e.pin())
+}
+
+// The unit of the server is read. That a timer is not on is no reason to leave the server down.
+func TestDeployWithATimerThatIsNotEnabled(t *testing.T) {
+	e := newJobEnv(t, t.TempDir())
+	e.mod("g2")
+	e.let("enable-fails", true)
+	c, errs := testCmd()
+	mods, err := new(progress).run(t.Context(), deployFunc(c, e.cfg, e.cfgPath, "x", instance.Lifecycle{UserMode: true}), jobs.Record{})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"@tools"}, mods)
+	assert.Contains(t, errs.String(), "no enable")
 }
 
 func TestDeployResumedSkipsHookAndSnapshot(t *testing.T) {

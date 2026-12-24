@@ -4,6 +4,7 @@
 package site
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +15,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// fingerprint is that of a dzo serve that knows nothing yet.
+func fingerprint(t *testing.T, dir string) (map[string]string, error) {
+	t.Helper()
+	return new(Fingerprinter).Fingerprint(t.Context(), dir)
+}
 
 func TestFingerprintDiff(t *testing.T) {
 	outside := t.TempDir()
@@ -29,7 +36,7 @@ func TestFingerprintDiff(t *testing.T) {
 
 	look := func() map[string]string {
 		t.Helper()
-		fp, err := Fingerprint(dir)
+		fp, err := fingerprint(t, dir)
 		require.NoError(t, err)
 		return fp
 	}
@@ -62,7 +69,7 @@ func TestFingerprintDiff(t *testing.T) {
 }
 
 func TestFingerprintOfADirectoryThatIsNotThere(t *testing.T) {
-	_, err := Fingerprint(filepath.Join(t.TempDir(), "nope"))
+	_, err := fingerprint(t, filepath.Join(t.TempDir(), "nope"))
 	require.ErrorIs(t, err, os.ErrNotExist)
 }
 
@@ -76,7 +83,7 @@ func TestFingerprinterReadsOnlyWhatChanged(t *testing.T) {
 	f := Fingerprinter{now: func() time.Time { return now }}
 	look := func(read int) map[string]string {
 		t.Helper()
-		fp, err := f.Fingerprint(dir)
+		fp, err := f.Fingerprint(t.Context(), dir)
 		require.NoError(t, err)
 		assert.Equal(t, read, f.read)
 		return fp
@@ -90,7 +97,7 @@ func TestFingerprinterReadsOnlyWhatChanged(t *testing.T) {
 	assert.Equal(t, []string{"a"}, Diff(first, look(1)))
 	require.NoError(t, os.Remove(filepath.Join(dir, "b")))
 	assert.NotContains(t, look(0), "b")
-	one, err := Fingerprint(dir)
+	one, err := fingerprint(t, dir)
 	require.NoError(t, err)
 	assert.Equal(t, one, look(0), "the same as without a memory")
 }
@@ -103,17 +110,102 @@ func TestFingerprintIsBounded(t *testing.T) {
 	then := time.Now().Add(-time.Hour)
 	require.NoError(t, os.Chtimes(big, then, then))
 	f := Fingerprinter{maxFiles: 2}
-	was, err := f.Fingerprint(dir)
+	was, err := f.Fingerprint(t.Context(), dir)
 	require.NoError(t, err)
 	assert.Zero(t, f.read, "size and time stand for it")
 	require.NoError(t, os.Chtimes(big, then, then.Add(time.Second)))
-	now, err := f.Fingerprint(dir)
+	now, err := f.Fingerprint(t.Context(), dir)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"big.pbo"}, Diff(was, now))
 	write(t, dir, "x/1", "")
 	write(t, dir, "x/2", "")
-	_, err = f.Fingerprint(dir)
+	_, err = f.Fingerprint(t.Context(), dir)
 	require.ErrorContains(t, err, "more than 2 files")
+}
+
+// Many large files must not hold up dzo serve. Those beyond the bound have a fingerprint of size and time, and no
+// file gets another one because of what else there is to read.
+func TestFingerprintReadsNotTooMuch(t *testing.T) {
+	dir := t.TempDir()
+	then := time.Now().Add(-time.Hour)
+	file := func(name, content string) {
+		t.Helper()
+		write(t, dir, name, content)
+		require.NoError(t, os.Chtimes(filepath.Join(dir, name), then, then))
+	}
+	file("a.pbo", "aaaaaa")
+	file("z.xml", "zz")
+	file("y.xml", "yyy")
+	now := time.Now()
+	f := Fingerprinter{maxRead: 6, now: func() time.Time { return now }}
+	look := func() map[string]string {
+		t.Helper()
+		fp, err := f.Fingerprint(t.Context(), dir)
+		require.NoError(t, err)
+		return fp
+	}
+	was := look()
+	assert.Equal(t, 2, f.read, "the smallest first, whatever their names are")
+	file("a.pbo", "bbbbbb")
+	assert.Empty(t, Diff(was, look()), "the same size and time")
+	then = then.Add(time.Second)
+	file("a.pbo", "bbbbbb")
+	assert.Equal(t, []string{"a.pbo"}, Diff(was, look()))
+
+	// All are young and read again. A new one does not push the others out.
+	was = look()
+	file("b.xml", "b")
+	file("c.xml", "cc")
+	assert.Equal(t, []string{"b.xml", "c.xml"}, Diff(was, look()))
+	was = look()
+	require.NoError(t, os.Remove(filepath.Join(dir, "z.xml")))
+	assert.Equal(t, []string{"z.xml"}, Diff(was, look()), "nor does one that goes let them in")
+	now = now.Add(time.Minute)
+	was = look()
+	assert.Empty(t, Diff(was, look()))
+	assert.Zero(t, f.read)
+}
+
+// ended is a context that ends when it was asked n times.
+type ended struct {
+	context.Context
+	n int
+}
+
+func (e *ended) Err() error {
+	if e.n--; e.n < 0 {
+		return context.Canceled
+	}
+	return nil
+}
+
+// Nobody waits any more: it stops wherever it is, and what it has read is not lost.
+func TestFingerprintEndsWithItsContext(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"a", "b", "c", "d"} {
+		write(t, dir, name, name)
+	}
+	later := time.Now().Add(time.Minute)
+	most := 0
+	for n := 0; ; n++ {
+		require.Less(t, n, 100)
+		one := Fingerprinter{now: func() time.Time { return later }}
+		fp, err := one.Fingerprint(&ended{t.Context(), n}, dir)
+		if err == nil {
+			assert.Len(t, fp, 4)
+			break
+		}
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Nil(t, fp)
+		read := one.read
+		_, err = one.Fingerprint(t.Context(), dir)
+		require.NoError(t, err)
+		if read > 0 {
+			assert.LessOrEqual(t, one.read, 4-(read-1), "the finished ones are known")
+		}
+		most = max(most, read)
+	}
+	assert.Equal(t, 4, most)
 }
 
 // A file that dzo cannot read is no reason to know nothing about the others.
@@ -128,14 +220,14 @@ func TestFingerprintWithAnUnreadableFile(t *testing.T) {
 	require.NoError(t, os.Chmod(filepath.Join(dir, "a"), 0))
 	require.NoError(t, os.Chmod(filepath.Join(dir, "d"), 0))
 	t.Cleanup(func() { _ = os.Chmod(filepath.Join(dir, "d"), 0o700) }) //nolint:gosec // fixture
-	was, err := Fingerprint(dir)
+	was, err := fingerprint(t, dir)
 	require.NoError(t, err)
 	assert.Len(t, was, 3)
-	again, err := Fingerprint(dir)
+	again, err := fingerprint(t, dir)
 	require.NoError(t, err)
 	assert.Empty(t, Diff(was, again))
 	write(t, dir, "b", "x")
-	again, err = Fingerprint(dir)
+	again, err = fingerprint(t, dir)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"b"}, Diff(was, again))
 }

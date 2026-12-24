@@ -33,6 +33,9 @@ func siteUnits(configPath string) func() (units.Options, error) {
 	}
 }
 
+// errEnded is the error of an apply that got a signal, whether or not a step has noticed.
+var errEnded = errors.New("the apply was ended by a signal before it was complete")
+
 // withResult runs the sync of the service that dzo serve starts for an apply (control.Control.Apply), and writes
 // its result to a file. Neither the output nor the error has a secret. A signal, which also is the time limit of
 // the service, ends the sync, and its result says so.
@@ -49,7 +52,11 @@ func withResult(cmd *cobra.Command, configPath, file string, sync func() error) 
 	log := &jobLog{out: io.MultiWriter(cmd.OutOrStdout(), &output), scrub: scrub}
 	cmd.SetOut(log)
 	cmd.SetErr(log)
-	if err = sync(); err != nil {
+	err = sync()
+	if ctx.Err() != nil {
+		err = errors.Join(err, errEnded)
+	}
+	if err != nil {
 		err = &scrubbed{scrub(err.Error()), err}
 		_, _ = fmt.Fprintf(&output, "error: %v\n", err) // a buffer takes everything
 	}
