@@ -305,17 +305,6 @@ effect until the next ``dzo instance apply`` or ``dzo units sync``. So the resta
 The ``text`` is not in the service: the restart reads it when it starts. The timer fires with an accuracy of one
 second.
 
-.. _applying:
-
-Applying a change
------------------
-
-``dzo instance apply`` and ``dzo units sync`` write the units and the timers, then tell systemd to read them. Then
-they run ``systemctl --user reload dzo-serve.service`` if ``dzo serve`` runs, so it reads the site again. They do
-this also when no unit changed, because the site can have changed. A restart job does the same when it writes the
-units. If the reload fails, dzo prints a warning and the command continues. ``--dry-run`` does not reload.
-HTTPS for the web interface and the API, certificate renewal and port 443 are in :ref:`web-https`.
-
 For a one-off restart ("today at 18:30"), run ``dzo restart <name>`` at that time, for example with
 ``systemd-run --user --on-calendar='2026-12-24 18:30' dzo restart <name>``. Give the full date: a
 time alone (``18:30``) repeats every day. The countdown begins at that time. The web interface cannot schedule restarts yet.
@@ -325,6 +314,18 @@ restart does not test the render first. If the render fails, the server stays do
 mission is not changed, and Discord reports the failed render. So after a change to the site
 repository, run ``dzo instance render <name> --dry-run`` while the server still runs, before the
 next restart.
+
+.. _applying:
+
+Applying a change
+-----------------
+
+``dzo instance apply`` and ``dzo units sync`` write the units and the timers, then tell systemd to read them. Then
+they run ``systemctl --user reload dzo-serve.service`` if ``dzo serve`` runs, so it reads the site again. They do
+this also when no unit changed, because the site can have changed. A restart job does the same when it writes the
+units. If the reload fails, dzo prints a warning and the command continues. ``--dry-run`` does not reload.
+
+HTTPS for the web interface and the API, certificate renewal and port 443 are in :ref:`web-https`.
 
 Health checks and crash loops
 -----------------------------

@@ -35,6 +35,7 @@ func TestSyncReloadsServe(t *testing.T) {
 	sync("instance", "apply", "x")
 	assert.Equal(t, 2, reloads())
 	calls := e.calls()[before:]
+	require.Contains(t, calls, "daemon-reload")
 	assert.Less(t, strings.Index(calls, "daemon-reload"), strings.Index(calls, "reload dzo-serve.service"))
 
 	sync("units", "sync", "--dry-run")

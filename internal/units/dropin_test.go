@@ -4,10 +4,12 @@
 package units
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -78,13 +80,13 @@ func TestMaintenanceDropIn(t *testing.T) {
 			assert.NoDirExists(t, filepath.Join(e.opts.Cfg.Paths.Instances, "y"), "its data directory is for dzo instance create")
 		})
 	}
-	t.Run("a percent sign is one for systemd too", func(t *testing.T) {
+	t.Run("a percent sign is one for systemd too and a space needs no quotes", func(t *testing.T) {
 		e := newEnv(t)
-		e.opts.Cfg.Paths.DB = filepath.Join(e.data, "db%h")
+		e.opts.Cfg.Paths.DB = filepath.Join(e.data, "my db%h")
 		e.sync(false)
 		b, err := os.ReadFile(e.dropIn("x"))
 		require.NoError(t, err)
-		assert.Contains(t, string(b), "\nConditionPathExists=!"+e.data+"/db%%h/maintenance/x.json\n")
+		assert.Contains(t, string(b), "\nConditionPathExists=!"+e.data+"/my db%%h/maintenance/x.json\n")
 	})
 	t.Run("a dry run only says it", func(t *testing.T) {
 		e := newEnv(t)
@@ -136,6 +138,27 @@ func TestDropInDoesNotTouchAHeldUnit(t *testing.T) {
 	calls = len(e.calls())
 	e.sync(false)
 	assert.Contains(t, e.calls()[calls], "daemon-reload", "for a removed drop-in too")
+}
+
+// instance remove takes no lock, so a file can go between the look at it and its removal.
+func TestAStaleUnitThatIsGoneAlready(t *testing.T) {
+	e := newEnv(t)
+	e.sync(false)
+	stale := filepath.Join(e.data, "u", "dzo-gone.timer")
+	require.NoError(t, syscall.Mkfifo(stale, 0o600)) // the sync waits for its content
+	removed := make(chan error, 1)
+	go func() {
+		f, err := os.OpenFile(stale, os.O_WRONLY, 0)
+		if err == nil {
+			_, err = f.WriteString(Header)
+			err = errors.Join(err, os.Remove(stale), f.Close())
+		}
+		removed <- err
+	}()
+	res := e.sync(false)
+	require.NoError(t, <-removed)
+	assert.Equal(t, []string{stale}, res.Removed)
+	assert.Contains(t, strings.Join(e.calls(), "\n"), "disable --now dzo-gone.timer")
 }
 
 func TestParallelSyncs(t *testing.T) {

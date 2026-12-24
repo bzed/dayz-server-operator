@@ -94,9 +94,13 @@ func TestPutBackWithARecordThatBringsTheUpdate(t *testing.T) {
 	e.localMod("tools", "g2") // installed after the unit was written, before its record
 	require.NoError(t, writeGens(gensFile(e.inst("x").Paths.Runtime), GensOf(e.inst("x"))))
 	require.Contains(t, e.unit(), "/tools/g1:")
-	e.failReloads(2)
+	e.failReloads(4)
+	for range 2 { // the first one writes the record again
+		_, err := PutBack(t.Context(), e.opts, e.lc, "x", "")
+		require.ErrorContains(t, err, "daemon-reload")
+	}
 	_, err := PutBack(t.Context(), e.opts, e.lc, "x", "")
-	require.ErrorContains(t, err, "daemon-reload")
+	require.NoError(t, err)
 }
 
 func TestPutBackTheBuild(t *testing.T) {

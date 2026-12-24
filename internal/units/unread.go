@@ -61,16 +61,25 @@ func mayHold(o Options, name string) ([]Gens, error) {
 				return nil, err
 			}
 		}
-		if ok && !slices.ContainsFunc(out, func(h Gens) bool { return h.Build == g.Build && maps.Equal(h.Mods, g.Mods) }) {
-			out = append(out, g)
+		if ok {
+			out = addGens(out, g)
 		}
 	}
 	return out, nil
 }
 
+// addGens appends g, unless it is there already.
+func addGens(list []Gens, g Gens) []Gens {
+	if slices.ContainsFunc(list, func(h Gens) bool { return h.Build == g.Build && maps.Equal(h.Mods, g.Mods) }) {
+		return list
+	}
+	return append(list, g)
+}
+
 // markUnread notes that systemd has to read the unit of an instance. It comes before the change of the
-// unit, and goes with clearUnread.
-func markUnread(o Options, name string) error {
+// unit, and goes with clearUnread. also are generations that systemd may have too, although no unit on disk
+// names them.
+func markUnread(o Options, name string, also ...Gens) error {
 	runtime := o.runtime(name)
 	if err := ensureRuntime(filepath.Dir(runtime), runtime); err != nil {
 		return err
@@ -79,6 +88,9 @@ func markUnread(o Options, name string) error {
 	if err != nil {
 		// Not known what systemd has: a mark that says so, which no reader can take for "nothing".
 		return writeAtomic(unreadFile(runtime), []byte("unknown\n"), 0o640)
+	}
+	for _, g := range also {
+		old = addGens(old, g)
 	}
 	b, err := json.Marshal(old)
 	if err != nil {

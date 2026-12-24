@@ -524,7 +524,7 @@ func Sync(ctx context.Context, o Options, tree *site.Tree, lc instance.Lifecycle
 						return res, err
 					}
 				}
-				if err := os.Remove(p); err != nil {
+				if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
 					return res, err
 				}
 			}

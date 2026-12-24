@@ -80,7 +80,11 @@ func PutBack(ctx context.Context, o Options, lc instance.Lifecycle, name, build 
 		// The record comes before the reload: as long as it names the update, nothing is pending, and the
 		// next sync writes the update again. A failed write of the mark or of the record keeps no server
 		// down whose unit is right and read.
-		path, notes, err := writeUnitAt(o, name, &want)
+		var before []Gens
+		if ok { // the next call cannot read them in the record any more
+			before = append(before, applied)
+		}
+		path, notes, err := writeUnitAt(o, name, &want, before...)
 		if err != nil {
 			return res, err
 		}
@@ -138,8 +142,9 @@ func unitGens(o Options, name string) (Gens, bool) {
 }
 
 // writeUnitAt writes the unit of an instance with the generations of g, and returns its path. Mods that
-// are not in the list of the site any more are left out, also of g. A mark that cannot be written is a warning.
-func writeUnitAt(o Options, name string, g *Gens) (path string, warnings []string, err error) {
+// are not in the list of the site any more are left out, also of g. A mark that cannot be written is a warning;
+// also is for it, see markUnread.
+func writeUnitAt(o Options, name string, g *Gens, also ...Gens) (path string, warnings []string, err error) {
 	tree, err := site.LoadTree(o.Cfg.Paths.Site)
 	if err != nil {
 		return "", nil, err
@@ -160,7 +165,7 @@ func writeUnitAt(o Options, name string, g *Gens) (path string, warnings []strin
 	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 		return "", nil, err
 	}
-	if err := markUnread(o, name); err != nil {
+	if err := markUnread(o, name, also...); err != nil {
 		warnings = append(warnings, "the mark for daemon-reload: "+err.Error())
 	}
 	if err := writeAtomic(path, []byte(f.Content), 0o644); err != nil { //nolint:gosec // unit files are read by systemd
