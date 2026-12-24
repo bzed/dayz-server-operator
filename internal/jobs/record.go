@@ -109,6 +109,9 @@ type Request struct {
 // Record is the state of the last job of a server.
 type Record struct {
 	Request
+	// LaunchID is the id the process of the job was launched with. It differs from ID after a stop
+	// has taken the job over, and is how a process that systemd started again finds its record.
+	LaunchID  string    `json:"launch_id,omitempty"`
 	PrevBuild string    `json:"prev_build,omitempty"`
 	Began     time.Time `json:"began,omitzero"`
 	LockAt    time.Time `json:"lock_at,omitzero"`

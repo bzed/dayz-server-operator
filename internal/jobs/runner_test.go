@@ -1,0 +1,840 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package jobs_test
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/bzed/dayz-server-operator/internal/instance"
+	"github.com/bzed/dayz-server-operator/internal/jobs"
+	"github.com/bzed/dayz-server-operator/internal/notify"
+)
+
+var errBoom = errors.New("boom")
+
+func TestRestartRunsThroughAllPhases(t *testing.T) {
+	b := newBench(t)
+	id := b.ask(jobs.KindRestart, func(r *jobs.Request) { r.Check = true })
+	r := b.run(id)
+
+	assert.Equal(t, []jobs.Phase{
+		jobs.PhaseChecking, jobs.PhaseAnnouncing, jobs.PhaseLocked, jobs.PhaseKicked, jobs.PhaseStopping,
+		jobs.PhaseDeploying, jobs.PhaseStarting, jobs.PhaseDone,
+	}, b.phases)
+	assert.Equal(t, []string{"check", "stop", "down", "start"}, b.did())
+	assert.Contains(t, b.said(), "#lock")
+	assert.Contains(t, b.said(), "#kick -1")
+	assert.NotContains(t, b.said(), "#unlock")
+	assert.Equal(t, r.DownAt.Add(-2*time.Minute), r.LockAt)
+	assert.Equal(t, r.DownAt.Add(-time.Minute), r.KickAt)
+	assert.Equal(t, "boot", r.BootID)
+	assert.False(t, r.Began.IsZero())
+	assert.Empty(t, r.Error+r.Note+r.EndedBy)
+	assert.False(t, b.marked())
+	_, err := b.store.PeekRequest(id)
+	require.Error(t, err, "the request is taken")
+
+	h := b.history()
+	require.Len(t, h, 1)
+	assert.GreaterOrEqual(t, h[0].Seconds, 4*60)
+	h[0].Seconds, h[0].Time = 0, time.Time{}
+	assert.Equal(t, jobs.Entry{ID: id, Kind: jobs.KindRestart, Reason: jobs.ReasonManual, Actor: "anna", Source: "cli", Result: jobs.PhaseDone}, h[0])
+}
+
+func TestRestartOfAServerThatIsDown(t *testing.T) {
+	for _, check := range []bool{false, true} {
+		b := newBench(t)
+		b.setState("failed")
+		b.run(b.ask(jobs.KindRestart, func(r *jobs.Request) { r.Check = check }))
+		want := []jobs.Phase{jobs.PhaseStopping, jobs.PhaseDeploying, jobs.PhaseStarting, jobs.PhaseDone}
+		if check {
+			want = append([]jobs.Phase{jobs.PhaseChecking}, want...)
+		}
+		assert.Equal(t, want, b.phases)
+		assert.Empty(t, b.said())
+		assert.Empty(t, b.sent(notify.KindRestartStarted), "there was no countdown")
+	}
+}
+
+func TestRestartWithoutRCon(t *testing.T) {
+	b := newBench(t)
+	b.dial = func(context.Context) (instance.Commander, error) { return nil, errBoom }
+	r := b.run(b.ask(jobs.KindRestart, nil))
+	assert.Equal(t, jobs.PhaseDone, r.Phase)
+	assert.Equal(t, "RCon was not reachable, no announcement", r.Note)
+	assert.Equal(t, at, b.entered[jobs.PhaseStopping], "at once")
+	assert.Equal(t, []string{"stop", "down", "start"}, b.did())
+}
+
+func TestStopWritesTheMarkAfterTheStop(t *testing.T) {
+	b := newBench(t)
+	b.onStop = func(context.Context) error {
+		assert.False(t, b.marked())
+		return nil
+	}
+	r := b.run(b.ask(jobs.KindStop, func(r *jobs.Request) { r.Text = "disk" }))
+	assert.Equal(t, jobs.PhaseDone, r.Phase)
+	assert.Equal(t, []string{"stop"}, b.did())
+	assert.Contains(t, b.said(), "shutdown", "the players hear that the server does not come back")
+	assert.NotContains(t, b.said(), "restart")
+	m, found, err := b.store.Mark("x")
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.False(t, m.Since.IsZero())
+	m.Since = time.Time{}
+	assert.Equal(t, jobs.Mark{By: "anna", Message: "disk", BootID: "boot", StartAfterReboot: true}, m)
+	assert.Len(t, b.history(), 1)
+}
+
+func TestStopThatCannotWriteTheMarkSaysSo(t *testing.T) {
+	b := newBench(t)
+	require.NoError(t, os.MkdirAll(b.store.Dir, 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(b.store.Dir, "maintenance"), nil, 0o600))
+	r := b.run(b.ask(jobs.KindStop, nil))
+	assert.Equal(t, jobs.PhaseDone, r.Phase)
+	assert.Contains(t, r.Note, "not marked")
+}
+
+func TestStartInstallsUpdatesAndClearsTheMark(t *testing.T) { // F16
+	b := newBench(t)
+	b.setState("inactive")
+	require.NoError(t, b.store.SetMark("x", jobs.Mark{By: "bob"}))
+	b.onStart = func(context.Context) error {
+		assert.False(t, b.marked(), "systemd does not start a server with a mark")
+		return nil
+	}
+	b.onDown = func(context.Context, jobs.Record, func(string) bool, func(string) error) ([]string, error) {
+		return []string{"VPP"}, nil
+	}
+	r := b.run(b.ask(jobs.KindStart, nil))
+	assert.Equal(t, jobs.PhaseDone, r.Phase)
+	assert.Equal(t, []string{"VPP"}, r.Installed)
+	assert.Equal(t, []string{"VPP"}, b.history()[0].Mods)
+	assert.Equal(t, []string{"down", "start"}, b.did())
+	assert.Empty(t, b.said())
+}
+
+func TestStartOfARunningServer(t *testing.T) {
+	for _, state := range []string{"active", "activating"} {
+		b := newBench(t)
+		b.setState(state)
+		require.NoError(t, b.store.SetMark("x", jobs.Mark{}))
+		r := b.run(b.ask(jobs.KindStart, func(r *jobs.Request) { r.Check = true }))
+		assert.Equal(t, jobs.PhaseDone, r.Phase)
+		assert.Equal(t, "was already running", r.Note)
+		assert.Empty(t, b.did())
+		assert.Empty(t, b.said())
+		assert.False(t, b.marked(), "a mark on a running server is void")
+		assert.Len(t, b.history(), 1)
+	}
+}
+
+// systemd skips the start of a server that has a mark, and reports success.
+func TestStartThatSystemdSkippedFails(t *testing.T) {
+	b := newBench(t)
+	b.setState("inactive")
+	b.runner.Server = skippingServer{fakeServer{b}}
+	r := b.run(b.ask(jobs.KindStart, nil))
+	assert.Equal(t, jobs.PhaseFailed, r.Phase)
+	assert.Contains(t, r.Error, "inactive after the start")
+}
+
+type skippingServer struct{ fakeServer }
+
+func (skippingServer) Start(context.Context, string) error { return nil }
+
+func TestStartThatFails(t *testing.T) {
+	b := newBench(t)
+	b.onStart = func(context.Context) error { return errBoom }
+	r := b.run(b.ask(jobs.KindRestart, nil))
+	assert.Equal(t, jobs.PhaseFailed, r.Phase)
+	assert.Contains(t, r.Error, "boom")
+	assert.Len(t, b.sent(notify.KindJobFailed), 1)
+}
+
+func TestResumeFromEveryPhase(t *testing.T) {
+	const down = "inactive"
+	countdown := []string{"stop", "down", "start"}
+	for _, tc := range []struct {
+		phase      jobs.Phase
+		state      string
+		calls      []string
+		lock, kick bool
+	}{
+		{phase: jobs.PhaseChecking, state: "active", calls: []string{"check", "stop", "down", "start"}, lock: true, kick: true},
+		{phase: jobs.PhaseAnnouncing, state: "active", calls: countdown, lock: true, kick: true},
+		{phase: jobs.PhaseLocked, state: "active", calls: countdown, kick: true},
+		{phase: jobs.PhaseKicked, state: "active", calls: countdown},
+		{phase: jobs.PhaseLocked, state: down, calls: countdown},
+		{phase: jobs.PhaseStopping, state: "active", calls: countdown},
+		{phase: jobs.PhaseStopping, state: down, calls: countdown},
+		{phase: jobs.PhaseDeploying, state: down, calls: []string{"down", "start"}},
+		{phase: jobs.PhaseStarting, state: down, calls: []string{"start"}},
+		{phase: jobs.PhaseStarting, state: "activating", calls: []string{"start"}},
+	} {
+		t.Run(string(tc.phase)+" "+tc.state, func(t *testing.T) {
+			b := newBench(t)
+			b.setState(tc.state)
+			id := jobs.NewID()
+			rec := jobs.Record{
+				Request: jobs.Request{
+					ID: id, Instance: "x", Kind: jobs.KindRestart, Reason: jobs.ReasonManual,
+					Timeline: jobs.Timeline{Minutes: 30, Lock: 2, Kick: 1},
+				},
+				Began: at.Add(-27 * time.Minute), Phase: tc.phase,
+			}
+			if tc.phase != jobs.PhaseChecking {
+				rec.DownAt = at.Add(3 * time.Minute)
+				rec.LockAt, rec.KickAt = at.Add(time.Minute), at.Add(2*time.Minute)
+			}
+			require.NoError(t, b.store.Save(rec))
+			r := b.run(id)
+
+			assert.Equal(t, jobs.PhaseDone, r.Phase)
+			assert.Equal(t, tc.calls, b.did())
+			assert.Equal(t, tc.lock, strings.Contains(b.said(), "#lock"), b.said())
+			assert.Equal(t, tc.kick, strings.Contains(b.said(), "#kick -1"), b.said())
+			if tc.phase != jobs.PhaseChecking {
+				assert.Equal(t, rec.DownAt, r.DownAt, "the announced time stays")
+				assert.Empty(t, b.sent(notify.KindRestartStarted), "sent already")
+				if tc.state == "active" && tc.phase != jobs.PhaseStopping {
+					assert.Equal(t, rec.DownAt, b.entered[jobs.PhaseStopping])
+				}
+			}
+			assert.Len(t, b.history(), 1)
+		})
+	}
+}
+
+// A countdown that the players know of goes on to the announced time, also without RCon.
+func TestResumeWithoutRConKeepsTheTime(t *testing.T) {
+	b := newBench(t)
+	b.dial = func(context.Context) (instance.Commander, error) { return nil, errBoom }
+	id := jobs.NewID()
+	require.NoError(t, b.store.Save(jobs.Record{
+		Request: jobs.Request{ID: id, Instance: "x", Kind: jobs.KindRestart, Timeline: jobs.Timeline{Minutes: 30}},
+		Phase:   jobs.PhaseAnnouncing, DownAt: at.Add(3 * time.Minute),
+	}))
+	b.run(id)
+	assert.Equal(t, at.Add(3*time.Minute), b.entered[jobs.PhaseStopping])
+}
+
+func TestResumeSkipsFinishedPoints(t *testing.T) {
+	b := newBench(t)
+	b.setState("inactive")
+	id := jobs.NewID()
+	require.NoError(t, b.store.Save(jobs.Record{
+		Request: jobs.Request{ID: id, Instance: "x", Kind: jobs.KindRestart},
+		Phase:   jobs.PhaseDeploying, Points: []string{"pre_update", "snapshot"},
+	}))
+	b.onDown = func(_ context.Context, _ jobs.Record, done func(string) bool, finish func(string) error) ([]string, error) {
+		assert.True(t, done("pre_update"))
+		assert.True(t, done("snapshot"))
+		assert.False(t, done("units"))
+		require.NoError(t, finish("units"))
+		assert.True(t, done("units"))
+		saved, _, _ := b.store.Load("x")
+		assert.Equal(t, []string{"pre_update", "snapshot", "units"}, saved.Points, "saved at once")
+		return nil, nil
+	}
+	b.run(id)
+	assert.Equal(t, []string{"down", "start"}, b.did())
+}
+
+func TestResumeOfAnEndedJobAddsWhatIsMissing(t *testing.T) {
+	b := newBench(t)
+	id := jobs.NewID()
+	require.NoError(t, b.store.Save(jobs.Record{
+		Request: jobs.Request{ID: id, Instance: "x", Kind: jobs.KindRestart}, Phase: jobs.PhaseFailed, Error: "e",
+	}))
+	for range 2 {
+		b.run(id)
+		assert.Empty(t, b.did())
+		assert.Len(t, b.history(), 1)
+		assert.Len(t, b.sent(notify.KindJobFailed), 1)
+	}
+}
+
+// The process died between saving the record and removing the request.
+func TestResumeWithTheRequestStillThere(t *testing.T) {
+	b := newBench(t)
+	id := b.ask(jobs.KindRestart, nil)
+	req, err := b.store.PeekRequest(id)
+	require.NoError(t, err)
+	require.NoError(t, b.store.Save(jobs.Record{Request: req, Phase: jobs.PhaseStarting}))
+	b.run(id)
+	assert.Equal(t, []string{"start"}, b.did())
+	_, err = b.store.PeekRequest(id)
+	require.Error(t, err)
+}
+
+func TestResumeWithoutRecordAndRequestTouchesNothing(t *testing.T) {
+	other := jobs.Record{Request: jobs.Request{ID: jobs.NewID(), Instance: "x", Kind: jobs.KindRestart}, Phase: jobs.PhaseStopping}
+	broken := other
+	broken.Phase = "resting"
+	for name, tc := range map[string]struct {
+		rec *jobs.Record
+		id  string
+	}{
+		"nothing":       {nil, jobs.NewID()},
+		"other job":     {&other, jobs.NewID()},
+		"no id":         {&other, ""},
+		"unknown phase": {&broken, broken.ID},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newBench(t)
+			if tc.rec != nil {
+				require.NoError(t, b.store.Save(*tc.rec))
+			}
+			_, err := b.runner.Run(t.Context(), "x", tc.id)
+			require.Error(t, err)
+			assert.Empty(t, b.did())
+			assert.Empty(t, b.said())
+			assert.Empty(t, b.history())
+			if tc.rec != nil {
+				got, _, err := b.store.Load("x")
+				require.NoError(t, err)
+				assert.Equal(t, *tc.rec, got)
+			}
+		})
+	}
+}
+
+func TestResumeOfABadRequestTouchesNothing(t *testing.T) {
+	for _, change := range []func(*jobs.Request){
+		func(r *jobs.Request) { r.Instance = "y" },
+		func(r *jobs.Request) { r.Kind = "wipe" },
+		func(r *jobs.Request) { r.Kick = 9 },
+	} {
+		b := newBench(t)
+		_, err := b.runner.Run(t.Context(), "x", b.ask(jobs.KindRestart, change))
+		require.Error(t, err)
+		assert.Empty(t, b.did())
+		assert.Empty(t, b.said())
+	}
+}
+
+func TestFailedDownStartsUnchanged(t *testing.T) {
+	b := newBench(t)
+	b.onDown = func(context.Context, jobs.Record, func(string) bool, func(string) error) ([]string, error) {
+		return nil, errBoom
+	}
+	r := b.run(b.ask(jobs.KindRestart, nil))
+	assert.Equal(t, jobs.PhaseFailed, r.Phase)
+	assert.Equal(t, "boom", r.Error)
+	assert.Equal(t, []string{"stop", "down", "start"}, b.did())
+	assert.Len(t, b.sent(notify.KindJobFailed), 1)
+	assert.Equal(t, "boom", b.history()[0].Error)
+}
+
+func TestFailedCheckChangesNothing(t *testing.T) {
+	b := newBench(t)
+	b.onCheck = func(context.Context) error { return errBoom }
+	r := b.run(b.ask(jobs.KindRestart, func(r *jobs.Request) { r.Check = true }))
+	assert.Equal(t, jobs.PhaseFailed, r.Phase)
+	assert.Contains(t, r.Error, "boom")
+	assert.Equal(t, []string{"check"}, b.did())
+	assert.Empty(t, b.said())
+	assert.Empty(t, b.sent(notify.KindRestartStarted))
+}
+
+func TestCheckTimeDoesNotShortenTheCountdown(t *testing.T) {
+	b := newBench(t)
+	var checked time.Time
+	b.onCheck = func(ctx context.Context) error {
+		err := b.clk.wait(ctx, 4*time.Minute)
+		checked = b.clk.Now()
+		return err
+	}
+	r := b.run(b.ask(jobs.KindRestart, func(r *jobs.Request) { r.Check, r.Minutes = true, 10 }))
+	require.GreaterOrEqual(t, checked.Sub(at), 4*time.Minute)
+	assert.GreaterOrEqual(t, b.entered[jobs.PhaseAnnouncing], checked)
+	assert.Equal(t, b.entered[jobs.PhaseAnnouncing].Add(10*time.Minute), r.DownAt)
+	assert.Contains(t, b.said(), "say -1 Server restart in 9 minutes")
+}
+
+// A server whose state is not known may run: nothing is installed below it.
+func TestUnknownStateIsNotDown(t *testing.T) {
+	for _, kind := range []jobs.Kind{jobs.KindRestart, jobs.KindStart} {
+		b := newBench(t)
+		b.stateErr = errBoom
+		r := b.run(b.ask(kind, nil))
+		assert.Equal(t, jobs.PhaseFailed, r.Phase)
+		assert.Contains(t, r.Error, "nothing was installed")
+		assert.NotContains(t, b.did(), "down")
+		assert.Contains(t, b.did(), "start", "and it is not left down")
+		assert.Equal(t, kind == jobs.KindRestart, strings.Contains(b.said(), "#lock"), "announced as for a running server")
+	}
+}
+
+func TestAStopThatFails(t *testing.T) {
+	b := newBench(t)
+	b.onStop = func(context.Context) error { return errBoom }
+	r := b.run(b.ask(jobs.KindRestart, nil))
+	assert.Equal(t, jobs.PhaseFailed, r.Phase)
+	assert.Contains(t, r.Error, "boom")
+	assert.Equal(t, []string{"stop", "start"}, b.did(), "nothing is installed below a running server")
+	assert.True(t, strings.HasSuffix(b.said(), "#unlock"), "it runs on, so the players can come back: %s", b.said())
+
+	b = newBench(t)
+	b.onStop = func(context.Context) error { return errBoom }
+	r = b.run(b.ask(jobs.KindStop, nil))
+	assert.Equal(t, jobs.PhaseFailed, r.Phase)
+	assert.Equal(t, []string{"stop"}, b.did())
+	assert.True(t, strings.HasSuffix(b.said(), "#unlock"))
+	assert.False(t, b.marked())
+
+	// systemctl failed, but the server is down: that is what was wanted.
+	b = newBench(t)
+	b.onStop = func(context.Context) error { b.setState("failed"); return errBoom }
+	r = b.run(b.ask(jobs.KindStop, nil))
+	assert.Equal(t, jobs.PhaseDone, r.Phase)
+	assert.True(t, b.marked())
+}
+
+var allPhases = []jobs.Phase{
+	jobs.PhaseChecking, jobs.PhaseAnnouncing, jobs.PhaseLocked, jobs.PhaseKicked, jobs.PhaseStopping,
+	jobs.PhaseDeploying, jobs.PhaseStarting,
+}
+
+func TestCancelInEachPhase(t *testing.T) {
+	for _, phase := range allPhases {
+		t.Run(string(phase), func(t *testing.T) {
+			b := newBench(t)
+			id := b.ask(jobs.KindRestart, func(r *jobs.Request) { r.Check = true })
+			b.at[phase] = func() { b.cancel(id) }
+			r := b.run(id)
+			assert.NoFileExists(t, filepath.Join(b.store.Dir, "jobs", "x.control"))
+			require.Len(t, b.history(), 1)
+			if !(jobs.Record{Phase: phase}).CountingDown() {
+				assert.Equal(t, jobs.PhaseDone, r.Phase)
+				assert.Empty(t, r.EndedBy)
+				assert.Equal(t, []string{"check", "stop", "down", "start"}, b.did())
+				assert.Contains(t, strings.Join(b.logged, "\n"), "too late to cancel")
+				return
+			}
+			assert.Equal(t, jobs.PhaseCancelled, r.Phase)
+			assert.Equal(t, "bob", r.EndedBy)
+			assert.Equal(t, "bob", b.history()[0].EndedBy)
+			assert.Equal(t, []string{"check"}, b.did())
+			assert.Equal(t, phase != jobs.PhaseChecking, strings.HasSuffix(b.said(), "The restart was cancelled|#unlock"), b.said())
+			assert.Empty(t, b.sent(notify.KindJobFailed))
+		})
+	}
+}
+
+func TestCancelWrittenWhileTheJobWasDead(t *testing.T) {
+	b := newBench(t)
+	id := jobs.NewID()
+	require.NoError(t, b.store.Save(jobs.Record{
+		Request: jobs.Request{ID: id, Instance: "x", Kind: jobs.KindRestart, Timeline: jobs.Timeline{Minutes: 30, Lock: 7, Kick: 3}},
+		Phase:   jobs.PhaseLocked, DownAt: at.Add(-time.Minute), // everything is overdue
+	}))
+	b.cancel(id)
+	r := b.run(id)
+	assert.Equal(t, jobs.PhaseCancelled, r.Phase)
+	assert.Equal(t, "say -1 The restart was cancelled|#unlock", b.said())
+	assert.Empty(t, b.did())
+}
+
+// The launcher answers before the job has begun, so a cancel can be there first.
+func TestCancelBeforeTheJobBegan(t *testing.T) {
+	b := newBench(t)
+	id := b.ask(jobs.KindRestart, nil)
+	b.cancel(id)
+	assert.Equal(t, jobs.PhaseCancelled, b.run(id).Phase)
+
+	b.cancel(id) // an old one
+	assert.Equal(t, jobs.PhaseDone, b.run(b.ask(jobs.KindRestart, nil)).Phase)
+}
+
+func TestCancelThatCannotUnlockSaysSo(t *testing.T) {
+	b := newBench(t)
+	b.cmdErr["#unlock"] = errBoom
+	id := b.ask(jobs.KindRestart, nil)
+	b.at[jobs.PhaseLocked] = func() { b.cancel(id) }
+	r := b.run(id)
+	assert.Equal(t, jobs.PhaseCancelled, r.Phase)
+	assert.Equal(t, "bob", r.EndedBy)
+	assert.Contains(t, r.Error, "may still be locked")
+	assert.Contains(t, b.history()[0].Error, "may still be locked")
+}
+
+func TestStopTakesOverInEachPhase(t *testing.T) {
+	for _, phase := range allPhases {
+		t.Run(string(phase), func(t *testing.T) {
+			b := newBench(t)
+			id := b.ask(jobs.KindRestart, func(r *jobs.Request) { r.Check = true })
+			var stop jobs.Request
+			var before, asked time.Time // the control was written in between
+			downEnded := false
+			b.at[phase] = func() { before = b.clk.Now(); stop = b.takeOver(id); asked = b.clk.Now() }
+			b.onDown = func(ctx context.Context, _ jobs.Record, _ func(string) bool, _ func(string) error) ([]string, error) {
+				err := b.clk.wait(ctx, 5*time.Second)
+				downEnded = err == nil
+				return nil, err
+			}
+			r := b.run(id)
+
+			assert.Equal(t, jobs.PhaseDone, r.Phase)
+			assert.Equal(t, stop, r.Request)
+			assert.Equal(t, id, r.LaunchID)
+			assert.True(t, b.marked())
+			assert.NoFileExists(t, filepath.Join(b.store.Dir, "jobs", "x.control"))
+			h := b.history()
+			require.Len(t, h, 2)
+			assert.Equal(t, stop.ID, h[0].ID)
+			assert.Equal(t, jobs.PhaseDone, h[0].Result)
+			assert.Equal(t, id, h[1].ID)
+			assert.Equal(t, jobs.PhaseCancelled, h[1].Result)
+			assert.Equal(t, "bob", h[1].EndedBy)
+
+			calls := strings.Join(b.did(), " ")
+			switch phase {
+			case jobs.PhaseStopping:
+				assert.Equal(t, "check stop", calls)
+			case jobs.PhaseDeploying:
+				assert.Equal(t, "check stop down stop", calls)
+				assert.True(t, downEnded, "a half finished installation is worse than a late stop")
+			case jobs.PhaseStarting:
+				assert.Equal(t, "check stop down start stop", calls)
+				assert.LessOrEqual(t, b.entered[jobs.PhaseStopping].Sub(asked), 3*time.Second, "the boot is not waited for")
+			default:
+				assert.Equal(t, "check stop", calls)
+				assert.WithinRange(t, r.DownAt, before.Add(2*time.Minute), asked.Add(2*time.Minute+3*time.Second))
+				assert.Equal(t, r.DownAt, b.entered[jobs.PhaseStopping])
+				assert.Contains(t, b.said(), "say -1 disk in 1 minute")
+				assert.NotContains(t, b.said(), "#unlock")
+			}
+		})
+	}
+}
+
+// A start that does not react to its context, as a hanging systemctl, must not hold up the stop.
+func TestStopDuringAStartThatHangs(t *testing.T) {
+	b := newBench(t)
+	b.setState("inactive")
+	release := make(chan struct{})
+	b.onStart = func(context.Context) error { <-release; return errBoom }
+	id := b.ask(jobs.KindStart, nil)
+	b.at[jobs.PhaseStarting] = func() { b.takeOver(id) }
+	r := b.run(id)
+	close(release)
+	assert.Equal(t, jobs.KindStop, r.Kind)
+	assert.Equal(t, jobs.PhaseDone, r.Phase)
+	assert.True(t, b.marked())
+}
+
+// systemd starts the job again with the id it was launched with, not with the one of the stop.
+func TestStopSurvivesACrashAfterTheTakeover(t *testing.T) {
+	for _, phase := range allPhases[1:] {
+		b := newBench(t)
+		launched := jobs.NewID()
+		if phase == jobs.PhaseDeploying || phase == jobs.PhaseStarting {
+			b.setState("inactive")
+		}
+		require.NoError(t, b.store.Save(jobs.Record{
+			Request: jobs.Request{ID: jobs.NewID(), Instance: "x", Kind: jobs.KindStop}, LaunchID: launched,
+			Phase: phase, DownAt: at,
+		}))
+		r := b.run(launched)
+		assert.Equal(t, jobs.PhaseDone, r.Phase, phase)
+		assert.Equal(t, []string{"stop"}, b.did(), phase)
+		assert.True(t, b.marked(), phase)
+	}
+}
+
+func TestStopControlStaysUntilTheRecordHasIt(t *testing.T) {
+	b := newBench(t)
+	id := b.ask(jobs.KindRestart, nil)
+	b.onStop = func(ctx context.Context) error {
+		stop := b.takeOver(id)
+		for ctx.Err() == nil {
+			_, serr := os.Stat(filepath.Join(b.store.Dir, "jobs", "x.control"))
+			if serr == nil {
+				continue
+			}
+			r, _, _ := b.store.Load("x")
+			assert.Equal(t, stop.ID, r.ID, "a crash here would lose the stop")
+			break
+		}
+		return ctx.Err()
+	}
+	b.run(id)
+	assert.Equal(t, []string{"stop"}, b.did())
+}
+
+func TestStopControlThatIsNoStopIsIgnored(t *testing.T) {
+	b := newBench(t)
+	id := b.ask(jobs.KindRestart, nil)
+	b.at[jobs.PhaseAnnouncing] = func() {
+		require.NoError(t, b.store.PutControl("x", jobs.Control{JobID: id, Stop: &jobs.Request{ID: jobs.NewID(), Instance: "x", Kind: jobs.KindRestart}}))
+	}
+	b.at[jobs.PhaseLocked] = func() {
+		require.NoError(t, b.store.PutControl("x", jobs.Control{JobID: id, Stop: &jobs.Request{ID: jobs.NewID(), Instance: "x", Kind: jobs.KindStop, Timeline: jobs.Timeline{Minutes: -1}}}))
+	}
+	r := b.run(id)
+	assert.Equal(t, id, r.ID)
+	assert.Equal(t, []string{"stop", "down", "start"}, b.did())
+}
+
+func TestShutdownInTheCountdownUnlocks(t *testing.T) {
+	for _, phase := range allPhases[:4] {
+		b := newBench(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		b.at[phase] = cancel
+		r, err := b.runner.Run(ctx, "x", b.ask(jobs.KindRestart, func(r *jobs.Request) { r.Check = true }))
+		require.NoError(t, err)
+		assert.Equal(t, jobs.PhaseCancelled, r.Phase, phase)
+		assert.Equal(t, jobs.EndedByShutdown, r.EndedBy, phase)
+		assert.Equal(t, phase != jobs.PhaseChecking, strings.HasSuffix(b.said(), "#unlock"), "%s: %s", phase, b.said())
+		assert.Equal(t, []string{"check"}, b.did(), phase)
+		held, _ := jobs.Held(b.history())
+		assert.False(t, held)
+	}
+}
+
+func TestShutdownWhileDownLeavesTheRecord(t *testing.T) {
+	for _, phase := range allPhases[4:] {
+		b := newBench(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		b.at[phase] = cancel
+		_, err := b.runner.Run(ctx, "x", b.ask(jobs.KindRestart, nil))
+		require.ErrorIs(t, err, context.Canceled, phase)
+		r, found, err := b.store.Load("x")
+		require.NoError(t, err)
+		require.True(t, found)
+		assert.Equal(t, phase, r.Phase)
+		assert.Empty(t, r.Error+r.EndedBy, phase)
+		assert.Empty(t, b.history(), phase)
+		assert.Empty(t, b.sent(notify.KindJobFailed), phase)
+	}
+}
+
+func TestStaggeredStartsRunOneAfterAnother(t *testing.T) {
+	s := newStore(t)
+	var mu sync.Mutex
+	starting, most := 0, 0
+	release := make(chan struct{})
+	benches := map[string]*bench{}
+	ids := map[string]string{}
+	results := map[string]jobs.Record{}
+	var wg sync.WaitGroup
+	launch := func(name string) {
+		b := newBenchIn(t, s, name)
+		b.setState("inactive")
+		b.onStart = func(context.Context) error {
+			mu.Lock()
+			starting++
+			most = max(most, starting)
+			mu.Unlock()
+			<-release
+			mu.Lock()
+			starting--
+			mu.Unlock()
+			return nil
+		}
+		id := b.ask(jobs.KindStart, func(r *jobs.Request) { r.Stagger = true })
+		benches[name], ids[name] = b, id
+		wg.Go(func() {
+			r, _ := b.runner.Run(t.Context(), name, id) // an error leaves the phase empty
+			mu.Lock()
+			defer mu.Unlock()
+			results[name] = r
+		})
+	}
+	is := func(name string, want func(jobs.Record) bool) {
+		require.Eventually(t, func() bool {
+			r, found, err := s.Load(name)
+			return err == nil && found && want(r)
+		}, 10*time.Second, time.Millisecond, name)
+	}
+	queued := func(r jobs.Record) bool { return r.Queued && r.Phase == jobs.PhaseDeploying }
+	launch("a")
+	is("a", func(r jobs.Record) bool { return r.Phase == jobs.PhaseStarting })
+	launch("b")
+	launch("c")
+	is("b", queued)
+	is("c", queued)
+	benches["c"].takeOver(ids["c"])
+	is("c", func(r jobs.Record) bool { return r.Kind == jobs.KindStop && r.Phase == jobs.PhaseDone })
+	is("b", queued)
+	close(release)
+	wg.Wait()
+
+	assert.Equal(t, 1, most)
+	assert.Equal(t, []string{"down", "start"}, benches["a"].did())
+	assert.Equal(t, []string{"down", "start"}, benches["b"].did())
+	assert.Equal(t, []string{"stop"}, benches["c"].did(), "it never had its turn")
+	for _, name := range []string{"a", "b"} {
+		assert.Equal(t, jobs.PhaseDone, results[name].Phase)
+		assert.False(t, results[name].Queued)
+	}
+	assert.True(t, benches["c"].marked())
+}
+
+func TestUnwritableStoreStillRestarts(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes everywhere")
+	}
+	b := newBench(t)
+	b.at[jobs.PhaseAnnouncing] = func() { readOnly(t, b.store) }
+	r, err := b.runner.Run(t.Context(), "x", b.ask(jobs.KindRestart, nil))
+	require.NoError(t, err)
+	assert.Equal(t, jobs.PhaseDone, r.Phase)
+	assert.Equal(t, []string{"stop", "down", "start"}, b.did())
+	assert.Contains(t, strings.Join(b.logged, "\n"), "the record was not saved")
+}
+
+func TestEvents(t *testing.T) {
+	install := func(context.Context, jobs.Record, func(string) bool, func(string) error) ([]string, error) {
+		return []string{"RevGuns", "VPP"}, nil
+	}
+	for reason, text := range map[jobs.Reason]string{
+		jobs.ReasonUpdate: "mod update", jobs.ReasonScheduled: "scheduled", jobs.ReasonManual: "manual", jobs.ReasonUpgrade: "upgrade",
+	} {
+		b := newBench(t)
+		b.onDown = install
+		b.run(b.ask(jobs.KindRestart, func(r *jobs.Request) { r.Reason = reason }))
+		assert.Equal(t, []notify.Event{
+			{Kind: notify.KindRestartStarted, Instance: "x", Data: map[string]any{"Reason": text}},
+			{Kind: notify.KindModUpdateApplied, Instance: "x", Data: map[string]any{"Count": 2}},
+		}, b.events)
+	}
+
+	b := newBench(t)
+	b.run(b.ask(jobs.KindRestart, nil))
+	assert.Len(t, b.events, 1, "nothing was installed")
+
+	b = newBench(t)
+	b.run(b.ask(jobs.KindStop, nil))
+	assert.Empty(t, b.events, "a stop is no restart")
+
+	for reason, job := range map[jobs.Reason]string{jobs.ReasonUpdate: "mod update of x", jobs.ReasonManual: "restart of x"} {
+		b = newBench(t)
+		b.onDown = func(context.Context, jobs.Record, func(string) bool, func(string) error) ([]string, error) {
+			return []string{"VPP"}, errBoom
+		}
+		b.run(b.ask(jobs.KindRestart, func(r *jobs.Request) { r.Reason = reason }))
+		assert.Equal(t, []notify.Event{{Kind: notify.KindJobFailed, Instance: "x", Data: map[string]any{"Job": job, "Error": "boom"}}}, b.events[1:])
+	}
+}
+
+// Discord can take seconds: the first message to the players goes out all the same.
+func TestEventsDoNotDelayTheCountdown(t *testing.T) {
+	b := newBench(t)
+	b.runner.Event = func(ctx context.Context, ev notify.Event) {
+		if ev.Kind == notify.KindRestartStarted {
+			assert.NoError(t, b.clk.wait(ctx, 10*time.Second))
+		}
+	}
+	b.run(b.ask(jobs.KindRestart, func(r *jobs.Request) { r.Text = "UP" }))
+	assert.True(t, strings.HasPrefix(b.said(), "say -1 UP in 3 minutes|"), b.said())
+}
+
+// Somebody started the server by hand between two steps, or before a crashed job came back.
+func TestNothingIsInstalledBelowARunningServer(t *testing.T) {
+	for kind, want := range map[jobs.Kind]jobs.Phase{jobs.KindRestart: jobs.PhaseFailed, jobs.KindStart: jobs.PhaseDone} {
+		b := newBench(t)
+		b.setState("activating")
+		id := jobs.NewID()
+		require.NoError(t, b.store.Save(jobs.Record{Request: jobs.Request{ID: id, Instance: "x", Kind: kind}, Phase: jobs.PhaseDeploying}))
+		r := b.run(id)
+		assert.Equal(t, want, r.Phase, kind)
+		assert.NotContains(t, b.did(), "down", kind)
+		assert.NotContains(t, b.did(), "stop", kind)
+	}
+}
+
+func TestStopKeepsTheErrorOfTheInstallation(t *testing.T) {
+	b := newBench(t)
+	id := b.ask(jobs.KindRestart, nil)
+	b.at[jobs.PhaseDeploying] = func() { b.takeOver(id) }
+	b.onDown = func(ctx context.Context, _ jobs.Record, _ func(string) bool, _ func(string) error) ([]string, error) {
+		_ = b.clk.wait(ctx, 5*time.Second)
+		return []string{"VPP"}, errBoom
+	}
+	r := b.run(id)
+	assert.Equal(t, jobs.PhaseDone, r.Phase, "the server is down, as asked")
+	assert.Contains(t, r.Note, "boom")
+	assert.Equal(t, []string{"VPP"}, r.Installed)
+	assert.Empty(t, b.sent(notify.KindModUpdateApplied), "no server runs them")
+}
+
+func TestStopOfAStop(t *testing.T) {
+	b := newBench(t)
+	id := b.ask(jobs.KindStop, func(r *jobs.Request) { r.Minutes = 30 })
+	var now jobs.Request
+	b.at[jobs.PhaseAnnouncing] = func() { now = b.takeOver(id) }
+	b.at[jobs.PhaseStopping] = func() { b.takeOver(now.ID) }
+	r := b.run(id)
+	assert.Equal(t, now.ID, r.ID, "sooner in the countdown, ignored when it is stopping already")
+	assert.Equal(t, []string{"stop"}, b.did())
+	assert.Len(t, b.history(), 2)
+}
+
+func TestShutdownRightAfterTheCountdownUnlocks(t *testing.T) {
+	b := newBench(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	b.runner.Event = func(context.Context, notify.Event) { // still sending when the countdown is over
+		assert.Eventually(t, func() bool { return strings.HasSuffix(b.said(), "#kick -1") }, 10*time.Second, time.Millisecond)
+		last := b.clk.Now()
+		assert.Eventually(t, func() bool { now := b.clk.Now(); still := now.Equal(last); last = now; return still }, 10*time.Second, 20*time.Millisecond)
+		cancel()
+	}
+	r, err := b.runner.Run(ctx, "x", b.ask(jobs.KindRestart, func(r *jobs.Request) { r.Minutes, r.Lock, r.Kick = 1, 0, 0 }))
+	require.NoError(t, err)
+	assert.Equal(t, jobs.PhaseCancelled, r.Phase)
+	assert.True(t, strings.HasSuffix(b.said(), "#kick -1|#unlock"), b.said())
+	assert.Empty(t, b.did())
+}
+
+func TestStopThatFailsAndCannotUnlockSaysSo(t *testing.T) {
+	b := newBench(t)
+	b.onStop = func(context.Context) error { return errBoom }
+	b.cmdErr["#unlock"] = errBoom
+	r := b.run(b.ask(jobs.KindStop, nil))
+	assert.Equal(t, "the stop failed: boom; the unlock failed, the server may still be locked", r.Error)
+}
+
+func TestStartNamesAMarkThatCannotBeRemoved(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes everywhere")
+	}
+	b := newBench(t)
+	b.setState("inactive")
+	require.NoError(t, b.store.SetMark("x", jobs.Mark{}))
+	dir := filepath.Join(b.store.Dir, "maintenance")
+	require.NoError(t, os.Chmod(dir, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	b.runner.Server = skippingServer{fakeServer{b}}
+	r := b.run(b.ask(jobs.KindStart, nil))
+	assert.Equal(t, jobs.PhaseFailed, r.Phase)
+	assert.Contains(t, r.Error, "permission denied")
+}
+
+func TestRunWithTheRealClock(t *testing.T) {
+	b := newBench(t)
+	b.runner.Now, b.runner.Sleep, b.runner.Event, b.runner.Log = nil, nil, nil, nil
+	instant := func(context.Context) error { return nil }
+	b.onStop, b.onStart = instant, instant
+	b.onDown = func(context.Context, jobs.Record, func(string) bool, func(string) error) ([]string, error) {
+		return nil, nil
+	}
+	before := time.Now()
+	r := b.run(b.ask(jobs.KindRestart, func(r *jobs.Request) { r.Timeline = jobs.Timeline{} }))
+	assert.Equal(t, jobs.PhaseDone, r.Phase)
+	assert.Less(t, time.Since(before), time.Second, "the end of a step is noticed at once")
+}

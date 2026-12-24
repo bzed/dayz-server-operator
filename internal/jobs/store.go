@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/bzed/dayz-server-operator/internal/cache"
 	"github.com/bzed/dayz-server-operator/internal/safefs"
@@ -31,6 +32,8 @@ const (
 	controlSuffix = ".control"
 	historySuffix = ".jsonl"
 	lockSuffix    = ".lock"
+
+	startLock = "jobs/.start.lock" // no server name starts with a dot
 )
 
 const (
@@ -217,8 +220,8 @@ func (s Store) PutRequest(r Request) error {
 	return s.writeJSON(rel, r)
 }
 
-// TakeRequest reads and removes a request. Of two callers only one gets it.
-func (s Store) TakeRequest(id string) (Request, error) {
+// PeekRequest reads a request and leaves it there.
+func (s Store) PeekRequest(id string) (Request, error) {
 	rel, err := requestFile(id)
 	if err != nil {
 		return Request{}, err
@@ -230,6 +233,19 @@ func (s Store) TakeRequest(id string) (Request, error) {
 	}
 	if !found {
 		return Request{}, fmt.Errorf("jobs: request %s: %w", id, fs.ErrNotExist)
+	}
+	return r, nil
+}
+
+// TakeRequest reads and removes a request. Of two callers only one gets it.
+func (s Store) TakeRequest(id string) (Request, error) {
+	r, err := s.PeekRequest(id)
+	if err != nil {
+		return Request{}, err
+	}
+	rel, err := requestFile(id)
+	if err != nil {
+		return Request{}, err
 	}
 	// Not s.remove: a file that is already gone was taken by someone else.
 	if err := s.unlink(rel); err != nil {
@@ -256,6 +272,16 @@ func (s Store) PutControl(name string, c Control) error {
 // for another job, or one with a broken content, is dropped. One that could not be read stays for
 // the next call.
 func (s Store) TakeControl(name, jobID string) (Control, bool) {
+	return s.control(name, jobID, true)
+}
+
+// PeekControl is TakeControl, but the control of the job jobID stays. A job that saves what it was
+// told before it takes the control does not lose it in a crash.
+func (s Store) PeekControl(name, jobID string) (Control, bool) {
+	return s.control(name, jobID, false)
+}
+
+func (s Store) control(name, jobID string, take bool) (Control, bool) {
 	rel, err := serverFile(jobsDir, name, controlSuffix)
 	if err != nil {
 		return Control{}, false
@@ -274,12 +300,39 @@ func (s Store) TakeControl(name, jobID string) (Control, bool) {
 	if err != nil && !errors.Is(err, errBroken) && !errors.Is(err, safefs.ErrNotRegular) && !errors.Is(err, safefs.ErrTooLarge) {
 		return Control{}, false
 	}
-	// A control that cannot be removed is still honoured: better twice than a lost cancel.
-	_ = s.remove(rel)
-	if err != nil || !found || c.JobID != jobID {
+	mine := err == nil && found && c.JobID == jobID
+	if take || !mine {
+		// A control that cannot be removed is still honoured: better twice than a lost cancel.
+		_ = s.remove(rel)
+	}
+	if !mine {
 		return Control{}, false
 	}
 	return c, true
+}
+
+// tryStart takes the lock that lets one staggered job at a time start its server; ok is false while
+// another job has it. It goes with the process that holds it.
+func (s Store) tryStart() (unlock func(), ok bool, err error) {
+	if s.Dir == "" {
+		return nil, false, errNoDir
+	}
+	file := s.path(startLock)
+	if err := os.MkdirAll(filepath.Dir(file), dirMode); err != nil {
+		return nil, false, fmt.Errorf("jobs: %w", err)
+	}
+	f, err := os.OpenFile(file, os.O_CREATE|os.O_RDWR, fileMode) //nolint:gosec // paths.db and a constant name
+	if err != nil {
+		return nil, false, fmt.Errorf("jobs: %w", err)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = f.Close() // nothing was written
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("jobs: %s: %w", startLock, err)
+	}
+	return func() { _ = f.Close() }, true, nil // closing it unlocks
 }
 
 // Forget removes everything of a removed server but the lock files. Nothing may run for the server.
