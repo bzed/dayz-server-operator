@@ -103,7 +103,9 @@ func TestUpgradeFuncPinsTheBuildAndRevertsOnFailure(t *testing.T) {
 
 	good := instance.Lifecycle{Command: writeFakeSystemctlCmd(t, 0), UserMode: true}
 	upgrade := func(c *cobra.Command, wipe bool) error {
-		return atOnce(upgradeFunc(c, conf, cfg, "x", good), jobs.Request{Build: "2", PrevBuild: "1", Wipe: wipe})(t.Context())
+		var p progress
+		_, err := p.run(t.Context(), upgradeFunc(c, conf, cfg, "x", good), jobs.Record{Request: jobs.Request{Build: "2", PrevBuild: "1", Wipe: wipe}})
+		return err
 	}
 	c, out := testCmd()
 	require.NoError(t, upgrade(c, false), "upgrade: %s", out)

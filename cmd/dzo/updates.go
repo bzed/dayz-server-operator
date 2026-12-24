@@ -25,7 +25,6 @@ import (
 	"github.com/bzed/dayz-server-operator/internal/jobs"
 	"github.com/bzed/dayz-server-operator/internal/notify"
 	"github.com/bzed/dayz-server-operator/internal/resolve"
-	"github.com/bzed/dayz-server-operator/internal/runfiles"
 	"github.com/bzed/dayz-server-operator/internal/site"
 	"github.com/bzed/dayz-server-operator/internal/steam"
 	"github.com/bzed/dayz-server-operator/internal/units"
@@ -94,32 +93,6 @@ func rconDialer(addr, password string, commandTimeout time.Duration, logf func(s
 			return nil, fmt.Errorf("RCon is not reachable: %w", err)
 		}
 		return s, nil
-	}
-}
-
-// rconRestarter builds the graceful restarter of an instance: systemctl for the
-// unit, and RCon with the instance's password for the announcements.
-func rconRestarter(cmd *cobra.Command, cfg *config.Config, inst *resolve.Instance, lc instance.Lifecycle) instance.Restarter {
-	cancel := filepath.Join(inst.Paths.Runtime, "restart-cancel")
-	logf := func(f string, a ...any) { _, _ = fmt.Fprintf(cmd.ErrOrStderr(), inst.Name+": "+f+"\n", a...) }
-	return instance.Restarter{
-		Lifecycle: lc,
-		Notify:    lazyNotifier(cfg, inst.Name),
-		Dial: func(ctx context.Context) (instance.Commander, error) {
-			pw, err := runfiles.RConPassword(cfg.Paths.Secrets, inst.Name)
-			if err != nil {
-				return nil, err
-			}
-			return rconDialer(inst.RConAddr(), pw, 0, logf)(ctx)
-		},
-		Log: logf,
-		Cancelled: func() bool {
-			if _, err := os.Stat(cancel); err != nil {
-				return false
-			}
-			_ = os.Remove(cancel)
-			return true
-		},
 	}
 }
 
@@ -231,7 +204,6 @@ func newUpdateCheckCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			lc := instance.Lifecycle{UserMode: true}
 			e := &updates.Engine{
 				Cfg: cfg, Load: func() (*site.Tree, error) { return site.LoadTree(cfg.Paths.Site) },
 				Notify: newNotifier(cfg),
@@ -264,7 +236,25 @@ func newUpdateCheckCmd() *cobra.Command {
 				return installMods(cmd, &f, cfg, tree, set, false)
 			}
 			e.Apply = func(ctx context.Context, inst *resolve.Instance, a instance.Announcement) error {
-				return rconRestarter(cmd, cfg, inst, lc).Restart(ctx, inst.Name, a, atOnce(deployFunc(cmd, cfg, f.config, inst.Name, lc), jobs.Request{}))
+				l := launcherOf(cmd, cfg, f.config)
+				id, err := launchJob(ctx, cfg, l, jobs.Request{
+					Instance: inst.Name, Kind: jobs.KindRestart, Reason: jobs.ReasonUpdate, Mods: units.Waiting(inst), Source: "cli",
+					Timeline: configuredTimeline(a.Minutes, a.Lock, a.Kick, a.Text),
+				})
+				if err != nil {
+					return err
+				}
+				rec, err := awaitJob(ctx, cmd, l, inst.Name, id)
+				if err != nil {
+					return err
+				}
+				if err := reportJob(cmd, rec); err != nil {
+					return err
+				}
+				if rec.Phase == jobs.PhaseCancelled {
+					return instance.ErrCancelled // the updates still wait
+				}
+				return nil
 			}
 			rep, err := e.Check(cmd.Context(), apply)
 			if err != nil {
@@ -411,77 +401,69 @@ func newUpdateGCCmd() *cobra.Command {
 	return cmd
 }
 
-// cancelCountdown ends a restart or stop that is counting down, and unlocks the server.
-func cancelCountdown(cmd *cobra.Command, inst *resolve.Instance, r instance.Restarter) error {
-	if err := os.MkdirAll(inst.Paths.Runtime, 0o750); err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(inst.Paths.Runtime, "restart-cancel"), nil, 0o600); err != nil {
-		return err
-	}
-	if c, err := r.Dial(cmd.Context()); err == nil {
-		_ = instance.Unlock(cmd.Context(), c)
-		if cl, ok := c.(interface{ Close() error }); ok {
-			_ = cl.Close()
-		}
-	}
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s: cancelled\n", inst.Name)
-	return nil
-}
-
 func newRestartCmd() *cobra.Command {
-	var configPath, text string
-	var minutes, lock, kick int
-	var now, cancel bool
+	var configPath string
+	var countdown countdownFlags
+	var now, cancel, scheduled bool
 	cmd := &cobra.Command{
 		Use:   "restart <instance> [--minutes N --lock N --kick N --text T] [--now] [--cancel]",
 		Short: "Restart an instance gracefully: announce, lock, kick, stop, deploy pending updates, start",
 		Long: "Counts down in game (every ten minutes, then five, then every minute, then in the last seconds before the kick), locks the server --lock minutes before the restart, kicks the " +
 			"players --kick minutes before it, stops it at the restart time, takes the snapshot the backup policy asks for if updates are pending, rewrites the unit " +
 			"with the current generations and starts it again. The defaults come from the instance's restarts.announce. " +
-			"--now skips the countdown. --cancel ends a countdown that is running and unlocks the server.",
+			"The restart is a job of its own (a systemd unit): the command prints its log, and Ctrl-C ends only the printing. " +
+			"There is one job per server at a time. A restart ends the maintenance that dzo stop began. " +
+			"--now skips the countdown. --cancel ends a countdown that is running, however it was started, and unlocks the server.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, inst, err := loadInstance(configPath, args[0])
+			name := args[0]
+			cfg, err := config.Load(configPath)
 			if err != nil {
 				return err
 			}
-			lc := instance.Lifecycle{UserMode: true}
-			r := rconRestarter(cmd, cfg, inst, lc)
+			l := launcherOf(cmd, cfg, configPath)
 			if cancel {
-				return cancelCountdown(cmd, inst, r)
+				ctx, stop := interruptible(cmd)
+				defer stop()
+				return cancelCountdown(ctx, cmd, l, name)
 			}
-			a := resolve.AnnouncementOf(inst.Restarts.Announce, inst.Restarts.Announce.Text)
-			if cmd.Flags().Changed("minutes") {
-				a.Minutes = minutes
+			if scheduled {
+				switch _, marked, err := l.Store.Mark(name); {
+				case err != nil:
+					return err
+				case marked:
+					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s is in maintenance, skipped\n", name)
+					return nil
+				}
 			}
-			if cmd.Flags().Changed("lock") {
-				a.Lock = lock
+			_, inst, err := loadInstance(configPath, name)
+			if err != nil {
+				return err
 			}
-			if cmd.Flags().Changed("kick") {
-				a.Kick = kick
+			r := byHand(name, jobs.KindRestart)
+			if !now {
+				r.Timeline = countdown.timeline(cmd, inst.Restarts.Announce, inst.Restarts.Announce.Text)
 			}
-			if text != "" {
-				a.Text = text
+			if !scheduled {
+				return launchAndFollow(cmd, cfg, configPath, r)
 			}
-			if now {
-				a.Minutes, a.Lock, a.Kick = 0, 0, 0
-			}
-			err = r.Restart(cmd.Context(), args[0], a, atOnce(deployFunc(cmd, cfg, configPath, args[0], lc), jobs.Request{}))
-			if errors.Is(err, instance.ErrCancelled) {
-				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "the restart was cancelled")
+			r.Reason, r.Actor = jobs.ReasonScheduled, ""
+			_, err = launchJob(cmd.Context(), cfg, l, r)
+			var busy *jobs.BusyError
+			if errors.As(err, &busy) { // which installs the waiting updates too, or keeps the server down
+				say(cmd.ErrOrStderr(), name, "the scheduled restart is skipped: %v", busy)
 				return nil
 			}
 			return err
 		},
 	}
 	configFlag(cmd, &configPath)
-	cmd.Flags().IntVar(&minutes, "minutes", 0, "start the countdown this many minutes before the restart (default: restarts.announce.minutes)")
-	cmd.Flags().IntVar(&lock, "lock", 0, "lock the server this many minutes before the restart")
-	cmd.Flags().IntVar(&kick, "kick", 0, "kick the players this many minutes before the restart")
-	cmd.Flags().StringVar(&text, "text", "", "announcement text")
+	systemdRunFlag(cmd)
+	countdown.add(cmd, "restart", "restarts.announce.text")
 	cmd.Flags().BoolVar(&now, "now", false, "no countdown: lock, kick and restart at once")
-	cmd.Flags().BoolVar(&cancel, "cancel", false, "cancel a restart that is counting down, and unlock the server")
+	cmd.Flags().BoolVar(&cancel, "cancel", false, "cancel a restart (or stop) that is counting down, and unlock the server")
+	cmd.Flags().BoolVar(&scheduled, "scheduled", false, "the restart timer gives this: skip a server in maintenance or with a job, and do not follow")
+	_ = cmd.Flags().MarkHidden("scheduled") // it fails only for an unknown flag
 	return cmd
 }
 

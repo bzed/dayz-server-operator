@@ -118,7 +118,9 @@ Every key is optional and unset by default except ``policy`` and ``check_interva
 set in ``instance.yaml`` or under ``defaults:`` in ``site.yaml``; a key the instance sets replaces the
 site's. All keys are explained in :doc:`configuration`.
 
-All pending mod updates of an instance are applied in one restart.
+All pending mod updates of an instance are applied in one restart. Every restart of dzo installs them, and
+so does ``dzo start``: a scheduled restart, a restart by hand and a server upgrade, with every ``policy`` and at every
+time of day. The keys above only say when dzo restarts a server because of an update. See :ref:`jobs`.
 
 Check by hand:
 
@@ -241,6 +243,10 @@ When a new build is out:
    ``dzo update status`` lists ``build`` as pending for an instance that runs
    an older build than the newest installed one.
 
+   The upgrade is a :ref:`job <jobs>`, like a restart. The command prints its log, and Ctrl-C ends only the
+   printing. ``dzo restart <name> --cancel`` ends the countdown, and the instance stays on its old build. The
+   upgrade also installs the mod updates that wait.
+
 ``dzo product update <product> --force`` validates and re-copies the current
 build, the server-side equivalent of ``dzo mod refresh``.
 
@@ -298,7 +304,7 @@ unit. Run it again when the other process has ended. If systemd did not read a n
 the next ``dzo units sync`` tells systemd to read it again.
 
 ``dzo restart <name>`` does the same cycle by hand; ``--cancel`` ends a running
-countdown and unlocks the server. ``dzo update gc`` removes generations nobody
+countdown, also that of an update, and unlocks the server. The updates then still wait. ``dzo update gc`` removes generations nobody
 uses any more. It keeps what a server runs, also after ``dzo instance apply`` wrote a
 newer generation to the unit. It also keeps the build that an instance is pinned to.
 While an instance does not resolve, or dzo cannot read its record of the generations

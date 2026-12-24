@@ -235,17 +235,6 @@ const (
 // downFunc is jobs.Steps.Down.
 type downFunc = func(ctx context.Context, r jobs.Record, done func(point string) bool, finish func(point string) error) (installed []string, err error)
 
-// atOnce makes a downFunc the work between the stop and the start of an instance.Restarter, which has no
-// record: every point is done.
-func atOnce(down downFunc, r jobs.Request) func(context.Context) error {
-	return func(ctx context.Context) error {
-		var points []string
-		_, err := down(ctx, jobs.Record{Request: r}, func(p string) bool { return slices.Contains(points, p) },
-			func(p string) error { points = append(points, p); return nil })
-		return err
-	}
-}
-
 // broughtMods lists the mods that waited before the server started, and of which it runs another
 // generation now.
 func broughtMods(runtime string, points []string) []string {

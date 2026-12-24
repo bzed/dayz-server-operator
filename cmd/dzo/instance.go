@@ -396,29 +396,47 @@ func lifecycleFlags(cmd *cobra.Command, lc *instance.Lifecycle) {
 }
 
 func newInstanceStartCmd() *cobra.Command {
+	var configPath string
 	var lc instance.Lifecycle
 	cmd := &cobra.Command{
 		Use:   "start <name>",
 		Short: "systemctl start dzo-<name>.service",
-		Args:  cobra.ExactArgs(1),
+		Long: "Starts the unit as it is, without the mod updates that wait (dzo start installs them), and ends the " +
+			"maintenance of the server. It is refused while a job of the server runs.",
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			l := directLauncher(cmd, configPath)
+			if err := refuseWhileBusy(cmd.Context(), l, args[0]); err != nil {
+				return err
+			}
+			if err := endMaintenance(cmd, l, args[0]); err != nil {
+				return err
+			}
 			return lc.Start(cmd.Context(), args[0])
 		},
 	}
+	configFlag(cmd, &configPath)
 	lifecycleFlags(cmd, &lc)
 	return cmd
 }
 
 func newInstanceStopCmd() *cobra.Command {
+	var configPath string
 	var lc instance.Lifecycle
 	cmd := &cobra.Command{
 		Use:   "stop <name>",
 		Short: "systemctl stop dzo-<name>.service",
-		Args:  cobra.ExactArgs(1),
+		Long: "Stops the unit. The server is not in maintenance afterwards, so its next scheduled restart starts it " +
+			"(dzo stop keeps it stopped). It is refused while a job of the server runs.",
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := refuseWhileBusy(cmd.Context(), directLauncher(cmd, configPath), args[0]); err != nil {
+				return err
+			}
 			return lc.Stop(cmd.Context(), args[0])
 		},
 	}
+	configFlag(cmd, &configPath)
 	lifecycleFlags(cmd, &lc)
 	return cmd
 }
@@ -426,19 +444,28 @@ func newInstanceStopCmd() *cobra.Command {
 func newInstanceRestartCmd() *cobra.Command {
 	var lc instance.Lifecycle
 	var graceful bool
-	var rconAddr, rconPassword, reason string
+	var configPath, rconAddr, rconPassword, reason string
 	var delay, rconTimeout time.Duration
 	var kickPasses int
 	cmd := &cobra.Command{
 		Use:   "restart <name>",
 		Short: "Restart an instance, plainly or via the lock/kick/#kick sequence (--graceful)",
-		Args:  cobra.ExactArgs(1),
+		Long: "Restarts the unit as it is, without the mod updates that wait (dzo restart installs them), and ends the " +
+			"maintenance of the server. It is refused while a job of the server runs.",
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if graceful && rconAddr == "" {
+				return fmt.Errorf("--rcon-addr is required with --graceful")
+			}
+			l := directLauncher(cmd, configPath)
+			if err := refuseWhileBusy(cmd.Context(), l, args[0]); err != nil {
+				return err
+			}
+			if err := endMaintenance(cmd, l, args[0]); err != nil {
+				return err
+			}
 			if !graceful {
 				return lc.Restart(cmd.Context(), args[0])
-			}
-			if rconAddr == "" {
-				return fmt.Errorf("--rcon-addr is required with --graceful")
 			}
 			client, err := battleye.Dial(rconAddr, rconPassword, battleye.WithLoginTimeout(rconTimeout))
 			if err != nil {
@@ -453,6 +480,7 @@ func newInstanceRestartCmd() *cobra.Command {
 			})
 		},
 	}
+	configFlag(cmd, &configPath)
 	lifecycleFlags(cmd, &lc)
 	cmd.Flags().BoolVar(&graceful, "graceful", false, "lock, kick players, then restart instead of an immediate restart")
 	cmd.Flags().StringVar(&rconAddr, "rcon-addr", "", "RCon host:port (required with --graceful)")

@@ -153,14 +153,15 @@ func newInstanceApplyCmd() *cobra.Command {
 }
 
 func newInstanceUpgradeCmd() *cobra.Command {
-	var configPath, build, text string
+	var configPath, build string
 	var dry, wipe, yes, now bool
-	var minutes, lock, kick int
+	var countdown countdownFlags
 	c := &cobra.Command{
 		Use:   "upgrade <name> --build <buildid> [--wipe] [--dry-run]",
 		Short: "Switch an instance to another installed server build: announce, stop, snapshot, wipe, switch, render, start",
 		Long: "An instance runs the server build it was deployed with; a newer build (dzo product update) waits until you " +
-			"upgrade each instance explicitly. --dry-run shows the render plan for the new build. --wipe also deletes the world (the persistence) after a destructive snapshot.",
+			"upgrade each instance explicitly. --dry-run shows the render plan for the new build. --wipe also deletes the world (the persistence) after a destructive snapshot. " +
+			"The upgrade is a restart job like that of dzo restart: Ctrl-C ends only the printing of its log, and dzo restart <name> --cancel ends the countdown.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfg, inst, err := loadInstance(configPath, args[0])
@@ -191,26 +192,12 @@ func newInstanceUpgradeCmd() *cobra.Command {
 					return err
 				}
 			}
-			lc := instance.Lifecycle{UserMode: true}
-			r := rconRestarter(cmd, cfg, inst, lc)
-			a := resolve.AnnouncementOf(inst.Restarts.Announce, inst.Restarts.Announce.Text)
-			if cmd.Flags().Changed("minutes") {
-				a.Minutes = minutes
+			r := byHand(inst.Name, jobs.KindRestart)
+			r.Reason, r.Build, r.PrevBuild, r.Wipe = jobs.ReasonUpgrade, build, inst.Product.Build, wipe
+			if !now {
+				r.Timeline = countdown.timeline(cmd, inst.Restarts.Announce, inst.Restarts.Announce.Text)
 			}
-			if cmd.Flags().Changed("lock") {
-				a.Lock = lock
-			}
-			if cmd.Flags().Changed("kick") {
-				a.Kick = kick
-			}
-			if text != "" {
-				a.Text = text
-			}
-			if now {
-				a.Minutes, a.Lock, a.Kick = 0, 0, 0
-			}
-			return r.Restart(cmd.Context(), inst.Name, a,
-				atOnce(upgradeFunc(cmd, cfg, configPath, inst.Name, lc), jobs.Request{Build: build, PrevBuild: inst.Product.Build, Wipe: wipe}))
+			return launchAndFollow(cmd, cfg, configPath, r)
 		},
 	}
 	configFlag(c, &configPath)
@@ -219,10 +206,8 @@ func newInstanceUpgradeCmd() *cobra.Command {
 	c.Flags().BoolVar(&wipe, "wipe", false, "also delete the world (persistence) after a destructive snapshot")
 	c.Flags().BoolVar(&yes, "yes", false, "do not ask for confirmation (with --wipe)")
 	c.Flags().BoolVar(&now, "now", false, "no countdown: lock, kick and switch at once")
-	c.Flags().IntVar(&minutes, "minutes", 0, "start the countdown this many minutes before the restart (default: restarts.announce.minutes)")
-	c.Flags().IntVar(&lock, "lock", 0, "lock the server this many minutes before the restart")
-	c.Flags().IntVar(&kick, "kick", 0, "kick the players this many minutes before the restart")
-	c.Flags().StringVar(&text, "text", "", "announcement text")
+	countdown.add(c, "restart", "restarts.announce.text")
+	systemdRunFlag(c)
 	_ = c.MarkFlagRequired("build")
 	return c
 }
@@ -563,7 +548,11 @@ func newMissionReinitCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			active, err := (instance.Lifecycle{UserMode: true}).IsRunning(cmd.Context(), inst.Name)
+			l := launcherOf(cmd, cfg, configPath)
+			if err := refuseWhileBusy(cmd.Context(), l, inst.Name); err != nil {
+				return err
+			}
+			active, err := l.LC.IsRunning(cmd.Context(), inst.Name)
 			if err != nil {
 				return err
 			}
@@ -577,6 +566,9 @@ func newMissionReinitCmd() *cobra.Command {
 				return fmt.Errorf("no reinit without a snapshot: %w", err)
 			}
 			if err := confirm(cmd, yes, "This deletes the live mission of "+inst.Name+" ("+inst.Paths.Live+") and recreates it from the pristine mission."); err != nil {
+				return err
+			}
+			if err := refuseWhileBusy(cmd.Context(), l, inst.Name); err != nil { // the answer took its time
 				return err
 			}
 			res, err := backup.For(cfg, inst).Create(cmd.Context(), backup.Destructive)
@@ -615,8 +607,11 @@ func newWipeCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			lc := instance.Lifecycle{UserMode: true}
-			active, err := lc.IsRunning(cmd.Context(), inst.Name)
+			l := launcherOf(cmd, cfg, configPath)
+			if err := refuseWhileBusy(cmd.Context(), l, inst.Name); err != nil {
+				return err
+			}
+			active, err := l.LC.IsRunning(cmd.Context(), inst.Name)
 			if err != nil {
 				return err
 			}
@@ -631,8 +626,11 @@ func newWipeCmd() *cobra.Command {
 			if err := confirm(cmd, yes, "This deletes the world (persistence) of "+inst.Name+" in "+inst.Paths.Storage+"."); err != nil {
 				return err
 			}
+			if err := refuseWhileBusy(cmd.Context(), l, inst.Name); err != nil { // the answer took its time
+				return err
+			}
 			if active {
-				if err := lc.Stop(cmd.Context(), inst.Name); err != nil {
+				if err := l.LC.Stop(cmd.Context(), inst.Name); err != nil {
 					return err
 				}
 			}
@@ -650,7 +648,10 @@ func newWipeCmd() *cobra.Command {
 			}
 			_, _ = fmt.Fprintf(out, "wiped %s (%d entries)\n", inst.Paths.Storage, n)
 			if active {
-				return lc.Start(cmd.Context(), inst.Name)
+				if err := endMaintenance(cmd, l, inst.Name); err != nil {
+					return err
+				}
+				return l.LC.Start(cmd.Context(), inst.Name)
 			}
 			return nil
 		},

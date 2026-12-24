@@ -84,9 +84,9 @@ Instances
    * - ``dzo instance clone <old> <new> [--force]``
      - copy an instance's data into a new instance of the site repository
    * - ``dzo instance remove <name> [--keep-snapshots] [--delete-logs] [--yes]``
-     - stop, remove units and data
-   * - ``dzo instance upgrade <name> --build <id> [--wipe] [--dry-run]``
-     - switch to another installed server build (see :doc:`mods-and-updates`)
+     - stop, remove units and data, and the restart history. Refused while a :ref:`job <jobs>` of the server runs
+   * - ``dzo instance upgrade <name> --build <id> [--wipe] [--yes] [--dry-run] [--now | --minutes N --lock N --kick N --text T]``
+     - switch to another installed server build, as a :ref:`job <jobs>` (see :doc:`mods-and-updates`)
    * - ``dzo instance mods list <name>``, ``dzo instance mods move <name> <id> --before | --after <other>``
      - the mod list and its order (add and remove: ``dzo mod add | remove``)
    * - ``dzo instance hook <name> <point>``
@@ -95,15 +95,18 @@ Instances
      - ask the server to shut down over RCon and wait (the unit's ``ExecStop``)
    * - ``dzo instance ack-failure <name>``
      - allow starts again after a failed render or crash loop
-   * - ``dzo instance start | stop <name>``, ``dzo instance restart <name> [--graceful --rcon-addr <host:port>]``
-     - low-level: ``systemctl --user`` on the unit, without a countdown (use ``dzo start``, ``dzo stop`` and
-       ``dzo restart``)
+   * - ``dzo instance start | stop <name> [--config <file>]``, ``dzo instance restart <name> [--config <file>] [--graceful --rcon-addr <host:port>]``
+     - low-level: ``systemctl --user`` on the unit, without a countdown and without the mod updates that wait (use
+       ``dzo start``, ``dzo stop`` and ``dzo restart``). Refused while a job of the server runs. ``start`` and
+       ``restart`` end the :ref:`maintenance <maintenance>`; ``stop`` does not begin one. ``--config`` names the
+       ``config.yaml`` with the directory of the jobs. If it does not load, the command prints a warning and goes on
    * - ``dzo start <name> | --all``
-     - start one instance, or every instance one after another
-   * - ``dzo stop <name> | --all [--graceful | --minutes N --lock N --kick N --text T] [--cancel]``
-     - stop and stay stopped; with a countdown option, announce, lock and kick the players first (:ref:`graceful-stop`); ``--all`` takes every instance, their countdowns running together
+     - install the mod updates that wait and start one instance, or every instance one after another; ends the
+       :ref:`maintenance <maintenance>`. A :ref:`job <jobs>`
+   * - ``dzo stop <name> | --all [--graceful | --minutes N --lock N --kick N --text T] [--no-start-after-reboot] [--cancel]``
+     - stop and stay stopped (:ref:`maintenance <maintenance>`); with a countdown option, announce, lock and kick the players first (:ref:`graceful-stop`); ``--all`` takes every instance, their countdowns running together. A :ref:`job <jobs>`, which replaces a restart that runs. ``--no-start-after-reboot``: also stay stopped after a reboot of the host (default: start again)
    * - ``dzo restart <name> [--minutes N --lock N --kick N --text T] [--now] [--cancel]``
-     - graceful restart
+     - graceful restart that installs the mod updates that wait. A :ref:`job <jobs>`; ``--cancel`` ends its countdown, or that of a stop
    * - ``dzo status [<name>] [--json] [--write <dir>]``
      - state, players, health, restarts, last render (what the exporter reports)
    * - ``dzo exporter``

@@ -13,7 +13,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/bzed/dayz-server-operator/internal/instance"
 	"github.com/bzed/dayz-server-operator/internal/jobs"
 	"github.com/bzed/dayz-server-operator/internal/notify"
 	"github.com/bzed/dayz-server-operator/internal/product"
@@ -228,22 +227,6 @@ func TestAServerWhoseUnitCannotBePutBackStaysDown(t *testing.T) {
 			assert.Equal(t, rec.Error, last.Data["Error"])
 		})
 	}
-}
-
-// dzo restart and the update check do not run a job.
-func TestRestartCommandKeepsAServerDownToo(t *testing.T) {
-	e := newJobEnv(t, t.TempDir())
-	e.setState("active")
-	e.mod("g2")
-	e.apply()
-	writeHook(t, e.data, "pre_update.sh", "exit 1")
-	require.NoError(t, product.LocalModStore(e.cfg.Paths.Cache, "tools").Remove("g1"))
-	lc := instance.Lifecycle{UserMode: true}
-	r := instance.Restarter{Lifecycle: lc, Dial: func(context.Context) (instance.Commander, error) { return nil, os.ErrDeadlineExceeded }}
-	c, _ := testCmd()
-	err := r.Restart(t.Context(), "x", instance.Announcement{}, atOnce(deployFunc(c, e.cfg, e.cfgPath, "x", lc), jobs.Request{}))
-	require.ErrorContains(t, err, "the server stays down")
-	assert.Equal(t, "inactive", e.state())
 }
 
 // A mod that arrives while the hook runs comes along with the switch.

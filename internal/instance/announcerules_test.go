@@ -140,21 +140,20 @@ type notifyCall struct {
 	seconds        int
 }
 
-func countdownRestarter(t testing.TB, cmd *recCommander, notify func(context.Context, string, string, string, int) error) Restarter {
-	t.Helper()
-	lc, _ := fakeSystemctl(t, true)
-	clk := newFakeClock()
-	return Restarter{Lifecycle: lc, Dial: func(context.Context) (Commander, error) { return cmd, nil }, Now: clk.Now, Sleep: clk.add, Notify: notify}
+// notifyCountdown is a countdown that ends the given minutes from now, at the time that it returns.
+func notifyCountdown(clk *fakeClock, cmd *recCommander, minutes int, notify func(context.Context, string, string, string, int) error) (Countdown, time.Time) {
+	c := Countdown{Dial: func(context.Context) (Commander, error) { return cmd, nil }, Now: clk.Now, Sleep: clk.Sleep, Notify: notify}
+	return c, clk.t.Add(time.Duration(minutes) * time.Minute)
 }
 
 func TestNotificationStepsGoThroughNotify(t *testing.T) {
 	cmd := &recCommander{}
 	var calls []notifyCall
-	r := countdownRestarter(t, cmd, func(_ context.Context, way, typ, text string, seconds int) error {
+	c, down := notifyCountdown(newFakeClock(), cmd, 2, func(_ context.Context, way, typ, text string, seconds int) error {
 		calls = append(calls, notifyCall{way, typ, text, seconds})
 		return nil
 	})
-	err := r.Restart(t.Context(), "x", Announcement{Minutes: 2}, nil)
+	err := c.Run(t.Context(), Announcement{Minutes: 2}, down, Progress{})
 	require.NoError(t, err)
 	want := []notifyCall{
 		{"notification", "", "Server restart in 2 minutes", 10},
@@ -169,10 +168,10 @@ func TestNotificationStepsGoThroughNotify(t *testing.T) {
 
 func TestNotifyFailureFallsBackToSay(t *testing.T) {
 	cmd := &recCommander{}
-	r := countdownRestarter(t, cmd, func(context.Context, string, string, string, int) error { return errors.New("API is down") })
+	c, down := notifyCountdown(newFakeClock(), cmd, 2, func(context.Context, string, string, string, int) error { return errors.New("API is down") })
 	var logged []string
-	r.Log = func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }
-	err := r.Restart(t.Context(), "x", Announcement{Minutes: 2}, nil)
+	c.Log = func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }
+	err := c.Run(t.Context(), Announcement{Minutes: 2}, down, Progress{})
 	require.NoError(t, err)
 	said := strings.Join(cmd.cmds, "|")
 	require.Contains(t, said, "say -1 Server restart in 2 minutes", "RCon commands %q", cmd.cmds)
@@ -183,8 +182,8 @@ func TestNotifyFailureFallsBackToSay(t *testing.T) {
 
 func TestNilNotifyUsesSay(t *testing.T) {
 	cmd := &recCommander{}
-	r := countdownRestarter(t, cmd, nil)
-	err := r.Restart(t.Context(), "x", Announcement{Minutes: 2}, nil)
+	c, down := notifyCountdown(newFakeClock(), cmd, 2, nil)
+	err := c.Run(t.Context(), Announcement{Minutes: 2}, down, Progress{})
 	require.NoError(t, err)
 	assert.Contains(t, strings.Join(cmd.cmds, "|"), "say -1 Server restart in 2 minutes")
 }
@@ -192,12 +191,12 @@ func TestNilNotifyUsesSay(t *testing.T) {
 func TestACancelNoticeUsesTheWayOfTheCountdown(t *testing.T) {
 	cmd := &recCommander{}
 	var calls []notifyCall
-	r := countdownRestarter(t, cmd, func(_ context.Context, way, typ, text string, seconds int) error {
+	c, down := notifyCountdown(newFakeClock(), cmd, 5, func(_ context.Context, way, typ, text string, seconds int) error {
 		calls = append(calls, notifyCall{way, typ, text, seconds})
 		return nil
 	})
-	r.Cancelled = func() bool { return true }
-	err := r.Restart(t.Context(), "x", Announcement{Minutes: 5, Kick: 1}, nil)
+	c.Poll = func() error { return ErrCancelled }
+	err := c.Run(t.Context(), Announcement{Minutes: 5, Kick: 1}, down, Progress{})
 	require.ErrorIs(t, err, ErrCancelled, "err")
 	last := calls[len(calls)-1]
 	require.Equal(t, "notification", last.way, "calls = %v", calls)
@@ -207,20 +206,16 @@ func TestACancelNoticeUsesTheWayOfTheCountdown(t *testing.T) {
 func TestSlowNotificationsDoNotDelayTheRestart(t *testing.T) {
 	cmd := &recCommander{}
 	clk := newFakeClock()
-	start := clk.t
-	r := countdownRestarter(t, cmd, func(ctx context.Context, way, typ, text string, seconds int) error {
+	c, down := notifyCountdown(clk, cmd, 3, func(ctx context.Context, way, typ, text string, seconds int) error {
 		dl, ok := ctx.Deadline()
 		require.True(t, ok, "Notify has no short deadline: %v %v", dl, ok)
 		assert.LessOrEqual(t, time.Until(dl), 5*time.Second, "Notify has no short deadline: %v %v", dl, ok)
 		clk.add(5 * time.Second) // the API and the mod take their time
 		return nil
 	})
-	r.Now = clk.Now
-	r.Sleep = clk.add
-	err := r.Restart(t.Context(), "x", Announcement{Minutes: 3}, nil)
+	err := c.Run(t.Context(), Announcement{Minutes: 3}, down, Progress{})
 	require.NoError(t, err)
-	got := clk.t.Sub(start)
-	assert.Equal(t, 3*time.Minute, got)
+	assert.Equal(t, down, clk.t)
 }
 
 func TestDurationTextKeepsTheSecondsOfAFractionalMinute(t *testing.T) {

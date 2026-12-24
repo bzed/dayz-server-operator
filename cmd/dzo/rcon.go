@@ -17,7 +17,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/bzed/dayz-server-operator/internal/battleye"
-	"github.com/bzed/dayz-server-operator/internal/instance"
 	"github.com/bzed/dayz-server-operator/internal/runfiles"
 )
 
@@ -174,8 +173,13 @@ func newRconRotateCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			lc := instance.Lifecycle{UserMode: true}
-			active, err := lc.IsRunning(cmd.Context(), inst.Name)
+			l := launcherOf(cmd, cfg, configPath)
+			if restart {
+				if err := refuseWhileBusy(cmd.Context(), l, inst.Name); err != nil {
+					return err
+				}
+			}
+			active, err := l.LC.IsRunning(cmd.Context(), inst.Name)
 			if err != nil {
 				return err
 			}
@@ -195,7 +199,10 @@ func newRconRotateCmd() *cobra.Command {
 			}
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "new RCon password for %s written to %s\n", inst.Name, path)
 			if active {
-				return lc.Restart(cmd.Context(), inst.Name)
+				if err := endMaintenance(cmd, l, inst.Name); err != nil {
+					return err
+				}
+				return l.LC.Restart(cmd.Context(), inst.Name)
 			}
 			return nil
 		},

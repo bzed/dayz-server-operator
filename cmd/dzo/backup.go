@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/bzed/dayz-server-operator/internal/backup"
+	"github.com/bzed/dayz-server-operator/internal/config"
 	"github.com/bzed/dayz-server-operator/internal/instance"
 )
 
@@ -252,6 +253,14 @@ func newRestoreCmd() *cobra.Command {
 			"for example mpmissions/<map>/storage_1.",
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, err := config.Load(configPath)
+			if err != nil {
+				return err
+			}
+			l := launcherOf(cmd, cfg, configPath)
+			if err := refuseWhileBusy(cmd.Context(), l, args[0]); err != nil {
+				return err
+			}
 			m, err := backupFor(configPath, args[0])
 			if err != nil {
 				return err
@@ -273,6 +282,9 @@ func newRestoreCmd() *cobra.Command {
 				Start: func(ctx context.Context) error {
 					if !wasActive {
 						return nil // it was stopped: leave it stopped
+					}
+					if err := endMaintenance(cmd, l, args[0]); err != nil {
+						return err
 					}
 					return lc.Start(ctx, args[0])
 				},

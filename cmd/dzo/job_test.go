@@ -47,7 +47,12 @@ cd "$(dirname "$0")" || exit 1
 echo "$@" >> log
 for a in "$@"; do
 	case $a in
-	show) echo "ActiveState=$(cat state)"; exit 0 ;;
+	show)
+		case "$*" in
+		*dzo-job@*) [ -e job ] && echo ActiveState=active || echo ActiveState=inactive ;;
+		*) echo "ActiveState=$(cat state)" ;;
+		esac
+		exit 0 ;;
 	start)
 		gens=$(sed -n 's/^ExecStartPre=.*--generations=//p' loaded | tr '_-' '/+' | awk '{ while (length($0) % 4) $0 = $0 "="; print }')
 		[ -z "$gens" ] || echo "$gens" | base64 -d > RUNTIME/running.json

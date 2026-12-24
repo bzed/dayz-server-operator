@@ -20,9 +20,10 @@ func pathSystemctl(t testing.TB, body string) {
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
-// showState is the shell line a fake systemctl answers `show` with.
+// showState are the shell lines a fake systemctl answers `show` with. No job runs.
 func showState(state string) string {
-	return "for a in \"$@\"; do [ \"$a\" = show ] && { echo ActiveState=" + state + "; exit 0; }; done\n"
+	return "for a in \"$@\"; do case $a in dzo-job@*) echo ActiveState=inactive; exit 0 ;; esac; done\n" +
+		"for a in \"$@\"; do [ \"$a\" = show ] && { echo ActiveState=" + state + "; exit 0; }; done\n"
 }
 
 const brokenShow = "for a in \"$@\"; do [ \"$a\" = show ] && { echo no user manager >&2; exit 1; }; done\n"

@@ -40,7 +40,7 @@ func newInstanceRemoveCmd() *cobra.Command {
 		Use:   "remove <name> [--keep-snapshots] [--delete-logs] [--yes]",
 		Short: "Delete an instance: stop it, remove its units and its data directory, and (unless kept) its snapshots",
 		Long: "Stops the instance, removes its units and timers, deletes instances/<name> (the whole subvolume: mission, " +
-			"profiles, persistence) and, unless --keep-snapshots, its snapshots. The log archive is kept unless " +
+			"profiles, persistence), its restart history and, unless --keep-snapshots, its snapshots. The log archive is kept unless " +
 			"--delete-logs. Mods and server builds in the cache are not touched. Afterwards delete " +
 			"instances/<name>/ from the site repository and commit it, or the instance comes back with `dzo instance create`.",
 		Args: cobra.ExactArgs(1),
@@ -65,7 +65,11 @@ func newInstanceRemoveCmd() *cobra.Command {
 			if err := confirm(cmd, yes, what+"."); err != nil {
 				return err
 			}
-			lc := instance.Lifecycle{UserMode: true}
+			l := launcherOf(cmd, cfg, configPath)
+			lc := l.LC
+			if err := refuseWhileBusy(cmd.Context(), l, name); err != nil {
+				return err
+			}
 			active, err := lc.IsRunning(cmd.Context(), name)
 			if err != nil {
 				return err
@@ -106,6 +110,9 @@ func newInstanceRemoveCmd() *cobra.Command {
 			}
 			if deleteLogs {
 				_ = os.RemoveAll(logArchive(cfg, name))
+			}
+			if err := l.Store.Forget(name); err != nil {
+				return err
 			}
 			_, _ = fmt.Fprintf(out, "now delete instances/%s from the site repository and commit it\n", name)
 			return nil
