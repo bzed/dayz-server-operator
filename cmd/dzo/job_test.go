@@ -66,6 +66,7 @@ for a in "$@"; do
 		echo active > state; exit 0 ;;
 	enable)
 		[ -e enable-fails ] && { echo no enable; exit 1; }
+		case "$*" in *--now*dzo-serve.service*) : > serve ;; esac
 		exit 0 ;;
 	disable)
 		[ -e disable-fails ] && { echo no disable; exit 1; }

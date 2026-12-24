@@ -452,6 +452,7 @@ func (d *downtime) syncUnits(ctx context.Context, mods []string) error {
 		}
 		return err
 	}
+	reload := serveReload(ctx, d.lc)
 	res, err := units.Sync(ctx, o, d.tree, d.lc, false)
 	printWarnings(d.cmd.ErrOrStderr(), res.Warnings)
 	if err != nil {
@@ -460,7 +461,7 @@ func (d *downtime) syncUnits(ctx context.Context, mods []string) error {
 	for _, err := range res.Failed { // the timers can wait, the server cannot
 		printWarnings(d.cmd.ErrOrStderr(), []string{err.Error()})
 	}
-	if err := reloadServe(ctx, d.lc); err != nil {
+	if err := reload(ctx); err != nil {
 		printWarnings(d.cmd.ErrOrStderr(), []string{err.Error()})
 	}
 	return nil

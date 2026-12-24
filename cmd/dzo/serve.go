@@ -31,14 +31,14 @@ func newServeCmd() *cobra.Command {
 		Long: "Serves /api/v1 on serve.listen and /mod/v1/sync on serve.mod_listen. " +
 			"SIGHUP re-reads the site config (new instances appear, live state is kept).",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := config.Load(configPath)
-			if err != nil {
-				return err
-			}
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 			reload, stopReload := reloadOnSIGHUP(ctx)
 			defer stopReload()
+			cfg, err := config.Load(configPath)
+			if err != nil {
+				return err
+			}
 			logf := func(f string, a ...any) { _, _ = fmt.Fprintf(cmd.ErrOrStderr(), f+"\n", a...) }
 			hubs := admin.NewRegistry(serve.TokenDir(cfg))
 			return serve.Run(ctx, cfg, serve.Options{

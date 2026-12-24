@@ -370,8 +370,9 @@ Applying a change
 -----------------
 
 ``dzo instance apply`` and ``dzo units sync`` write the units and the timers, then tell systemd to read them. Then
-they run ``systemctl --user reload dzo-serve.service`` if ``dzo serve`` runs, so it reads the site again. They do
-this also when no unit changed, because the site can have changed. A restart job does the same when it writes the
+they run ``systemctl --user reload dzo-serve.service`` if ``dzo serve`` ran before, so it reads the site again. They do
+this also when no unit changed, because the site can have changed. A ``dzo serve`` that the command itself starts gets
+no reload: it reads the site at its start. A restart job does the same when it writes the
 units. If the reload of ``dzo serve`` fails, dzo prints a warning and the command continues. ``--dry-run`` does not reload.
 
 If systemd does not read, enable or disable a unit, the command exits with an error that begins with ``daemon-reload:``,

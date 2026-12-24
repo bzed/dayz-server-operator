@@ -77,6 +77,10 @@ func syncUnits(cmd *cobra.Command, configPath, quadletDir, unitDir string, deplo
 	o := unitOptions(cfg, configPath, quadletDir, unitDir)
 	o.Deploy = deploy
 	lc := instance.Lifecycle{UserMode: true}
+	reload := func(context.Context) error { return nil }
+	if !dry {
+		reload = serveReload(cmd.Context(), lc)
+	}
 	res, err := units.Sync(cmd.Context(), o, tree, lc, dry)
 	out := cmd.OutOrStdout()
 	verb := "wrote"
@@ -97,32 +101,43 @@ func syncUnits(cmd *cobra.Command, configPath, quadletDir, unitDir string, deplo
 		_, _ = fmt.Fprintln(out, "units are up to date")
 	}
 	failed := res.Failed
-	if !dry { // also without a changed file: the site may have changed
-		if err := reloadServe(cmd.Context(), lc); err != nil && needServe {
-			failed = append(failed, err)
-		} else if err != nil {
-			printWarnings(cmd.ErrOrStderr(), []string{err.Error()})
-		}
+	// Also without a changed file: the site may have changed.
+	if err := reload(cmd.Context()); err != nil && needServe {
+		failed = append(failed, err)
+	} else if err != nil {
+		printWarnings(cmd.ErrOrStderr(), []string{err.Error()})
 	}
 	return errors.Join(failed...)
 }
 
-// serveReloadLimit bounds the look at dzo serve and its reload.
+// serveReloadLimit bounds each look at dzo serve, and its reload.
 const serveReloadLimit = 30 * time.Second
 
-// reloadServe tells a running dzo serve to read the site again, after the units have been written.
-func reloadServe(ctx context.Context, lc instance.Lifecycle) error {
+// serveReload looks whether dzo serve runs, before the units are written, and returns what tells that one to read
+// the site again after that. One that the sync starts reads the new site by itself.
+func serveReload(ctx context.Context, lc instance.Lifecycle) (reload func(context.Context) error) {
 	const unit = "dzo-serve.service"
+	runs := func(ctx context.Context) (bool, error) {
+		state, err := lc.UnitState(ctx, unit)
+		return err == nil && (state == "active" || state == "reloading"), err
+	}
 	ctx, cancel := context.WithTimeout(ctx, serveReloadLimit)
 	defer cancel()
-	state, err := lc.UnitState(ctx, unit)
-	if err == nil && (state == "active" || state == "reloading") {
-		err = lc.Reload(ctx, unit)
+	before, err := runs(ctx)
+	return func(ctx context.Context) error {
+		ctx, cancel := context.WithTimeout(ctx, serveReloadLimit)
+		defer cancel()
+		if err == nil && before {
+			before, err = runs(ctx)
+		}
+		if err == nil && before {
+			err = lc.Reload(ctx, unit)
+		}
+		if err != nil {
+			return fmt.Errorf("reloading %s: %w", unit, err)
+		}
+		return nil
 	}
-	if err != nil {
-		return fmt.Errorf("reloading %s: %w", unit, err)
-	}
-	return nil
 }
 
 func newInstanceCreateCmd() *cobra.Command {

@@ -464,6 +464,11 @@ func TestServeAndWebUnits(t *testing.T) {
 	assert.Contains(t, got["dzo-web.service"], "ExecStart=/usr/bin/dzo web\n")
 	assert.Contains(t, got["dzo-web.service"], "ExecReload=/bin/kill -HUP $MAINPID", "a reload re-reads the certificate files")
 	assert.Contains(t, got["dzo-web.service"], "WantedBy=default.target")
+	for _, unit := range []string{"dzo-serve.service", "dzo-web.service", "dzo-exporter.service"} {
+		service, _, _ := strings.Cut(got[unit], "[Install]")
+		_, service, _ = strings.Cut(service, "[Service]")
+		assert.Contains(t, service, "\nRestartForceExitStatus=SIGHUP\n", "%s: systemd takes the death by a HUP for a clean exit", unit)
+	}
 
 	// an instance with the dzo-admin mod needs serve, unless it is switched off
 	write(t, filepath.Join(e.data, "site", "site.yaml"), "image: localhost/dzo-runtime:test\nlocal_mods:\n  tools: {path: "+filepath.Join(e.data, "toolsrc")+"}\n  dzo-admin: {path: "+filepath.Join(e.data, "toolsrc")+"}\n")

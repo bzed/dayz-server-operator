@@ -232,11 +232,15 @@ func timerFiles(t instance.TimerUnit) []File {
 	}
 }
 
+// serviceRest ends the [Service] section of the services that a HUP reloads. systemd takes the death by a HUP that
+// comes before the handler is there for a clean exit, which Restart=on-failure leaves as it is.
+const serviceRest = "\nExecReload=/bin/kill -HUP $MAINPID\nRestart=on-failure\nRestartSec=5\nRestartForceExitStatus=SIGHUP\n\n"
+
 // ExporterUnit is the long-running exporter service.
 func exporterUnit(o Options) File {
 	return File{Dir: Systemd, Name: "dzo-exporter.service", Enable: "dzo-exporter.service", Content: generated(
 		"[Unit]\nDescription=dzo exporter (/metrics and /status)\nAfter=network.target\n\n" +
-			"[Service]\nEnvironment=" + instance.ServicePathEnv + "\nExecStart=" + o.cmd("exporter") + "\nExecReload=/bin/kill -HUP $MAINPID\nRestart=on-failure\nRestartSec=5\n\n" +
+			"[Service]\nEnvironment=" + instance.ServicePathEnv + "\nExecStart=" + o.cmd("exporter") + serviceRest +
 			"[Install]\nWantedBy=default.target\n")}
 }
 
@@ -253,14 +257,14 @@ func webConfigured(cfg *config.Config) bool {
 func serveUnit(o Options) File {
 	return File{Dir: Systemd, Name: "dzo-serve.service", Enable: "dzo-serve.service", Content: generated(
 		"[Unit]\nDescription=dzo serve (the API and the endpoint of the dzo-admin mods)\nAfter=network.target\n\n" +
-			"[Service]\nEnvironment=" + instance.ServicePathEnv + "\nExecStart=" + o.cmd("serve") + "\nExecReload=/bin/kill -HUP $MAINPID\nRestart=on-failure\nRestartSec=5\n\n" +
+			"[Service]\nEnvironment=" + instance.ServicePathEnv + "\nExecStart=" + o.cmd("serve") + serviceRest +
 			"[Install]\nWantedBy=default.target\n")}
 }
 
 func webUnit(o Options) File {
 	return File{Dir: Systemd, Name: "dzo-web.service", Enable: "dzo-web.service", Content: generated(
 		"[Unit]\nDescription=dzo web interface\nAfter=network.target\n\n" +
-			"[Service]\nEnvironment=" + instance.ServicePathEnv + "\nExecStart=" + o.cmd("web") + "\nExecReload=/bin/kill -HUP $MAINPID\nRestart=on-failure\nRestartSec=5\n\n" +
+			"[Service]\nEnvironment=" + instance.ServicePathEnv + "\nExecStart=" + o.cmd("web") + serviceRest +
 			"[Install]\nWantedBy=default.target\n")}
 }
 

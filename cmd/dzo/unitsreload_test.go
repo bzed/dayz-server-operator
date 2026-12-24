@@ -4,6 +4,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -51,4 +53,32 @@ func TestSyncReloadsServe(t *testing.T) {
 	out = sync("units", "sync")
 	assert.Contains(t, out, "warning: reloading dzo-serve.service")
 	assert.NotContains(t, e.calls(), "below the lock")
+}
+
+// A dzo serve that the sync itself starts reads the new site anyway. The signal of a reload could come before it
+// listens for one.
+func TestSyncDoesNotReloadTheServeThatItStarts(t *testing.T) {
+	e := newJobEnv(t, t.TempDir())
+	b, err := os.ReadFile(e.cfgPath)
+	require.NoError(t, err)
+	writeFile(t, e.cfgPath, string(b)+"serve: {enabled: true}\n")
+	sync := func(args ...string) string {
+		t.Helper()
+		before := len(e.calls())
+		out, err := runCmd(t, append(append([]string{"units", "sync"}, args...), "--config", e.cfgPath)...)
+		require.NoError(t, err, out)
+		return e.calls()[before:]
+	}
+	const look, start = "ExecStart dzo-serve.service\n", "--user enable --now"
+	result := filepath.Join(e.cfg.Paths.DB, "apply.json")
+	for _, args := range [][]string{nil, {"--result", result}} { // by hand, and the apply of the web
+		_ = os.Remove(filepath.Join(e.ctl, "serve"))
+		calls := sync(args...)
+		require.Contains(t, calls, look)
+		assert.Less(t, strings.Index(calls, look), strings.Index(calls, start), "the state is that of before:\n%s", calls)
+		assert.NotContains(t, calls, "reload dzo-serve.service")
+
+		calls = sync(args...)
+		assert.Less(t, strings.Index(calls, start), strings.Index(calls, "--user reload dzo-serve.service"), "now it ran before:\n%s", calls)
+	}
 }
