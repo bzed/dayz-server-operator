@@ -83,10 +83,33 @@ func ReadFile(root *os.Root, name string, limit int64) ([]byte, error) {
 	return b, nil
 }
 
+// HostText is the text of an error of the host (no space, no permission, a broken disk), without the paths that are
+// in err. For any other error it is other.
+func HostText(err error, other string) string {
+	for _, host := range []syscall.Errno{syscall.ENOSPC, syscall.EDQUOT, syscall.EROFS, syscall.EACCES, syscall.EIO} {
+		if errors.Is(err, host) {
+			return "the host has an error: " + host.Error()
+		}
+	}
+	return other
+}
+
 // WriteFile writes data to name below root through a temporary file created
 // with O_EXCL in the same directory, then renames it over name. A symlink at
 // name is replaced, not followed. Missing parent directories get mode 0o750.
 func WriteFile(root *os.Root, name string, data []byte, perm os.FileMode) error {
+	return writeFile(root, name, data, perm, false)
+}
+
+// WriteFileSync is WriteFile for data that must survive a power loss: it syncs
+// the file before the rename and the directory after it, so that name has the
+// old or the new content, never an empty or a partial one. An error of the
+// directory sync leaves the new content in place.
+func WriteFileSync(root *os.Root, name string, data []byte, perm os.FileMode) error {
+	return writeFile(root, name, data, perm, true)
+}
+
+func writeFile(root *os.Root, name string, data []byte, perm os.FileMode, durable bool) error {
 	name = filepath.ToSlash(name)
 	dir := path.Dir(name)
 	if dir != "." {
@@ -104,6 +127,9 @@ func WriteFile(root *os.Root, name string, data []byte, perm os.FileMode) error 
 		return fmt.Errorf("safefs: %w", err)
 	}
 	_, err = f.Write(data)
+	if err == nil && durable {
+		err = f.Sync()
+	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
@@ -113,6 +139,33 @@ func WriteFile(root *os.Root, name string, data []byte, perm os.FileMode) error 
 	if err != nil {
 		_ = root.Remove(tmp) // best effort; the write error is what matters
 		return fmt.Errorf("safefs: write %s: %w", name, err)
+	}
+	if durable {
+		return syncDir(root, dir)
+	}
+	return nil
+}
+
+// RemoveSync removes name below root and syncs its directory, so that the file does not come back
+// after a power loss. A missing file is an error wrapping fs.ErrNotExist. After an error of the
+// directory sync the file is gone.
+func RemoveSync(root *os.Root, name string) error {
+	name = filepath.ToSlash(name)
+	if err := root.Remove(name); err != nil {
+		return fmt.Errorf("safefs: %w", err)
+	}
+	return syncDir(root, path.Dir(name))
+}
+
+// syncDir makes a change of the names in dir durable.
+func syncDir(root *os.Root, dir string) error {
+	d, err := root.Open(dir)
+	if err != nil {
+		return fmt.Errorf("safefs: %w", err)
+	}
+	defer func() { _ = d.Close() }() // read-only handle
+	if err := d.Sync(); err != nil {
+		return fmt.Errorf("safefs: sync %s: %w", dir, err)
 	}
 	return nil
 }

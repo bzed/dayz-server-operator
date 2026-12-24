@@ -13,8 +13,11 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/bzed/dayz-server-operator/internal/admin"
 	"github.com/bzed/dayz-server-operator/internal/api"
 	"github.com/bzed/dayz-server-operator/internal/config"
+	"github.com/bzed/dayz-server-operator/internal/control"
+	"github.com/bzed/dayz-server-operator/internal/instance"
 	"github.com/bzed/dayz-server-operator/internal/serve"
 	"github.com/bzed/dayz-server-operator/internal/site"
 	"github.com/bzed/dayz-server-operator/internal/version"
@@ -28,22 +31,27 @@ func newServeCmd() *cobra.Command {
 		Long: "Serves /api/v1 on serve.listen and /mod/v1/sync on serve.mod_listen. " +
 			"SIGHUP re-reads the site config (new instances appear, live state is kept).",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := config.Load(configPath)
-			if err != nil {
-				return err
-			}
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 			reload, stopReload := reloadOnSIGHUP(ctx)
 			defer stopReload()
+			cfg, err := config.Load(configPath)
+			if err != nil {
+				return err
+			}
+			logf := func(f string, a ...any) { _, _ = fmt.Fprintf(cmd.ErrOrStderr(), f+"\n", a...) }
+			hubs := admin.NewRegistry(serve.TokenDir(cfg))
 			return serve.Run(ctx, cfg, serve.Options{
 				Version: version.String(), Reload: reload,
 				Load: func() (*site.Tree, error) { return site.LoadTree(cfg.Paths.Site) },
 				Ready: func(apiAddr, modAddr string) {
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "api on %s, mod endpoint on %s\n", apiAddr, modAddr)
 				},
-				Logf:   func(f string, a ...any) { _, _ = fmt.Fprintf(cmd.ErrOrStderr(), f+"\n", a...) },
-				Notify: newNotifier(cfg), Lookups: true,
+				Logf: logf, Notify: newNotifier(cfg), Lookups: true,
+				Hubs: hubs, Control: control.New(control.Options{
+					Cfg: cfg, Hubs: hubs, Lifecycle: instance.Lifecycle{UserMode: true}, Launcher: launcherOf(cmd, cfg, configPath), Logf: logf,
+					Units: siteUnits(configPath), Scrub: scrubberOfAll(cfg),
+				}),
 			})
 		},
 	}

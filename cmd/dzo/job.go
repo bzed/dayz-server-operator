@@ -1,0 +1,608 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/bzed/dayz-server-operator/internal/backup"
+	"github.com/bzed/dayz-server-operator/internal/config"
+	"github.com/bzed/dayz-server-operator/internal/instance"
+	"github.com/bzed/dayz-server-operator/internal/jobs"
+	"github.com/bzed/dayz-server-operator/internal/notify"
+	"github.com/bzed/dayz-server-operator/internal/resolve"
+	"github.com/bzed/dayz-server-operator/internal/runfiles"
+	"github.com/bzed/dayz-server-operator/internal/site"
+	"github.com/bzed/dayz-server-operator/internal/units"
+)
+
+const (
+	// exitUnfinished is the exit code of a job that a signal ended while the server is down. It is not 1,
+	// which systemd takes for the end of the job (RestartPreventExitStatus): if it was not systemd that
+	// stopped the unit, the job is started again and goes on.
+	exitUnfinished = 75
+	// stopMargin is how much longer than systemd a job waits for a server that is stopping: the
+	// ExecStopPost commands come after the stop.
+	stopMargin = 2 * time.Minute
+	// rconTry bounds one try of an RCon command in a countdown. The countdown gives a command ten
+	// seconds, so a lost packet is sent again in that time.
+	rconTry = 4 * time.Second
+	// switchTimeout bounds the switch to another unit, which a shutdown does not cut off. The unit of the
+	// job has 90 seconds to end.
+	switchTimeout = time.Minute
+)
+
+// newInstanceJobCmd is what the unit dzo-job@<name>.service runs, see jobs.Launcher.
+func newInstanceJobCmd() *cobra.Command {
+	var configPath string
+	c := &cobra.Command{
+		Use:    "job <name> <id>",
+		Short:  "Run a requested restart, stop or start to its end, or go on with it (the job unit runs this)",
+		Hidden: true,
+		Args:   cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, err := config.Load(configPath)
+			if err != nil {
+				return err
+			}
+			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			err = runJob(ctx, cmd, cfg, configPath, args[0], args[1])
+			var code *exitCodeErr
+			cmd.SilenceErrors = errors.As(err, &code) // the log says it already
+			return err
+		},
+	}
+	configFlag(c, &configPath)
+	return c
+}
+
+// runJob runs a job and turns its result into the exit code: 0 for done and cancelled, 1 for failed.
+func runJob(ctx context.Context, cmd *cobra.Command, cfg *config.Config, configPath, name, id string) error {
+	log := &jobLog{out: cmd.OutOrStdout(), scrub: scrubber(cfg, name)}
+	defer log.Close()
+	if err := log.open(jobs.Store{Dir: cfg.Paths.DB}, name, id); err != nil {
+		_, _ = fmt.Fprintf(log, "there is no log file: %v\n", err)
+	}
+	jobCmd := &cobra.Command{}
+	jobCmd.SetContext(ctx)
+	jobCmd.SetOut(log)
+	jobCmd.SetErr(log)
+	rec, err := jobRunner(jobCmd, cfg, configPath, name).Run(ctx, name, id)
+	switch {
+	case err != nil && ctx.Err() != nil && rec.ID != "":
+		_, _ = fmt.Fprintf(log, "ended by a signal in the phase %s, the job is not finished\n", rec.Phase)
+		return &exitCodeErr{code: exitUnfinished}
+	case err != nil:
+		return err
+	case rec.Phase == jobs.PhaseDone, rec.Phase == jobs.PhaseCancelled:
+		return nil
+	}
+	return &exitCodeErr{code: 1}
+}
+
+// jobRunner is the runner of the jobs of a server, with what it needs from the configuration as it is now.
+func jobRunner(cmd *cobra.Command, cfg *config.Config, configPath, name string) jobs.Runner {
+	logf := func(f string, a ...any) { _, _ = fmt.Fprintf(cmd.ErrOrStderr(), f+"\n", a...) }
+	r := jobs.Runner{
+		Store: jobs.Store{Dir: cfg.Paths.DB}, Server: instance.Lifecycle{UserMode: true},
+		Steps: jobSteps(cmd, cfg, configPath, name), Log: logf,
+	}
+	var err error
+	if r.BootID, err = jobs.BootID(); err != nil {
+		logf("%v", err)
+	}
+	inst, err := siteInstance(cfg, name)
+	if err != nil {
+		logf("the configuration of %s does not load, its players cannot be told anything: %v", name, err)
+		r.CheckRestart = true
+	} else {
+		r.StopWait = inst.StopLimit() + stopMargin
+	}
+	if send := newNotifier(cfg); send != nil {
+		r.Event = func(ctx context.Context, ev notify.Event) {
+			if inst != nil {
+				ev.Targets = inst.Notify.Discord
+			}
+			if err := send(ctx, ev); err != nil {
+				logf("notification failed: %v", err)
+			}
+		}
+	}
+	return r
+}
+
+// jobSteps are the parts of a job that need the site. What the countdown needs is resolved now and kept,
+// so that a site that breaks later does not end it. Check, Ready and Down read the site when they run.
+func jobSteps(cmd *cobra.Command, cfg *config.Config, configPath, name string) jobs.Steps {
+	lc := instance.Lifecycle{UserMode: true}
+	shown := recordError(cfg, name, "the log of the job", func(f string, a ...any) { _, _ = fmt.Fprintf(cmd.ErrOrStderr(), f+"\n", a...) })
+	runtime := filepath.Join(cfg.Paths.Instances, name, "runtime")
+	deploy, upgrade := deployFunc(cmd, cfg, configPath, name, lc), upgradeFunc(cmd, cfg, configPath, name, lc)
+	s := jobs.Steps{
+		Check: func(ctx context.Context) error { return shown(checkRender(ctx, cmd, cfg, name)) },
+		Ready: func(context.Context) error { return shown(deployable(configPath, name)) },
+		Got:   func(r jobs.Record) []string { return broughtMods(runtime, r.Points) },
+		Down: func(ctx context.Context, r jobs.Record, done func(string) bool, finish func(string) error) ([]string, error) {
+			step := deploy
+			if r.Build != "" {
+				step = upgrade
+			}
+			installed, err := step(ctx, r, done, finish)
+			return installed, shown(err)
+		},
+	}
+	inst, err := siteInstance(cfg, name)
+	if err == nil {
+		s.Dial, err = jobDialer(cfg, inst, func(f string, a ...any) { _, _ = fmt.Fprintf(cmd.ErrOrStderr(), f+"\n", a...) })
+	}
+	if err != nil {
+		s.Dial = func(context.Context) (instance.Commander, error) { return nil, err }
+		return s
+	}
+	s.Notify = lazyNotifier(cfg, name)
+	s.Rules = func(r jobs.Record) []instance.AnnounceRule {
+		a := inst.Restarts.Announce
+		if r.Reason == jobs.ReasonUpdate {
+			a = inst.Updates.RestartAnnounce
+		}
+		return resolve.AnnouncementOf(a, "").Rules
+	}
+	return s
+}
+
+// jobDialer connects to the RCon of a server for a countdown, or to unlock it.
+func jobDialer(cfg *config.Config, inst *resolve.Instance, logf func(string, ...any)) (func(context.Context) (instance.Commander, error), error) {
+	password, err := runfiles.RConPassword(cfg.Paths.Secrets, inst.Name)
+	if err != nil {
+		return nil, err
+	}
+	return rconDialer(inst.RConAddr(), password, rconTry, logf), nil
+}
+
+// siteInstance resolves a server from the site as it is now.
+func siteInstance(cfg *config.Config, name string) (*resolve.Instance, error) {
+	tree, err := site.LoadTree(cfg.Paths.Site)
+	if err != nil {
+		return nil, err
+	}
+	return resolve.Resolve(cfg, tree, name)
+}
+
+// deployable looks whether the server could be deployed and started again, with everything read anew. It
+// runs no scripts; what they do wrong is only found by checkRender.
+func deployable(configPath, name string) error {
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		return &site.ScopeError{Err: err}
+	}
+	inst, err := siteInstance(cfg, name)
+	if err != nil {
+		return err
+	}
+	return installedCompletely(inst)
+}
+
+// checkRender is a dry run of the render that the start would do.
+func checkRender(ctx context.Context, cmd *cobra.Command, cfg *config.Config, name string) error {
+	inst, err := siteInstance(cfg, name)
+	if err != nil {
+		return err
+	}
+	if err := installedCompletely(inst); err != nil {
+		return err
+	}
+	c := &cobra.Command{} // the render runs with the context of its command
+	c.SetContext(ctx)
+	c.SetOut(cmd.OutOrStdout())
+	c.SetErr(cmd.ErrOrStderr())
+	return renderInstance(c, cfg, inst, true, false)
+}
+
+func installedCompletely(inst *resolve.Instance) error {
+	if len(inst.Missing) > 0 {
+		return fmt.Errorf("instance %s is not installed completely: %s", inst.Name, strings.Join(inst.Missing, "; "))
+	}
+	return nil
+}
+
+// The points of the work on a server that is down, in their order. A finished one is not done again
+// after a crash; one that a crash cut off is, so each can be repeated.
+const (
+	pointPreUpdate   = "pre_update"
+	pointSnapshot    = "snapshot"
+	pointDestructive = "destructive"
+	pointWipe        = "wipe"
+	pointUnits       = jobs.PointUnits
+	pointPostUpdate  = "post_update"
+	// pointMods is a note, made before the snapshot: the mods that wait, each with the generation that the
+	// server ran ("mods:@a=1,@b=7"). After the switch the unit has the new ones, and without a running
+	// record nothing else tells which are new.
+	pointMods = "mods:"
+)
+
+// downFunc is jobs.Steps.Down.
+type downFunc = func(ctx context.Context, r jobs.Record, done func(point string) bool, finish func(point string) error) (installed []string, err error)
+
+// broughtMods lists the mods that waited before the server started, and of which it runs another
+// generation now.
+func broughtMods(runtime string, points []string) []string {
+	before := notedMods(points)
+	now, _ := units.Running(&resolve.Instance{Paths: resolve.Paths{Runtime: runtime}})
+	maps.DeleteFunc(before, func(mod, gen string) bool { return now.Mods[mod] == "" || now.Mods[mod] == gen })
+	return slices.Sorted(maps.Keys(before))
+}
+
+// notedMods reads the pointMods notes. The first note about a mod counts.
+func notedMods(points []string) map[string]string {
+	mods := map[string]string{}
+	for _, p := range points {
+		list, ok := strings.CutPrefix(p, pointMods)
+		if !ok {
+			continue
+		}
+		for _, m := range strings.Split(list, ",") {
+			name, gen, _ := strings.Cut(m, "=")
+			if _, have := mods[name]; !have {
+				mods[name] = gen
+			}
+		}
+	}
+	return mods
+}
+
+// unchanged says in an error what was not done, for a job that may have begun in another process.
+func unchanged(done func(string) bool) string {
+	switch {
+	case done(pointUnits):
+		return "the update is installed already"
+	case done(pointWipe):
+		return "the world is wiped already, but the update is not installed"
+	case done(pointDestructive):
+		return "the wipe may have begun, the update is not installed"
+	}
+	return "nothing was changed"
+}
+
+// holdBack is the end of a downtime that failed with err before the units were switched. The update did
+// not get its hook and its snapshot, but `dzo instance apply` may have written it to the unit. So the unit
+// gets its mods again in the generations that the server ran, and the build, if that is given. If that
+// fails, the server must not start.
+func holdBack(ctx context.Context, cmd *cobra.Command, cfg *config.Config, configPath, name, build string, lc instance.Lifecycle, err error) error {
+	if perr := putBack(ctx, cmd, cfg, configPath, name, build, lc); perr != nil {
+		return fmt.Errorf("%w; %w, because its unit may bring the update and could not be put back: %w", err, instance.ErrKeepDown, perr)
+	}
+	return err
+}
+
+// putBack is units.PutBack. It goes on when ctx ends.
+func putBack(ctx context.Context, cmd *cobra.Command, cfg *config.Config, configPath, name, build string, lc instance.Lifecycle) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), switchTimeout)
+	defer cancel()
+	res, err := units.PutBack(ctx, unitOptions(cfg, configPath, "", ""), lc, name, build)
+	if err != nil {
+		return err
+	}
+	printWarnings(cmd.ErrOrStderr(), res.Warnings)
+	if len(res.Written) > 0 {
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "the unit of %s has its mods again in the generations that the server ran\n", name)
+	}
+	return nil
+}
+
+// downtime is the work on one server while it is down.
+type downtime struct {
+	cmd    *cobra.Command
+	cfg    *config.Config
+	opts   units.Options
+	lc     instance.Lifecycle
+	tree   *site.Tree
+	inst   *resolve.Instance
+	noted  map[string]string // see pointMods
+	done   func(string) bool
+	finish func(string) error
+}
+
+// newDowntime loads the site. An instance with something missing is refused: a sync removes its unit, and
+// then not even the old state can start.
+func newDowntime(cmd *cobra.Command, cfg *config.Config, configPath, name string, lc instance.Lifecycle, r jobs.Record, done func(string) bool, finish func(string) error) (*downtime, error) {
+	tree, err := site.LoadTree(cfg.Paths.Site)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", unchanged(done), err)
+	}
+	o := unitOptions(cfg, configPath, "", "")
+	o.Deploy, o.Only = []string{name}, name
+	d := &downtime{cmd: cmd, cfg: cfg, opts: o, lc: lc, tree: tree, noted: notedMods(r.Points), done: done, finish: finish}
+	return d, d.look(name)
+}
+
+// look resolves the instance with what is installed now.
+func (d *downtime) look(name string) error {
+	inst, err := resolve.Resolve(d.cfg, d.tree, name)
+	if err == nil {
+		err = installedCompletely(inst)
+	}
+	if err != nil {
+		return fmt.Errorf("%s: %w", unchanged(d.done), err)
+	}
+	d.inst = inst
+	return nil
+}
+
+// point does the work of a point, unless it is finished.
+func (d *downtime) point(name string, work func() error) error {
+	if d.done(name) {
+		return nil
+	}
+	if err := work(); err != nil {
+		return err
+	}
+	return d.finish(name)
+}
+
+// waiting lists the mods that this job brings, sorted: what waits now, unless the units are switched
+// already, and what it has noted.
+func (d *downtime) waiting() []string {
+	mods := slices.Collect(maps.Keys(d.noted))
+	if !d.done(pointUnits) {
+		mods = append(mods, units.Waiting(d.inst)...)
+	}
+	slices.Sort(mods)
+	return slices.Compact(mods)
+}
+
+// lookAgain is waiting with the mods that the update check has installed meanwhile: a hook takes its time.
+// They come along with the switch.
+func (d *downtime) lookAgain() ([]string, error) {
+	if !d.done(pointUnits) {
+		if err := d.look(d.inst.Name); err != nil {
+			return nil, err
+		}
+	}
+	return d.waiting(), nil
+}
+
+// note records mods that wait, see pointMods.
+func (d *downtime) note(mods []string) error {
+	running, _ := units.Running(d.inst)
+	var list []string
+	for _, m := range mods {
+		if _, have := d.noted[m]; !have {
+			d.noted[m] = running.Mods[m]
+			list = append(list, m+"="+running.Mods[m])
+		}
+	}
+	if len(list) == 0 {
+		return nil
+	}
+	return d.finish(pointMods + strings.Join(list, ","))
+}
+
+func (d *downtime) preUpdate(ctx context.Context, extra map[string]any) error {
+	return d.point(pointPreUpdate, func() error {
+		if err := instanceHooks(ctx, d.cmd.OutOrStdout(), d.cfg, d.inst, hookPreUpdate, nil, extra); err != nil {
+			return fmt.Errorf("%w, %s", err, unchanged(d.done))
+		}
+		return nil
+	})
+}
+
+func (d *downtime) postUpdate(ctx context.Context, extra map[string]any) error {
+	return d.point(pointPostUpdate, func() error {
+		if err := instanceHooks(ctx, d.cmd.OutOrStdout(), d.cfg, d.inst, hookPostUpdate, nil, extra); err != nil {
+			return err
+		}
+		return ctx.Err() // a hook that a shutdown killed is only printed, and has not run
+	})
+}
+
+// snapshot takes one snapshot, for the first of the reasons that the backup policy asks for. Without
+// btrfs there is none, and the job goes on.
+func (d *downtime) snapshot(ctx context.Context, reasons ...backup.Reason) error {
+	if err := backup.Check(d.cfg, d.inst); err != nil {
+		_, _ = fmt.Fprintf(d.cmd.ErrOrStderr(), "warning: no snapshot before the update: %v\n", err)
+		return nil
+	}
+	for _, reason := range reasons {
+		res, took, err := backup.Before(ctx, backup.For(d.cfg, d.inst), d.inst.Backup, reason)
+		if err != nil {
+			return fmt.Errorf("the %s snapshot failed, %s: %w", reason, unchanged(d.done), err)
+		}
+		printWarnings(d.cmd.ErrOrStderr(), res.Warnings)
+		if took {
+			_, _ = fmt.Fprintf(d.cmd.OutOrStdout(), "snapshot %s\n", res.Snapshot.ID)
+			return nil
+		}
+	}
+	return nil
+}
+
+// errMoreMods says that other mods wait than the units step was begun with. Nothing was written.
+var errMoreMods = errors.New("another mod update was installed meanwhile")
+
+// syncUnits writes the units, that of the server with the current generations, which brings the mods. It
+// returns no error only if systemd knows them. It takes a moment and goes
+// on when ctx ends: half a switch would start the server with another build than its pin says. mods are
+// those that the job knows of: with others, installed while it waited for the units, it is errMoreMods.
+func (d *downtime) syncUnits(ctx context.Context, mods []string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), switchTimeout)
+	defer cancel()
+	o := d.opts
+	o.Reload = true
+	o.Check = func() error {
+		now, err := d.lookAgain()
+		if err == nil && !slices.Equal(now, mods) {
+			err = errMoreMods
+		}
+		return err
+	}
+	reload := serveReload(ctx, d.lc)
+	res, err := units.Sync(ctx, o, d.tree, d.lc, false)
+	printWarnings(d.cmd.ErrOrStderr(), res.Warnings)
+	if err != nil {
+		return err
+	}
+	for _, err := range res.Failed { // the timers can wait, the server cannot
+		printWarnings(d.cmd.ErrOrStderr(), []string{err.Error()})
+	}
+	if err := reload(ctx); err != nil {
+		printWarnings(d.cmd.ErrOrStderr(), []string{err.Error()})
+	}
+	return nil
+}
+
+// jobLog is where everything goes that a job prints: to the journal, and to the log file of the server.
+// A write never fails, so that a full disk does not end a job.
+type jobLog struct {
+	mu    sync.Mutex
+	out   io.Writer
+	file  *os.File // nil without a file
+	scrub func(string) string
+}
+
+// open opens the log file. A new job begins a new one, a job that goes on appends. Without such a job the
+// file stays as it is.
+func (l *jobLog) open(s jobs.Store, name, id string) error {
+	path := s.LogPath(name)
+	if path == "" {
+		return nil // the runner refuses the name
+	}
+	flags := os.O_WRONLY | os.O_CREATE | os.O_APPEND
+	if rec, found, _ := s.Load(name); !found || rec.ID != id && rec.LaunchID != id {
+		if _, err := s.PeekRequest(id); err != nil {
+			return nil // the runner says so
+		}
+		flags |= os.O_TRUNC
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, flags, 0o600) //nolint:gosec // paths.db and a checked name
+	if err != nil {
+		return err
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.file = f
+	return nil
+}
+
+func (l *jobLog) Write(b []byte) (int, error) {
+	text := l.scrub(string(b))
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	_, _ = io.WriteString(l.out, text) // see jobLog
+	if l.file != nil {
+		_, _ = l.file.WriteString(text)
+	}
+	return len(b), nil
+}
+
+// Close closes the file. A step that was left behind may still write.
+func (l *jobLog) Close() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.file != nil {
+		_ = l.file.Close() // every line was written already
+		l.file = nil
+	}
+}
+
+// urlUser is the user part of a URL, which may have a password or a token in it. It ends at the last "@"
+// before the path: a password may have one in it.
+var urlUser = regexp.MustCompile(`(\w+://)[^/\s]*@`)
+
+// scrubber hides the secrets that an error or a hook of a server may print: the password of its RCon, the URLs of
+// the webhooks, and the user in any URL (a git remote). The password may be made or changed while the job runs,
+// so it is read every time, and the old ones stay hidden.
+func scrubber(cfg *config.Config, name string) func(string) string {
+	return scrubberOf(cfg, func() []string {
+		if filepath.Base(name) != name {
+			return nil
+		}
+		return []string{name}
+	})
+}
+
+// scrubberOfAll is scrubber for the output of a command that works on every server.
+func scrubberOfAll(cfg *config.Config) func(string) string {
+	return scrubberOf(cfg, func() (names []string) {
+		es, _ := os.ReadDir(filepath.Join(cfg.Paths.Secrets, "rcon")) // no directory, no password
+		for _, e := range es {
+			names = append(names, e.Name())
+		}
+		return names
+	})
+}
+
+func scrubberOf(cfg *config.Config, servers func() []string) func(string) string {
+	var mu sync.Mutex
+	var hide []string // guarded by mu
+	add := func(s string) {
+		if s = strings.TrimSpace(s); s != "" && !slices.Contains(hide, s) {
+			hide = append(hide, s)
+		}
+	}
+	readPasswords := func() {
+		for _, name := range servers() {
+			if b, err := os.ReadFile(filepath.Join(cfg.Paths.Secrets, "rcon", name)); err == nil { //nolint:gosec // dzo's own secrets directory
+				add(string(b))
+			}
+		}
+	}
+	for _, w := range cfg.Notify.Discord {
+		add(w.URL)
+	}
+	readPasswords()
+	return func(s string) string {
+		mu.Lock()
+		defer mu.Unlock()
+		readPasswords()
+		for _, secret := range hide {
+			s = strings.ReplaceAll(s, secret, "***")
+		}
+		return urlUser.ReplaceAllString(s, "$1***@")
+	}
+}
+
+// recordError makes of an error the one that the record and the history of a job of a server show. Who reads
+// them may only know about that server: what is about the site or another server is not in it. Then the
+// whole error goes to logf, which is that log, and has to hide the secrets.
+func recordError(cfg *config.Config, name, log string, logf func(format string, a ...any)) func(error) error {
+	scrub := scrubber(cfg, name)
+	return func(err error) error {
+		if err == nil {
+			return nil
+		}
+		text, all := site.TextFor(name, err, "the site has an error that is not about this server, ask an admin ("+log+" has the details)")
+		if !all {
+			logf("%v", err)
+		}
+		return &scrubbed{scrub(text), err}
+	}
+}
+
+// scrubbed is an error whose text hides the secrets. What it is, is still known.
+type scrubbed struct {
+	text string
+	err  error
+}
+
+func (e *scrubbed) Error() string { return e.text }
+func (e *scrubbed) Unwrap() error { return e.err }

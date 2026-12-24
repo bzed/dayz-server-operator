@@ -54,6 +54,21 @@ func TestRestartsConfigValidatesTheAnnouncement(t *testing.T) {
 	require.Error(t, err, "the lock cannot come before the countdown")
 }
 
+func TestACountdownLastsADayAtMost(t *testing.T) {
+	for name, countdown := range map[string]func(i *Instance) *Announce{
+		"restarts.announce":        func(i *Instance) *Announce { return &i.Restarts.Announce },
+		"updates.restart_announce": func(i *Instance) *Announce { return &i.Updates.RestartAnnounce },
+	} {
+		i := validInstance()
+		countdown(&i).Minutes = 1440
+		require.NoError(t, i.Validate(), name)
+		countdown(&i).Minutes = 1441
+		err := i.Validate()
+		require.ErrorContains(t, err, name)
+		require.ErrorContains(t, err, "1440")
+	}
+}
+
 func TestBackupConfigValidatesTheSchedule(t *testing.T) {
 	err := (BackupConfig{Schedule: []string{"00:00", "Sat 22:30"}}).Validate()
 	require.NoError(t, err, "valid schedule")
@@ -96,25 +111,4 @@ func TestMergeWatchByLayerInstanceWins(t *testing.T) {
 	assert.Len(t, out, 2)
 	out = MergeWatch(def, nil)
 	assert.Len(t, out, 2)
-}
-
-func TestNextRestart(t *testing.T) {
-	loc := time.UTC
-	at := func(s string) time.Time { v, _ := time.ParseInLocation("2006-01-02 15:04", s, loc); return v }
-	for _, c := range []struct {
-		entries []string
-		after   string
-		want    string
-	}{
-		{[]string{"01:00", "05:00", "09:00"}, "2026-10-16 02:06", "2026-10-16 05:00"},
-		{[]string{"01:00", "05:00"}, "2026-10-16 06:00", "2026-10-17 01:00"},
-		{[]string{"05:00"}, "2026-10-16 05:00", "2026-10-17 05:00"},
-		{[]string{"*:30"}, "2026-10-16 02:45", "2026-10-16 03:30"},
-		{[]string{"Mon,Thu 04:30"}, "2026-10-16 02:00", "2026-10-19 04:30"}, // 2026-10-16 is a Friday
-		{[]string{"Mon 04:30", "nonsense"}, "2026-10-16 02:00", "2026-10-19 04:30"},
-	} {
-		got := NextRestart(c.entries, at(c.after))
-		assert.True(t, got.Equal(at(c.want)), "%v after %s = %v, want %s", c.entries, c.after, got, c.want)
-	}
-	assert.True(t, NextRestart(nil, time.Now()).IsZero(), "no schedule, no restart")
 }

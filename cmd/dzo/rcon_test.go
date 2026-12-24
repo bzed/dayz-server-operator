@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"hash/crc32"
 	"net"
 	"os"
@@ -112,6 +113,24 @@ func TestRconExecUnknownInstance(t *testing.T) {
 	assert.Error(t, err, "dzo instance shutdown of an unknown instance must be an error")
 }
 
+func TestContainerRuns(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	podman := filepath.Join(dir, "podman")
+	for script, want := range map[string]bool{"echo true": true, "echo false": false, "exit 125": false} {
+		writeFile(t, podman, "#!/bin/sh\n"+script+"\n")
+		require.NoError(t, os.Chmod(podman, 0o755)) //nolint:gosec // test fixture, needs to run
+		up, err := containerRuns(t.Context(), "dzo-x")
+		require.NoError(t, err, script)
+		assert.Equal(t, want, up, script)
+	}
+	writeFile(t, podman, "#!/bin/sh\nexec sleep 60\n")
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	_, err := containerRuns(ctx, "dzo-x")
+	require.ErrorIs(t, err, context.DeadlineExceeded, "a podman that hangs does not say that the server has ended")
+}
+
 func TestRconConsoleAndRotate(t *testing.T) {
 	isolatedHome(t)
 	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 0})
@@ -148,6 +167,7 @@ func TestRconConsoleAndRotate(t *testing.T) {
 	require.Contains(t, out, "pong", "console")
 	require.Contains(t, out, "< Player #1 Survivor connected", "the console prints server events that arrived before it ended")
 
+	pathSystemctl(t, showState("inactive"))
 	pwFile := filepath.Join(data, "secrets", "rcon", "x")
 	writeFile(t, pwFile, "old\n")
 	out, err = runCmd(t, "rcon", "rotate", "x", "--config", cfg)

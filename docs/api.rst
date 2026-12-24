@@ -16,7 +16,8 @@ Running it
 ``dzo instance apply`` (``dzo units sync``) writes ``dzo-serve.service`` and enables it as soon as an
 instance runs the dzo-admin mod, which needs the endpoint. ``serve.enabled: true`` or ``false`` in
 ``config.yaml`` forces it on or off. ``systemctl --user reload dzo-serve`` re-reads the site (the same as
-``SIGHUP``).
+``SIGHUP``). ``dzo instance apply`` and ``dzo units sync`` do this reload when ``dzo serve`` runs, see
+:ref:`applying`.
 
 ``dzo serve`` listens on ``serve.listen`` (default ``127.0.0.1:8080``) for the
 API and on ``serve.mod_listen`` (default ``127.0.0.1:2400``) for the
@@ -45,6 +46,12 @@ person it acts for in the ``X-Dzo-Actor`` header, and the origin in
 ``X-Dzo-Source``. Both go into the audit log. For other tokens these headers are
 ignored.
 
+A token has no list of permitted actions: its role and its instances are the only limits. So a token with the role
+``operator`` or ``admin`` that exists already can also restart, stop and start its servers (``server.control``,
+see :ref:`control-routes`) after the update to this version. A token with the role ``admin`` for every instance can also
+apply the configuration (``config.apply``, see :ref:`config-routes`). If a script must not do that, give it a token with a
+lower role.
+
 A token created with ``--web`` is for ``dzo web`` and the only kind that acts for logged-in people
 (:doc:`web`). On its own it can do nothing: every request must also carry the login session of a
 person in ``X-Dzo-Session``. The token then acts as that person. Without the header the answer
@@ -52,7 +59,9 @@ is ``403 this token needs a user session``. The same ``403`` answers for a
 disabled person, or one with no role on any existing instance. An unknown or
 expired session answers ``401 session expired``. While ``serve.web_url`` is not
 set (user logins are off), the answer is ``503 logins are not configured``. The audit actor is ``<token
-name>:<Steam ID>``; ``X-Dzo-Actor`` is ignored. A token is either ``--delegate`` or ``--web``, and a web
+name>:<Steam ID>``; ``X-Dzo-Actor`` is ignored. With the header ``X-Dzo-Poll: 1`` a request does not count as a use
+of the session (``session_idle_hours``). ``dzo web`` sends it when a page refreshes itself. An open stream does not
+count either. A token is either ``--delegate`` or ``--web``, and a web
 token has the role viewer, moderator, operator or admin.
 
 Roles per instance
@@ -76,6 +85,13 @@ Routes without an instance in the path check the permission like this:
      - Rule
    * - ``GET /audit``
      - ``audit.view`` is installation-wide: admin on ``*`` (and a token for every instance)
+   * - ``POST /instances/stop``, ``POST /instances/start``
+     - ``server.control_all`` is installation-wide: admin on ``*`` (and a token for every instance). An admin on
+       each instance by name is not enough
+   * - ``POST /config/apply``
+     - ``config.apply`` is installation-wide, in the same way
+   * - ``GET /config/state``
+     - ``view`` on at least one instance; what the answer has depends on the role, see :ref:`config-routes`
    * - ``GET /instances``, ``GET /``, ``GET /tiles/...``
      - ``view`` on at least one instance; the list holds the instances with any role
    * - ``POST /bans``
@@ -267,11 +283,13 @@ The rule also holds if a lower role ever gets ``users.manage``.
 ``GET /`` of a request that acts for a person has a ``user`` part: ``{"steam_id","name","username"(when set),"roles":{"<instance>":"<role>"},
 "installation":["audit.view",…]}``. ``roles`` is the effective role on each existing instance the person has
 one on. The web interface shows controls from it; the API checks every action regardless.
-``installation`` is the installation-wide permissions they hold. ``role`` stays the highest role anywhere.
+``installation`` is the installation-wide permissions they hold: ``audit.view``, ``ban.global``, ``ban.revoke_any``,
+``users.manage``, ``server.control_all`` and ``config.apply``. ``role`` stays the highest role anywhere.
 
 dzo re-checks the streams (``/stream``) of a person every 60 seconds. When the
 session ended, the person was disabled or lost the right to view the instance,
-the stream closes.
+the stream closes. At the same interval dzo closes every stream of an instance that
+was removed from the site.
 
 Reading
 -------
@@ -288,9 +306,17 @@ All paths start with ``/api/v1``. Responses are JSON. The one exception is ``GET
    * - ``GET /``
      - installation name, dzo version, API version, your role
    * - ``GET /instances``
-     - instances you can see, each with the mod's connection state and counts
+     - instances you can see, each with the mod's connection state and counts, and the state of its restarts
+       (see :ref:`restart-state`)
    * - ``GET /instances/<i>``
-     - one instance's state, with ``next_restart`` when the instance has a ``restarts.schedule``
+     - one instance's state, as in the list. ``restart`` is the state of its restarts, updates and maintenance, and
+       ``next_restart`` is the time of the next restart (see :ref:`restart-state`)
+   * - ``GET /instances/<i>/restarts[?limit=<n>]``
+     - the restart history of the instance, newest first: its restart, stop and start :ref:`jobs <jobs>`, and its
+       crashes. ``limit`` is 50 by default and 200
+       at most, which is all that dzo keeps. An entry has the same fields as ``last`` in :ref:`restart-state`, and
+       a role below ``operator`` does not see the names and the errors in it either. ``500`` when dzo cannot
+       read the history
    * - ``GET /instances/<i>/players``
      - online players: Steam ID, name, position, health, ping, vehicle. With Expansion, three more fields
        (see :ref:`affiliations`): ``faction`` with ``faction_set`` (the AI faction; ``faction_set`` is false when the
@@ -320,7 +346,11 @@ All paths start with ``/api/v1``. Responses are JSON. The one exception is ``GET
    * - ``GET /instances/<i>/stream``
      - server-sent events ``status``, ``players``, ``vehicles``, ``markers``,
        ``events``, ``result`` and ``feed``; the current state first, then every change.
-       ``?only=feed`` sends just the ``feed`` events and no snapshot
+       ``only`` limits the stream to some kinds of events: ``feed``, ``status`` or ``feed,status``. Any other value
+       answers ``400``. With ``status``, the first event is the present status, at once. ``?only=feed``
+       has no first state. A ``status`` event has the same content as ``GET /instances/<i>``. dzo sends one when
+       the state of the restarts changes, also for a server that is down or has no mod. A client that reads slowly
+       can miss events. It gets the last state of the restarts within 15 seconds
    * - ``GET /instances/<i>/feed[?after=<id>&limit=<n>]``
      - the game events (see :ref:`event-feed`), oldest first: those with an ``id`` above ``after``
        (at most ``limit``), or the newest ``limit`` without ``after``. A reader that remembers the last
@@ -330,6 +360,337 @@ All paths start with ``/api/v1``. Responses are JSON. The one exception is ``GET
      - audit entries, newest first (``admin`` role)
 
 Players are identified by their Steam ID only.
+
+.. _restart-state:
+
+The state of the restarts
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The status of an instance has the part ``restart``. ``dzo serve`` takes it from the files of the restart jobs, from
+systemd and from the update check. It does not need the mod: a server that is down or has no ``dzo-admin`` has
+this part too. This example shows a server that restarts for a mod update:
+
+.. code-block:: json
+
+   {
+     "server": "active",
+     "job": {
+       "id": "9f2c41d07be6a835", "instance": "chernarus", "kind": "restart", "reason": "update",
+       "mods": ["@CF"], "source": "cli",
+       "minutes": 15, "lock": 5, "kick": 1, "text": "Update of the mods",
+       "began": "2026-12-24T13:00:00+01:00", "lock_at": "2026-12-24T13:10:00+01:00",
+       "kick_at": "2026-12-24T13:14:00+01:00", "down_at": "2026-12-24T13:15:00+01:00",
+       "phase": "announcing", "updated": "2026-12-24T13:00:01+01:00"
+     },
+     "next": "2026-12-24T20:00:00+01:00",
+     "waiting": ["@CF"],
+     "waiting_at": "2026-12-24T20:00:00+01:00",
+     "last": {"time": "2026-12-24T04:00:00+01:00", "kind": "restart", "reason": "scheduled", "result": "done", "seconds": 95},
+     "announce": {"minutes": 30, "lock": 10, "kick": 3, "text": "Scheduled restart"}
+   }
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 75
+
+   * - Field
+     - Meaning
+   * - ``server``
+     - the state of the systemd unit of the server: ``active``, ``reloading``, ``inactive``, ``failed``,
+       ``activating`` or ``deactivating``. ``queued`` means that systemd has a start or stop job for a unit that is
+       down, and the unit waits for it. It is empty when systemd did not answer
+   * - ``job``
+     - the job that runs, or the last job when it failed or was interrupted. It is left out in all other cases: a job
+       that is done or cancelled is only in ``last``
+   * - ``next``
+     - the next scheduled restart, in the time zone of the host. It is the time when the server goes down, not
+       the start of the countdown. It comes from the systemd timer, not from the ``restarts.schedule`` of the site: a
+       change of the site shows after ``dzo units sync``. It is left out while a stop runs, because the schedule
+       skips a server in maintenance. In all other cases, no ``next`` and no ``next_unknown`` means that no restart
+       is scheduled
+   * - ``next_unknown``
+     - ``true`` when dzo does not know the next scheduled restart. Then ``next`` is left out. The reasons are:
+       systemd did not answer, dzo cannot read the record of the last job (a job can run then, and ``job`` is left
+       out), or the server runs and dzo cannot read its maintenance mark (the scheduled restart fails then)
+   * - ``waiting``
+     - the mods with an installed update that the server does not use yet. The next restart job or start job installs them.
+       Empty without ``waiting_unknown`` means that no update waits
+   * - ``waiting_unknown``
+     - ``true`` when dzo does not know which updates wait. Then ``waiting``, ``waiting_at`` and ``waiting_why`` are
+       left out. The reasons are: the configuration of the server is not valid, dzo cannot read the record of what
+       the server runs, or ``dzo serve`` has just started and has not looked yet. The log of ``dzo serve`` has the
+       error
+   * - ``waiting_at``
+     - the scheduled restart that takes these updates into use. It is left out when there is none, or when it is
+       not known
+   * - ``waiting_why``
+     - why the update check did not restart the server for the updates. The check runs at least once an
+       hour. The field is left out when the reason can be wrong: a restart ran or the server started after the last
+       check, ``dzo serve`` started or loaded the site again after it, the check is older than 90 minutes, or dzo
+       cannot read the record of the last job or the history. The reason has no times: the time of a scheduled
+       restart is in ``waiting_at``
+   * - ``maintenance``
+     - the server is stopped for maintenance: ``since``, ``by``, ``message`` and ``start_after_reboot``. The schedule
+       skips such a server, so ``next`` and ``waiting_at`` are left out. When dzo cannot read the mark of a
+       server that is down, only ``start_after_reboot`` is there, and it is ``false``
+   * - ``last``
+     - the newest entry of the restart history: ``id``, ``time``, ``kind``, ``reason``, ``mods``, ``build``,
+       ``actor``, ``source``, ``result`` (a final phase), ``error``, ``ended_by`` and ``seconds``.
+       It is left out when the history is empty
+   * - ``last_unknown``
+     - ``true`` when dzo cannot read the history. Then ``last`` is left out
+   * - ``announce``
+     - the countdown that a restart of this server has by default: ``minutes``, ``lock``, ``kick`` and ``text``
+   * - ``announce_unknown``
+     - ``true`` when dzo does not know this countdown, because the configuration of the server is not valid. Then
+       the numbers in ``announce`` are ``0``, and this does not mean a restart without a countdown
+
+A job has these fields. Fields without a value are left out.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 75
+
+   * - Field
+     - Meaning
+   * - ``kind``
+     - ``restart``, ``stop`` or ``start``
+   * - ``reason``
+     - ``scheduled``, ``update``, ``manual``, ``upgrade``, ``reboot`` or ``crash``
+   * - ``phase``
+     - ``checking``, ``announcing``, ``locked``, ``kicked``, ``stopping``, ``deploying`` or ``starting`` while the
+       job runs. ``failed`` or ``interrupted`` when it ended. A job whose process died without a word is
+       ``interrupted`` too, and ``error`` names the phase
+   * - ``queued``
+     - ``true`` while the job waits for the start of another server
+   * - ``began``, ``lock_at``, ``kick_at``, ``down_at``
+     - when the job began, and when it locks the server, kicks the players and takes the server down
+   * - ``minutes``, ``lock``, ``kick``, ``text``
+     - the countdown and its message
+   * - ``mods``, ``build``, ``prev_build``, ``installed``
+     - the updates that the job is for, the build of the server that it installs and the one before, and the updates
+       that it installed
+   * - ``actor``, ``source``, ``ended_by``
+     - who asked for the job and from where, and who ended it
+   * - ``note``, ``error``
+     - what the job says about itself, and why it failed. An error of the site that is not about this server is only
+       named as such, because the reader may not know the other servers. An error of the host, for example a full
+       disk, is named without its path. The log of the job on the host has the details (:ref:`jobs <jobs>`)
+   * - ``id``, ``instance``, ``updated``
+     - the id of the job, its server, and since when the job has this state
+
+``next_restart`` in the status is ``down_at`` of the restart that runs, or else ``next``. It is left out when
+neither is known, and while a stop runs.
+
+A role below ``operator`` does not see who did something: ``actor``, ``by`` and ``ended_by`` are ``an admin``
+(``ended_by`` stays ``system shutdown`` when no person ended the job). For it the messages (``text`` and
+``message``), ``error`` and ``note`` are left out too.
+
+From ``operator`` up these three fields name a person who used the web interface by their display name (``name`` in
+``GET /users``). Without a display name, they have the newest name of this person in the player database. Without that,
+they have ``<token name>:<Steam ID>``. This is also the text in the audit log and in the files of the jobs, which always
+keep the Steam ID. The history of the restarts, the texts in ``error`` and the errors of the routes below have the same
+names. dzo keeps a name for one minute, so a new name can show that much later.
+
+dzo looks at the files of the jobs once a second. It asks systemd once a minute, and also after a change of these
+files and after a reload of the site. While a server is ``activating``, ``deactivating`` or ``queued``, it asks
+systemd every five seconds. So a change of a job shows after about a second, and a change of a timer after a
+minute at most.
+
+.. _control-routes:
+
+Restarting, stopping and starting
+---------------------------------
+
+These routes do the same as ``dzo restart``, ``dzo stop`` and ``dzo start`` (:doc:`operations`). They need
+``server.control`` (``operator`` and up, on that instance). The two routes for all servers need
+``server.control_all`` (``admin`` on ``*``).
+
+.. list-table::
+   :header-rows: 1
+   :widths: 45 55
+
+   * - Request and JSON body
+     - Does
+   * - ``POST /instances/<i>/restart`` ``{"minutes", "lock", "kick", "text", "now"}``
+     - restart the server after a countdown. The job first checks the configuration (phase ``checking``). If
+       the check fails, the job ends as ``failed`` and the server keeps running
+   * - ``POST /instances/<i>/stop`` ``{"minutes", "lock", "kick", "text", "now", "start_after_reboot"}``
+     - stop the server after a countdown, and put it into maintenance. A stop replaces a restart that runs. A server
+       that is down gets the maintenance mark too
+   * - ``POST /instances/<i>/start``
+     - install the updates that wait and start the server. This ends the maintenance. ``409`` when the server runs
+       already. A start has no body: a body other than ``{}`` answers ``400``
+   * - ``POST /instances/<i>/job/cancel`` ``{"id"}``
+     - end a countdown and unlock the server. ``id`` is the ``id`` of the ``job`` in the state of the restarts, and
+       it is required: a page that is old cannot cancel a later restart
+   * - ``PUT /instances/<i>/maintenance`` ``{"start_after_reboot"}``
+     - change whether a server in maintenance starts again after a reboot of the host. The answer is ``200`` with the
+       new state of the restarts (see :ref:`restart-state`). ``409`` when the server is not in maintenance, or while a
+       job runs for it
+   * - ``POST /instances/stop`` (the body of a stop)
+     - stop all servers of the installation, all at the same time. A server that is in maintenance already keeps
+       ``since``, ``by`` and ``message``. Its ``start_after_reboot`` can only change from ``true`` to ``false``
+   * - ``POST /instances/start``
+     - start all servers that do not run, one after another. A server that runs is not in the answer. You cannot
+       name servers in a body: a body other than ``{}`` answers ``400``
+
+The body of a restart or a stop
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+All fields are optional, and so is the body. An unknown field answers ``400``.
+
+* ``minutes``, ``lock`` and ``kick`` are whole numbers of minutes before the server goes down: when the countdown starts,
+  when dzo locks the server, and when it kicks the players. ``1440 >= minutes >= lock >= kick >= 0`` must
+  be true, else the answer is ``400``. A ``lock`` or ``kick`` that you leave out comes from ``restarts.announce`` of the
+  server, and dzo changes it to fit the numbers that you give. It lowers both: ``{"minutes": 3}`` with a configured
+  ``lock`` of 5 locks the server at 3. It raises ``lock`` to a higher ``kick`` that you give: ``{"kick": 9}`` with a
+  configured ``lock`` of 5 locks the server at 9. ``minutes`` that you leave out comes from there too, but does not
+  change to fit.
+* ``text`` is the message to the players: at most 400 bytes, on one line, without control characters. Other
+  texts answer ``400``. Without it, a restart uses ``restarts.announce.text``. A stop has no message then,
+  because the configured one speaks of a restart.
+* ``now: true`` means no countdown. Together with a number other than ``0`` it answers ``400``.
+* ``start_after_reboot`` is for a stop only: whether the server starts again after a reboot of the host. The default
+  is ``true``. In the body of a restart it answers ``400``.
+
+When dzo does not know the configured countdown, because the configuration of the server is not valid, a body without
+all three numbers and without ``now`` answers ``503``. dzo does not guess, and the server does not go down.
+
+``POST /instances/stop`` uses the configured countdown of each server for what the body leaves out. If the numbers do
+not fit one of the servers, the answer is ``400`` and no server stops.
+
+The answer
+~~~~~~~~~~
+
+``202`` with ``{"instance", "job_id"}`` means that the job is launched, or that the cancel is sent. It does not mean that
+the server is down or up. The state of the restarts and the stream say what the job does, and the history says how
+it ended.
+
+The routes for all servers answer ``200`` with a list. It has one ``{"instance", "job_id"}`` or ``{"instance", "error"}``
+for each server. A server that fails does not stop the others, so read every entry.
+
+``{"instance", "pending": true}`` means that the result is not known yet. A stop can wait up to 45 seconds
+until the job that runs hands over. The API answers after 25 seconds at most, so that the answer comes before the
+time limit of a reverse proxy (usually 60 seconds). dzo goes on with the request, for approximately two minutes at most.
+It also goes on when the client closes the connection: this does not withdraw a stop. A request for all servers launches
+the jobs of 16 servers at the same time, and the others wait for these. So with more than 16 servers it can take
+longer: two more minutes for each 16 servers.
+
+Look at the state of the restarts to see the job. If a restart, stop or start fails after this answer, the history of the
+server gets an entry with the ``result`` ``failed`` and the reason in ``error``. This entry has no ``id``, because there
+was no job. Then send the request again. The audit log and the log of ``dzo serve`` have the reason too. For a cancel
+and for the maintenance they are the only place.
+
+If ``dzo serve`` stops while a request waits, it takes back a request that no job has taken yet. The answer is
+``503``, and its text says if the request was taken back or if this is not known.
+
+The errors of these routes have ``{"error"}``:
+
+* ``400``: the body is not valid, or the ``id`` of a cancel is missing.
+* ``403``: the role lacks the permission. ``404``: no such instance, or a cancel while no job runs
+  (``no job is running``).
+* ``409``: another job runs. The text names its kind, phase, reason and the person who started it. For a cancel:
+  ``this countdown is over`` for the ``id`` of an older job, or when a stop takes over, and ``too late to cancel``
+  after the countdown.
+* ``429``: the rate limit, see :ref:`acting`. All routes for one server share the limit of 30 per minute.
+* ``502`` or ``504``: systemd refused to start the job or did not answer, or the job ended before it began (see
+  :ref:`jobs`). An error of the host, for example a full disk, is named without its path; the log of ``dzo serve`` has
+  it. ``503``: this ``dzo serve`` cannot control the servers, or it is shutting down. ``503`` with the text
+  ``it is not known whether the stop was taken back in time``: the stop failed, but the job that runs can still do it. Look at the state of the restarts before you send it again.
+
+dzo writes one audit entry for each server when the result is known, also for a refusal: ``server.restart``,
+``server.stop``, ``server.start``, ``server.cancel``, ``server.maintenance``, ``server.stop_all`` and
+``server.start_all``. The entry has the countdown, the message and the id of the job. A refusal of the whole
+request for all servers is one entry without an instance.
+
+.. _config-routes:
+
+Changed configuration
+---------------------
+
+A change of the site has no effect until it is applied (:ref:`applying`). These routes tell if there is such a change,
+and apply it.
+
+``GET /config/state`` answers ``200``:
+
+.. code-block:: json
+
+   {
+     "changed": ["dzo-restart-chernarus.timer", "instances/chernarus/instance.yaml"],
+     "last": {"time": "2026-12-24T18:48:00+01:00", "ok": true, "output": "units are up to date\n", "actor": "anna"},
+     "announce": {"minutes": 30, "lock": 10, "kick": 3, "text": "Scheduled restart"}
+   }
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 80
+
+   * - Field
+     - Content
+   * - ``changed``
+     - the files that are not applied yet, at most 200 of them. These are the files of the site that are not the same as
+       when ``dzo serve`` loaded it, with their path below the site directory. These are also the unit files that
+       ``dzo units sync`` would write or remove, and the unit files that are written but that systemd did not read, enable
+       or disable yet, because a step failed. An empty list means that everything is applied. A unit that
+       dzo holds back because an update waits for the next restart job is not in the list
+   * - ``more``
+     - ``true`` when there are other changed files that are not in ``changed``: you may not see them, or there are too many
+   * - ``error``
+     - why the configuration does not load, for example a syntax error in an ``instance.yaml``. The field is left out when
+       there is no error. While there is one, you cannot apply the configuration
+   * - ``applying``
+     - ``true`` while ``POST /config/apply`` works
+   * - ``last``
+     - what came of the last ``POST /config/apply``: ``time``, ``ok``, ``output`` (the last 16 KiB) and ``actor``. ``ok`` is
+       ``true`` only if each step worked: the write of the units, ``daemon-reload``, ``enable``, ``disable`` and the reload of
+       ``dzo serve``. An update that waits and a server that is not deployed are not errors. ``ok`` is ``false`` also when the
+       unit did not start, when a signal or the time limit of five minutes ended it, and when it ended without a result.
+       ``output`` has the reason. An apply on the command line is not here
+   * - ``announce``
+     - the countdown in ``defaults.restarts.announce`` of ``site.yaml``, for a form that stops all servers
+
+``dzo serve`` compares the files when somebody asks, but at most once a minute, and again after a reload and
+after an apply. So a change can show up to one minute late. It compares the content: a file with only a new time is not
+changed. Files of git (``.git``) do not count. dzo does not follow symbolic links, but a link to another target is a
+change. With more than 50000 files in the site there is no comparison: ``error`` says so. Then apply the configuration
+on the command line.
+
+dzo does not read a file above 64 MiB. In one look, it reads at most 256 MiB of files that are new or changed, the
+smallest files first. For all other files it compares the size and the time of the last change. So dzo does not notice a
+change of such a file if the size stays the same and a tool sets the old time again. If only the time changes, such a file
+is in ``changed``. A look has 25 seconds for its answer (``504`` after that). The next request continues with it.
+
+What you see depends on your role:
+
+* With a role on some instances only, ``changed`` has the files of these instances, and ``more`` tells that there are others.
+* ``error`` has the full text for an ``operator`` or ``admin`` on ``*``. Others with ``operator`` or ``admin`` on an instance see
+  the errors of that instance. In place of all other errors there is the text ``the configuration has an error, ask an admin``.
+* ``output``, the name in ``actor`` and the text in ``announce`` are for an ``operator`` or ``admin`` on ``*``. For others, ``actor``
+  is ``an admin``.
+
+A person who used the web interface has their name in ``actor``, as in the state of the restarts (:ref:`restart-state`).
+A person without a name stays ``<token name>:<Steam ID>``.
+
+``POST /config/apply`` runs ``dzo units sync`` as the systemd unit ``dzo-apply@site.service``. It has no body and needs
+``config.apply`` (``admin`` on ``*``). It writes the units and the timers, and ``dzo serve`` reads the site again. It does not
+start, stop or restart a game server. dzo examines the configuration first. The answer is ``202`` with
+``{"applying": true}`` when the unit has started. If that takes more than 25 seconds, the answer is also ``202``, and dzo
+continues. The unit can then still fail to start, for example because the configuration has an error. In both cases, ask for
+``GET /config/state`` until ``applying`` is gone, and look at ``last``: it also has the reason why the unit did not start.
+
+The errors have ``{"error"}``: ``409`` when the configuration has an error (the text has it) or is being applied already,
+``400`` for a body other than ``{}``, ``403`` without the permission, ``429`` for the rate limit of 30 per minute,
+``502`` or ``504`` when systemd did not start the unit, and ``503`` when this ``dzo serve`` cannot do it. Each request
+with the permission writes an audit entry with the action ``config.apply``.
+
+The unit runs ``dzo units sync --result <paths.db>/apply.json``. ``--result`` is an internal flag. It writes the result to the
+file that ``last`` comes from.
+
+dzo hides the passwords of the RCon, the URLs of the webhooks and the user in a URL in ``error`` and ``output``. The full log
+is in ``journalctl --user -u dzo-apply@site``.
+
+.. _acting:
 
 Acting
 ------

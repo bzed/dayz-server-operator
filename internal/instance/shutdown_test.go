@@ -6,11 +6,16 @@ package instance
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/bzed/dayz-server-operator/internal/battleye"
 )
 
 type fakeCmd struct {
@@ -51,6 +56,61 @@ func TestShutdownRConFailureIsNoError(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.False(t, ok)
+}
+
+// Such a server took the login, and maybe the command: it may be saving. It gets the time of one that answered, and
+// no more, else systemd would kill the command and the stop would end as a crash.
+func TestShutdownOfAServerThatDoesNotAnswer(t *testing.T) {
+	for name, tc := range map[string]struct {
+		cmd     Commander
+		timeout time.Duration // stop.timeout
+		inspect time.Duration // how long a look at the process takes
+		exits   time.Duration // 0 is never
+		want    time.Duration
+	}{
+		"it exits":          {silentCmd{}, 0, 0, 15 * time.Second, 15 * time.Second},
+		"it hangs":          {silentCmd{}, 0, 0, 0, 40 * time.Second},
+		"with stop.timeout": {silentCmd{}, 10 * time.Minute, 0, 0, 10*time.Minute + 10*time.Second},
+		// With the look before. No look ends in the instant of the timeout, or the order of the two would be open.
+		"podman is slow":        {silentCmd{}, time.Minute, 3500 * time.Millisecond, 0, 73500 * time.Millisecond},
+		"the connection breaks": {&fakeCmd{err: fmt.Errorf("x: %w", battleye.ErrConnectionLost)}, 0, 0, 5 * time.Second, 5 * time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				said := ""
+				ok, err := Shutdown(t.Context(), tc.cmd, ShutdownOptions{
+					Timeout: tc.timeout,
+					Running: func(ctx context.Context) (bool, error) {
+						select {
+						case <-ctx.Done():
+							return false, ctx.Err()
+						case <-time.After(tc.inspect):
+						}
+						return tc.exits == 0 || time.Since(start) < tc.exits, nil
+					},
+					Log: func(f string, a ...any) { said += fmt.Sprintf(f, a...) },
+				})
+				require.NoError(t, err)
+				assert.Equal(t, tc.exits > 0, ok)
+				assert.Equal(t, tc.want, time.Since(start))
+				assert.Contains(t, said, "it may have taken it")
+				assert.Equal(t, tc.exits == 0, strings.Contains(said, "leaving it to the hard stop"))
+			})
+		})
+	}
+}
+
+// silentCmd never answers.
+type silentCmd struct{}
+
+func (silentCmd) Command(ctx context.Context, _ string) (string, error) {
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case <-time.After(time.Hour):
+		return "", errors.New("systemd has killed the command")
+	}
 }
 
 func TestShutdownNotRunningDoesNothing(t *testing.T) {

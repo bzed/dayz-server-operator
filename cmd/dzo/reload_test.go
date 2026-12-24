@@ -6,10 +6,14 @@ package main
 import (
 	"context"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -37,4 +41,41 @@ func TestRelayHUPDropsASignalWhileOneIsPending(t *testing.T) {
 	cancel()
 	<-done
 	require.Len(t, reload, 1, "one pending reload, the second signal was dropped")
+}
+
+// hupArgs names the command that TestHUPHelper runs.
+const hupArgs = "DZO_TEST_HUP_ARGS"
+
+func TestHUPHelper(t *testing.T) {
+	args := os.Getenv(hupArgs)
+	if args == "" {
+		t.Skip("only for TestAnEarlySIGHUPEndsNoService")
+	}
+	root := newRootCmd()
+	root.SetArgs(strings.Fields(args))
+	if root.Execute() != nil {
+		os.Exit(3)
+	}
+}
+
+// systemctl reload can come as soon as the process is there. Here it comes while the configuration is read, which
+// is a pipe.
+func TestAnEarlySIGHUPEndsNoService(t *testing.T) {
+	for _, name := range []string{"serve", "web", "exporter"} {
+		t.Run(name, func(t *testing.T) {
+			cfg := filepath.Join(t.TempDir(), "config.yaml")
+			require.NoError(t, syscall.Mkfifo(cfg, 0o600))
+			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestHUPHelper$") //nolint:gosec // this test
+			cmd.Env = append(os.Environ(), hupArgs+"="+name+" --config "+cfg)
+			require.NoError(t, cmd.Start())
+			f, err := os.OpenFile(cfg, os.O_WRONLY, 0) //nolint:gosec // as above; it waits for the reader
+			require.NoError(t, err)
+			require.NoError(t, cmd.Process.Signal(syscall.SIGHUP))
+			_, _ = f.WriteString("paths: [\n") // which ends the command; nobody reads it if the signal did
+			_ = f.Close()
+			var exit *exec.ExitError
+			require.ErrorAs(t, cmd.Wait(), &exit)
+			assert.Equal(t, 3, exit.ExitCode(), exit.String())
+		})
+	}
 }

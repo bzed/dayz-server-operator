@@ -141,9 +141,6 @@ func AddHubs(reg *admin.Registry, cfg *config.Config, tree *site.Tree) error {
 		names = append(names, inst.Name)
 		h := admin.NewHub(inst.Name)
 		h.Allow, h.Deny, h.Kinds, h.MarkerDir = inst.Admin.AllowClasses, inst.Admin.DenyClasses, vehicleKinds(inst), admin.MarkerDir(inst.Paths.Profiles)
-		if sched := inst.Restarts.Schedule; len(sched) > 0 {
-			h.NextRestart = func(after time.Time) time.Time { return site.NextRestart(sched, after) }
-		}
 		h.Styles = map[string]admin.Layer{}
 		for _, w := range watchRules(inst) {
 			h.Styles[w.Layer] = admin.Layer{Name: w.Layer, Icon: w.Icon, Color: w.Color, Visibility: w.Visibility}
@@ -155,6 +152,21 @@ func AddHubs(reg *admin.Registry, cfg *config.Config, tree *site.Tree) error {
 	}
 	reg.Retain(names)
 	return nil
+}
+
+// Control keeps the state of the restarts of every server in the hubs, and controls the servers for the API
+// (internal/control, which this package cannot import).
+type Control interface {
+	// The API restarts and stops the servers with it.
+	api.Control
+	// Reloaded gets the site at the start and after every reload, when every server has its hub.
+	Reloaded(tree *site.Tree)
+	// Fingerprint returns that of the files of the site as they are now.
+	Fingerprint(ctx context.Context) (map[string]string, error)
+	// Loaded gets the fingerprint of the files of that site, nil if there is none.
+	Loaded(fp map[string]string)
+	// Watch returns when ctx ends.
+	Watch(ctx context.Context)
 }
 
 // Options are the parts of Run the caller can replace in tests.
@@ -172,6 +184,11 @@ type Options struct {
 	Lookups bool
 	// Notify posts the killfeed to Discord (cmd/dzo passes the notifier of config.yaml); nil posts nothing.
 	Notify func(context.Context, notify.Event) error
+	// Hubs is the registry that Run fills and serves, for a Control that works with it; nil makes one.
+	Hubs *admin.Registry
+	// Control tells the state of the restarts, and restarts the servers for the API; without it (nil) the
+	// status has none, and these routes answer 503.
+	Control Control
 }
 
 func newServer(h http.Handler) *http.Server {
@@ -249,15 +266,38 @@ func (f *forgetDays) get(name string) time.Duration {
 	return vehicles.DefaultForgetDays * 24 * time.Hour
 }
 
+// siteReader loads the site, and says which files that were.
+type siteReader struct {
+	load func() (*site.Tree, error)
+	logf func(string, ...any)
+	ctl  Control // nil if nobody asks for the fingerprint
+}
+
+// read takes the fingerprint before it loads the site. So a file that changes meanwhile is never taken for the
+// one that was loaded.
+func (r *siteReader) read(ctx context.Context) (tree *site.Tree, fp map[string]string, err error) {
+	if r.ctl != nil {
+		if fp, err = r.ctl.Fingerprint(ctx); err != nil {
+			r.logf("the files of the site cannot be compared later: %v", err)
+		}
+	}
+	tree, err = r.load()
+	return tree, fp, err
+}
+
 // Run serves until ctx is done.
 func Run(ctx context.Context, cfg *config.Config, o Options) error {
 	logf := o.Logf
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
-	reg := admin.NewRegistry(TokenDir(cfg))
+	reg := o.Hubs
+	if reg == nil {
+		reg = admin.NewRegistry(TokenDir(cfg))
+	}
 	reg.Logf = logf
-	tree, err := o.Load()
+	sites := siteReader{load: o.Load, logf: logf, ctl: o.Control}
+	tree, fp, err := sites.read(ctx)
 	if err != nil {
 		return err
 	}
@@ -266,6 +306,14 @@ func Run(ctx context.Context, cfg *config.Config, o Options) error {
 	}
 	reg.LogTokens()
 	go reg.Watch(ctx)
+	if o.Control != nil {
+		o.Control.Reloaded(tree)
+		o.Control.Loaded(fp)
+		cctx, ccancel := context.WithCancel(ctx)
+		var cwg sync.WaitGroup
+		cwg.Go(func() { o.Control.Watch(cctx) })
+		defer func() { ccancel(); cwg.Wait() }()
+	}
 	kctx, kcancel := context.WithCancel(ctx)
 	kf := &killfeed.Manager{Notify: o.Notify, Logf: logf}
 	defer func() { kcancel(); kf.Wait() }()
@@ -285,6 +333,7 @@ func Run(ctx context.Context, cfg *config.Config, o Options) error {
 		return err
 	}
 	defer func() { _ = store.Close() }() // after the Service has stopped (deferred below, runs first)
+	store.Logf = logf
 	mctx, mcancel := context.WithCancel(ctx)
 	svc := moderation.NewService(store, audit, logf)
 	svc.AddressRetention, svc.VacuumEvery, svc.SessionRetention = cfg.Serve.IPRetention(), cfg.Serve.VacuumEvery(), cfg.Serve.SessionRetention()
@@ -337,6 +386,11 @@ func Run(ctx context.Context, cfg *config.Config, o Options) error {
 	defer func() { fcancel(); frec.Wait() }()
 	frec.Set(fctx, factions.FromRegistry(reg), reg.Names())
 	apiSrv := api.New(cfg.Serve.Installation, o.Version, reg, api.NewTokenStore(APITokens(cfg)), audit)
+	apiSrv.EndWith(ctx)
+	defer apiSrv.Close()
+	if o.Control != nil {
+		apiSrv.Control = o.Control
+	}
 	apiSrv.Moderation = svc
 	apiSrv.Vehicles = store
 	apiSrv.Structures = store
@@ -399,13 +453,17 @@ func Run(ctx context.Context, cfg *config.Config, o Options) error {
 			for _, r := range reloadTLS {
 				r()
 			}
-			t, err := o.Load()
+			t, fp, err := sites.read(ctx)
 			if err == nil {
 				err = AddHubs(reg, cfg, t)
 			}
 			if err != nil {
 				logf("reload failed, keeping the old instances: %v", err)
 				continue
+			}
+			if o.Control != nil {
+				o.Control.Reloaded(t)
+				o.Control.Loaded(fp)
 			}
 			msgs.stop()
 			if msgs, err = startMessengers(ctx, cfg, t, reg, logf); err != nil {

@@ -53,6 +53,13 @@ func TestLifecycleStart(t *testing.T) {
 	assert.True(t, equalStrings(args, want), "args = %v, want %v", args, want)
 }
 
+func TestLifecycleStartNoBlock(t *testing.T) {
+	argsFile := filepath.Join(t.TempDir(), "args.txt")
+	l := Lifecycle{Command: writeFakeSystemctl(t, argsFile, "", 0), UserMode: true}
+	require.NoError(t, l.StartNoBlock(t.Context(), "deerisle"))
+	assert.Equal(t, []string{"--user", "start", "--no-block", "dzo-deerisle.service"}, readArgsFile(t, argsFile))
+}
+
 func TestLifecycleStop(t *testing.T) {
 	argsFile := filepath.Join(t.TempDir(), "args.txt")
 	script := writeFakeSystemctl(t, argsFile, "", 0)
@@ -84,26 +91,6 @@ func TestLifecycleFailurePropagates(t *testing.T) {
 	err := l.Start(t.Context(), "deerisle")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "some error")
-}
-
-func TestLifecycleIsActiveTrue(t *testing.T) {
-	script := writeFakeSystemctl(t, filepath.Join(t.TempDir(), "args.txt"), "active", 0)
-	l := Lifecycle{Command: script}
-
-	active, err := l.IsActive(t.Context(), "deerisle")
-	require.NoError(t, err, "IsActive")
-	assert.True(t, active, "expected IsActive to be true")
-}
-
-func TestLifecycleIsActiveFalseOnNonZeroExit(t *testing.T) {
-	// systemctl is-active exits non-zero for "inactive"/"failed" etc -
-	// that must not surface as a Go error.
-	script := writeFakeSystemctl(t, filepath.Join(t.TempDir(), "args.txt"), "inactive", 3)
-	l := Lifecycle{Command: script}
-
-	active, err := l.IsActive(t.Context(), "deerisle")
-	require.NoError(t, err, "IsActive")
-	assert.False(t, active, "expected IsActive to be false")
 }
 
 func TestLifecycleAckFailure(t *testing.T) {
@@ -147,17 +134,38 @@ func equalStrings(a, b []string) bool {
 	return true
 }
 
-func TestLifecycleEnableNowAndDisable(t *testing.T) {
+func TestLifecycleEnableNow(t *testing.T) {
 	argsFile := filepath.Join(t.TempDir(), "args.txt")
 	l := Lifecycle{Command: writeFakeSystemctl(t, argsFile, "", 0)}
 	err := l.EnableNow(t.Context(), "a.timer", "b.timer")
 	require.NoError(t, err)
 	got := readArgsFile(t, argsFile)
 	assert.True(t, equalStrings(got, []string{"enable", "--now", "a.timer", "b.timer"}), "enable args = %v", got)
-	err = l.Disable(t.Context(), "a.timer")
+}
+
+// Seen with systemd 262, for units whose files were removed: `disable --now` stops none of its units if it
+// does not know one of them, and does not come to the stop of one that has no link to remove.
+func TestDisableStopsWhatRunsBesideAUnitThatIsGone(t *testing.T) {
+	dir := t.TempDir()
+	stopped := filepath.Join(dir, "stopped")
+	script := filepath.Join(dir, "systemctl")
+	require.NoError(t, os.WriteFile(script, []byte(`#!/bin/sh
+case "$*" in
+"disable --now linked.timer" | "stop web.service" | "reset-failed linked.timer") echo "$*" >>`+stopped+` ;;
+"disable --now web.service" | "disable --now gone.service") echo "Failed to disable unit: Unit $3 does not exist" >&2; exit 1 ;;
+"disable --now broken.timer") echo "Failed to disable unit: Access denied" >&2; exit 1 ;;
+reset-failed*) echo "Failed to reset failed state of unit $2: Unit $2 not loaded." >&2; exit 1 ;;
+"stop gone.service") echo "Failed to stop $2: Unit $2 not loaded." >&2; exit 5 ;;
+*) echo "Failed to enqueue jobs: Unit gone.service not loaded." >&2; exit 5 ;;
+esac
+`), 0o755)) //nolint:gosec // fixture
+	l := Lifecycle{Command: script}
+	require.NoError(t, l.Disable(t.Context(), "gone.service", "linked.timer", "web.service"), "a unit that is gone is no error")
+	b, err := os.ReadFile(stopped) //nolint:gosec // fixture
 	require.NoError(t, err)
-	got = readArgsFile(t, argsFile)
-	assert.True(t, equalStrings(got, []string{"disable", "--now", "a.timer"}), "disable args = %v", got)
+	assert.Equal(t, "disable --now linked.timer\nreset-failed linked.timer\nstop web.service\n", string(b),
+		"the reload fails a timer whose file is gone")
+	require.ErrorContains(t, l.Disable(t.Context(), "broken.timer", "gone.service"), "Access denied")
 }
 
 func TestLifecycleEnable(t *testing.T) {

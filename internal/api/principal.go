@@ -12,14 +12,13 @@ import (
 // PermUsersManage lets someone list people and change their grants (admin on every instance only).
 const PermUsersManage = "users.manage"
 
+// installationPerms are the permissions about the whole installation.
+var installationPerms = []string{PermAuditView, PermBanGlobal, PermBanRevokeAny, PermUsersManage, PermServerControlAll, PermConfigApply}
+
 // installationWide reports whether a permission is about the whole installation rather than one instance.
 // It needs the admin role on every instance ("*"), however many instances there are.
 func installationWide(perm string) bool {
-	switch perm {
-	case PermAuditView, PermBanGlobal, PermBanRevokeAny, PermUsersManage:
-		return true
-	}
-	return false
+	return slices.Contains(installationPerms, perm)
 }
 
 // User is the person a web session belongs to.

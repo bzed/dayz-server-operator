@@ -69,18 +69,22 @@ func useRealAssets(t *testing.T, dst string) {
 	}
 }
 
+// Every test has its own server and its own browser, so the tests run beside each other, as many as make e2e allows
+// (-parallel). Most of their time goes to waiting for the polls of the pages.
+
 // browser is one headless Chrome with its own profile directory. Everything that goes wrong in the page,
 // a JavaScript exception, a console error or a CSP report, fails the test when it ends.
 type browser struct {
 	ctx     context.Context
 	dialogs chan<- bool // the answer for the next window.confirm: true accepts
+	pointer [2]float64  // where the pointer is between press and release, in viewport coordinates
 	// expect makes a problem that contains text an expected one, for a test that breaks a connection on purpose.
 	expect func(text string)
 }
 
 func newBrowser(t *testing.T) *browser {
 	t.Helper()
-	return newBrowserWithin(t, 30*time.Second)
+	return newBrowserWithin(t, time.Minute) // others run beside it
 }
 
 // newBrowserWithin is newBrowser with another budget for the whole test: the live tier waits for a real
@@ -187,36 +191,58 @@ func (b *browser) run(t *testing.T, actions ...chromedp.Action) {
 
 func (e *env) url(path string) string { return e.web.URL + path }
 
-// clickUntil clicks sel until done reports the click's effect. htmx binds the elements it has just swapped in
-// a moment after they are visible, and a click before that does nothing; the clicks it is used for are
-// idempotent (opening a panel, a dialog, answering a dismissed confirmation).
+// clickAgain is how long a click has for its effect before it is repeated.
+const clickAgain = 2 * time.Second
+
+// clickNow clicks the first element that matches sel, if a user could: it is visible and nothing covers it. htmx
+// binds the elements that it swaps in 20 ms later, and has the class htmx-added on them until then. A click before
+// that submits a form without htmx, which loads the page again. The look-up and the click are one step in the page,
+// because htmx also replaces the panels, and chromedp.Click waits for a node that is gone.
+func (b *browser) clickNow(sel string) bool {
+	var clicked bool
+	// no b.run here: the conditions run in their own goroutine, which must not fail the test
+	err := chromedp.Run(b.ctx, chromedp.Evaluate(`(function(){
+		var e = document.querySelector(`+jsString(sel)+`);
+		if (!e || !e.checkVisibility() || e.closest('.htmx-added')) return false;
+		e.scrollIntoView({block: 'nearest', inline: 'nearest', behavior: 'instant'});
+		var r = e.getBoundingClientRect(), hit = document.elementFromPoint(r.left+r.width/2, r.top+r.height/2);
+		if (!hit || !e.contains(hit)) return false;
+		e.focus({preventScroll: true}); // like the mouse
+		e.click();
+		return true;
+	})()`, &clicked, func(p *runtime.EvaluateParams) *runtime.EvaluateParams {
+		return p.WithUserGesture(true) // a dialog can only refuse the Escape key after one
+	}))
+	return err == nil && clicked
+}
+
+// click waits until sel can be clicked and clicks it once.
+func (b *browser) click(t *testing.T, sel string) {
+	t.Helper()
+	require.Eventually(t, func() bool { return b.clickNow(sel) }, 15*time.Second, 50*time.Millisecond, "%s cannot be clicked", sel)
+}
+
+// clickUntil clicks sel until done reports the click's effect.
 func (b *browser) clickUntil(t *testing.T, sel string, done func() bool) {
 	t.Helper()
+	repeatUntil(t, done, func() bool { return b.clickNow(sel) }, "clicking %s had no effect", sel)
+}
+
+// repeatUntil clicks until done reports the click's effect; click returns whether it did click. A click whose effect
+// only takes its time must not be repeated soon: the second one closes the panel that the first one opens, or sends a
+// command twice.
+func repeatUntil(t *testing.T, done, click func() bool, msgAndArgs ...any) {
+	t.Helper()
+	var clicked time.Time
 	require.Eventually(t, func() bool {
 		if done() {
 			return true
 		}
-		_ = chromedp.Run(b.ctx, chromedp.Click(sel, chromedp.ByQuery))
+		if time.Since(clicked) >= clickAgain && click() {
+			clicked = time.Now()
+		}
 		return false
-	}, 15*time.Second, 300*time.Millisecond, "clicking %s had no effect", sel)
-}
-
-// followLink waits until the link sel is visible and clicks it. The look-up and the click are one step in the
-// page: htmx replaces the polled panels, and chromedp.Click fails or hangs when that happens between its
-// look-up of the node and the click.
-func (b *browser) followLink(t *testing.T, sel string) {
-	t.Helper()
-	require.Eventually(t, func() bool {
-		var clicked bool
-		// no b.run here: the condition runs in its own goroutine, which must not fail the test
-		err := chromedp.Run(b.ctx, chromedp.Evaluate(`(function(){
-			var a = document.querySelector(`+jsString(sel)+`);
-			if (!a || !a.checkVisibility()) return false;
-			a.click();
-			return true;
-		})()`, &clicked))
-		return err == nil && clicked
-	}, 15*time.Second, 50*time.Millisecond, "no visible link %s", sel)
+	}, 20*time.Second, 50*time.Millisecond, msgAndArgs...)
 }
 
 // drag presses the left button on the centre of the first element that matches sel, moves through path (pixel
@@ -230,15 +256,12 @@ func (b *browser) drag(t *testing.T, sel string, path [][2]float64, steps int) {
 	b.release(t)
 }
 
-// dragPos is where the pointer is, in viewport coordinates, between press and release.
-var dragPos [2]float64
-
 func (b *browser) press(t *testing.T, sel string) {
 	t.Helper()
 	var r []float64
 	b.run(t, chromedp.Evaluate(`(function(){var r=document.querySelector(`+jsString(sel)+`).getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2];})()`, &r))
 	require.Len(t, r, 2)
-	dragPos = [2]float64{r[0], r[1]}
+	b.pointer = [2]float64{r[0], r[1]}
 	b.run(t,
 		input.DispatchMouseEvent(input.MouseMoved, r[0], r[1]),
 		input.DispatchMouseEvent(input.MousePressed, r[0], r[1]).WithButton(input.Left).WithClickCount(1),
@@ -248,19 +271,19 @@ func (b *browser) press(t *testing.T, sel string) {
 func (b *browser) moveBy(t *testing.T, path [][2]float64, steps int) {
 	t.Helper()
 	for _, d := range path {
-		from := dragPos
+		from := b.pointer
 		for i := 1; i <= steps; i++ {
 			f := float64(i) / float64(steps)
 			x, y := from[0]+d[0]*f, from[1]+d[1]*f
 			b.run(t, input.DispatchMouseEvent(input.MouseMoved, x, y).WithButton(input.Left).WithButtons(1), chromedp.Sleep(16*time.Millisecond))
 		}
-		dragPos = [2]float64{from[0] + d[0], from[1] + d[1]}
+		b.pointer = [2]float64{from[0] + d[0], from[1] + d[1]}
 	}
 }
 
 func (b *browser) release(t *testing.T) {
 	t.Helper()
-	b.run(t, input.DispatchMouseEvent(input.MouseReleased, dragPos[0], dragPos[1]).WithButton(input.Left).WithClickCount(1))
+	b.run(t, input.DispatchMouseEvent(input.MouseReleased, b.pointer[0], b.pointer[1]).WithButton(input.Left).WithClickCount(1))
 }
 
 // mapZoom sets the zoom of the map without animation and waits until the map is really there. A zoom that

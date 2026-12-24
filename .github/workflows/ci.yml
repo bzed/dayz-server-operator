@@ -145,14 +145,20 @@ jobs:
           path: "**/testdata/fuzz/**"
 
   e2e:
-    name: Browser e2e (${{ matrix.suite }})
+    name: Browser e2e (${{ matrix.suite }}, ${{ matrix.part.name }})
     runs-on: ubuntu-latest
     # The web UI in a real browser. The htmx, Leaflet, Fork Awesome and flags are compiled into dzo, so
     # a suite only brings the browser that its Debian release ships.
+    # A runner is too small for several browsers at a time, so each runs one test at a time and the tests
+    # are split over three runners. The parts cover every test: a new one falls into one of them by its name.
     strategy:
       fail-fast: false
       matrix:
         suite: [trixie, forky]
+        part:
+          - {name: general, run: "^TestE2E", skip: "^TestE2ERestart"}
+          - {name: restarts 1, run: "^TestE2ERestart[A-Q]", skip: ""}
+          - {name: restarts 2, run: "^TestE2ERestart", skip: "^TestE2ERestart[A-Q]"}
     container:
       image: debian:${{ matrix.suite }}
       # Chromium's sandbox needs namespaces: Docker's default seccomp profile, the runner's AppArmor policy and the missing CAP_SYS_ADMIN block them. The sandbox stays on.
@@ -167,6 +173,10 @@ jobs:
         with:
           go-version-file: go.mod
       - name: make e2e (as an unprivileged user, Chromium refuses to sandbox as root)
+        env:
+          E2E_PARALLEL: "1"
+          E2E_RUN: ${{ matrix.part.run }}
+          E2E_SKIP: ${{ matrix.part.skip }}
         run: |
           useradd -m tester
           chown -R tester "$GITHUB_WORKSPACE"

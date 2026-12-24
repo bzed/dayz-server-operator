@@ -297,6 +297,14 @@ func TestRenderWritesAdminConfig(t *testing.T) {
 	require.Contains(t, string(conf), "http://127.0.0.1:2400/", "config.json")
 	_, err = os.Stat(filepath.Join(data, "secrets", "admin", "x.token"))
 	require.NoError(t, err)
+
+	// the render that starts the unit runs while it is "activating": it writes; a running server keeps its token
+	for state, want := range map[string]string{"activating": "dzo-admin config written", "active": "dzo-admin config kept"} {
+		pathSystemctl(t, showState(state))
+		out, err = runCmd(t, "instance", "render", "x", "--config", cfg)
+		require.NoError(t, err, "render: %s", out)
+		assert.Contains(t, out, want, state)
+	}
 }
 
 func TestServeCommand(t *testing.T) {
@@ -308,6 +316,7 @@ mission_source: {git: https://example.invalid/m.git, ref: main, path: x}
 ports: {game: 2302}
 network: host
 `)
+	pathSystemctl(t, showState("active"))
 	out := runUntil(t, "mod endpoint on", "serve", "--config", cfg)
 	require.Contains(t, out, "api on 127.0.0.1:")
 	_, err := runCmd(t, "serve", "--config", filepath.Join(t.TempDir(), "nope.yaml"))

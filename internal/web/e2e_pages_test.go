@@ -36,6 +36,7 @@ func pagesEnv(t *testing.T) *env {
 }
 
 func TestE2EPagesLoadWithoutErrors(t *testing.T) {
+	t.Parallel()
 	e := pagesEnv(t)
 	b := newBrowser(t)
 	for _, p := range allPages {
@@ -45,6 +46,7 @@ func TestE2EPagesLoadWithoutErrors(t *testing.T) {
 }
 
 func TestE2EPlayerNameIsText(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
 	b := newBrowser(t)
@@ -63,6 +65,7 @@ func TestE2EPlayerNameIsText(t *testing.T) {
 }
 
 func TestE2ESwitcherOpensAndReachesAnInstance(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
 	b := newBrowser(t)
@@ -89,6 +92,7 @@ func TestE2ESwitcherOpensAndReachesAnInstance(t *testing.T) {
 }
 
 func TestE2ENoHorizontalScrollOnAPhone(t *testing.T) {
+	t.Parallel()
 	e := pagesEnv(t)
 	b := newBrowser(t)
 	b.run(t, chromedp.EmulateViewport(360, 740))
@@ -100,6 +104,7 @@ func TestE2ENoHorizontalScrollOnAPhone(t *testing.T) {
 }
 
 func TestE2EVehicleTableSortsByLastDriven(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
 	now := time.Now()
@@ -137,6 +142,7 @@ func TestE2EVehicleTableSortsByLastDriven(t *testing.T) {
 // it or sorts by another column. Its order stays its own: the live table in the same poll keeps its
 // order and its own aria-sort, and a refresh of the fragment does not drop the chosen order.
 func TestE2EStoredVehicleTableSorts(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
 	e.hub.Sync(admin.SyncRequest{Proto: 1, Vehicles: []admin.Vehicle{
@@ -225,6 +231,7 @@ func TestE2EStoredVehicleTableSorts(t *testing.T) {
 
 // The base table sorts by the name of the base before anyone clicks a header, and a click reverses it.
 func TestE2EBasesTableSortsByName(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
 	syncBases(e,
@@ -246,6 +253,7 @@ func TestE2EBasesTableSortsByName(t *testing.T) {
 }
 
 func TestE2EPlayerTableSortsByTheBareName(t *testing.T) {
+	t.Parallel()
 	e, st, _ := playerSetup(t, api.RoleModerator)
 	useRealAssets(t, e.assets)
 	// "Al" has a BattlEye ban, so the cell text reads "Al flagged: BattlEye global ban", which sorts after
@@ -281,6 +289,7 @@ func (b *browser) disabled(sel string) bool {
 // The destroy of a base takes the name of the territory typed exactly: a near match, the same name in another
 // case, keeps the submit disabled, and only the exact name enables it. The API and the mod check it again.
 func TestE2EBaseDestroyButtonEnablesOnExactName(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
 	syncBases(e,

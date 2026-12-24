@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/bzed/dayz-server-operator/internal/config"
+	"github.com/bzed/dayz-server-operator/internal/jobs"
 	"github.com/bzed/dayz-server-operator/internal/logs"
 	"github.com/bzed/dayz-server-operator/internal/notify"
 	"github.com/bzed/dayz-server-operator/internal/resolve"
@@ -152,36 +153,78 @@ func newLogsCrashSummaryCmd() *cobra.Command {
 	var force bool
 	c := &cobra.Command{
 		Use:   "crash-summary <name>",
-		Short: "After an unclean exit: print the tails of the newest server logs and tell Discord",
+		Short: "After an unclean exit: note it in the restart history, print the tails of the newest server logs and tell Discord",
 		Long: "Runs as ExecStopPost of the unit. systemd tells it how the service ended in $SERVICE_RESULT; " +
-			"after a clean stop it does nothing (--force prints anyway).",
+			"after a clean stop it does nothing (--force prints anyway). An end while a job of dzo stops or starts the " +
+			"server is not noted in the history, the job does that. Errors are printed and do not fail the command, " +
+			"except with --force.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			result := os.Getenv("SERVICE_RESULT")
-			if !force && (result == "" || result == "success") {
+			unclean := result != "" && result != "success"
+			if !force && !unclean {
 				return nil
 			}
-			cfg, inst, err := loadInstance(configPath, args[0])
-			if err != nil {
-				return err
-			}
-			summary := logs.CrashSummary(inst.Paths.Profiles, lines)
-			if summary == "" {
-				summary = "(no logs found)"
-			}
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "crash summary of %s (service result %q):\n%s", inst.Name, result, summary)
-			if n := newNotifier(cfg); n != nil {
-				if len(summary) > 1200 {
-					summary = summary[len(summary)-1200:]
+			cfg, err := config.Load(configPath)
+			if err == nil {
+				if unclean {
+					recordCrash(cmd, cfg, args[0], result)
 				}
-				_ = n(cmd.Context(), notify.Event{Kind: notify.KindCrash, Instance: inst.Name, Targets: inst.Notify.Discord,
-					Data: map[string]any{"Result": result, "Summary": summary}})
+				err = crashSummary(cmd, cfg, args[0], result, lines)
 			}
-			return nil
+			if err != nil && !force { // the unit runs this, and must not fail for it
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "crash summary of %s: %v\n", args[0], err)
+				return nil
+			}
+			return err
 		},
 	}
 	configFlag(c, &configPath)
 	c.Flags().IntVar(&lines, "lines", 25, "lines per log file")
 	c.Flags().BoolVar(&force, "force", false, "print even if the service ended cleanly")
 	return c
+}
+
+// recordCrash notes an unclean end of the server in its history. While a job stops or starts the server,
+// the end belongs to that job, which writes its own entry. It needs no site, that may be what is broken.
+func recordCrash(cmd *cobra.Command, cfg *config.Config, name, result string) {
+	store := jobs.Store{Dir: cfg.Paths.DB}
+	rec, _, err := store.Load(name)
+	if err != nil {
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "%v\n", err)
+	}
+	switch rec.Phase {
+	case jobs.PhaseStopping, jobs.PhaseDeploying, jobs.PhaseStarting:
+		return
+	}
+	text := "the server ended: " + result
+	if how := os.Getenv("EXIT_CODE"); how != "" {
+		text += fmt.Sprintf(" (%s, %s)", how, os.Getenv("EXIT_STATUS"))
+	}
+	// systemd starts it again: a restart that nobody asked for.
+	e := jobs.Entry{Time: time.Now(), Kind: jobs.KindRestart, Reason: jobs.ReasonCrash, Result: jobs.PhaseDone, Error: text}
+	if err := store.Append(name, e); err != nil {
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "%v\n", err)
+	}
+}
+
+// crashSummary prints the tails of the newest logs of a server and sends them to Discord.
+func crashSummary(cmd *cobra.Command, cfg *config.Config, name, result string, lines int) error {
+	inst, err := siteInstance(cfg, name)
+	if err != nil {
+		return err
+	}
+	summary := logs.CrashSummary(inst.Paths.Profiles, lines)
+	if summary == "" {
+		summary = "(no logs found)"
+	}
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "crash summary of %s (service result %q):\n%s", inst.Name, result, summary)
+	if n := newNotifier(cfg); n != nil {
+		if len(summary) > 1200 {
+			summary = summary[len(summary)-1200:]
+		}
+		_ = n(cmd.Context(), notify.Event{Kind: notify.KindCrash, Instance: inst.Name, Targets: inst.Notify.Discord,
+			Data: map[string]any{"Result": result, "Summary": summary}})
+	}
+	return nil
 }

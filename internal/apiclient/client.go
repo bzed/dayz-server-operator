@@ -36,7 +36,9 @@ type Client struct {
 	// the browser's address and ProxyAddr the proxy it came through (X-Dzo-Client, X-Dzo-Proxy); only
 	// web tokens may report them.
 	Session, ClientAddr, ProxyAddr string
-	HTTP                           *http.Client
+	// Poll says that a page asks by itself: the request does not count as a use of the session (X-Dzo-Poll).
+	Poll bool
+	HTTP *http.Client
 }
 
 // New returns a client with a sane timeout. Streams use their own context.
@@ -75,10 +77,20 @@ func (c *Client) ForProxy(addr string) *Client {
 	return &d
 }
 
+// ForPoll returns a copy whose requests do not count as a use of the session.
+func (c *Client) ForPoll() *Client {
+	d := *c
+	d.Poll = true
+	return &d
+}
+
 // Error is a non-2xx answer of the API.
 type Error struct {
 	Status  int
 	Message string
+	// Foreign means that the body is not an error of the API: something in between answered, as a reverse proxy does
+	// when dzo serve is away or slow. Message is the body then.
+	Foreign bool
 }
 
 func (e *Error) Error() string { return fmt.Sprintf("api: %d %s", e.Status, e.Message) }
@@ -97,6 +109,9 @@ func (c *Client) newReq(ctx context.Context, method, path string, body io.Reader
 	}
 	if c.Source != "" {
 		r.Header.Set("X-Dzo-Source", c.Source)
+	}
+	if c.Poll {
+		r.Header.Set("X-Dzo-Poll", "1")
 	}
 	for k, v := range map[string]string{"X-Dzo-Session": c.Session, "X-Dzo-Client": c.ClientAddr, "X-Dzo-Proxy": c.ProxyAddr} {
 		if v != "" {
@@ -136,7 +151,7 @@ func apiErr(status int, b []byte) error {
 		Error string `json:"error"`
 	}
 	if json.Unmarshal(b, &e) != nil || e.Error == "" {
-		e.Error = strings.TrimSpace(string(b))
+		return &Error{Status: status, Message: strings.TrimSpace(string(b)), Foreign: true}
 	}
 	return &Error{Status: status, Message: e.Error}
 }
@@ -406,8 +421,8 @@ func (c *Client) Stream(ctx context.Context, name string, fn func(kind string, d
 	return c.StreamOnly(ctx, name, "", fn)
 }
 
-// StreamOnly is Stream limited to one kind of event ("feed"): no snapshot of the rest. An empty only is
-// the whole stream.
+// StreamOnly is Stream limited to the kinds of events in only: "feed", "status" (which starts with the present
+// one) or "feed,status". There is no snapshot of the rest. An empty only is the whole stream.
 func (c *Client) StreamOnly(ctx context.Context, name, only string, fn func(kind string, data json.RawMessage)) error {
 	path := inst(name) + "/stream"
 	if only != "" {

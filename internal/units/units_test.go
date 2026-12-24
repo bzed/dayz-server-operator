@@ -99,6 +99,12 @@ func (e *env) localMod(name, gen string) {
 	require.NoError(e.t, store.SetCurrent(gen))
 }
 
+// current makes an installed generation of a local mod the current one.
+func (e *env) current(name, gen string) {
+	e.t.Helper()
+	require.NoError(e.t, product.LocalModStore(e.opts.Cfg.Paths.Cache, name).SetCurrent(gen))
+}
+
 func (e *env) tree() *site.Tree {
 	e.t.Helper()
 	tree, err := site.LoadTree(e.opts.Cfg.Paths.Site)
@@ -140,7 +146,7 @@ func TestSyncWritesTheUnitsAnInstallationNeeds(t *testing.T) {
 	require.Len(t, res.Warnings, 1)
 	assert.Contains(t, res.Warnings[0], "instance y is not deployed")
 	read := func(f string) string { b, _ := os.ReadFile(filepath.Join(e.data, f)); return string(b) }
-	assert.Contains(t, read("u/dzo-restart-x.service"), "ExecStart=/usr/bin/dzo restart x\n")
+	assert.Contains(t, read("u/dzo-restart-x.service"), "ExecStart=/usr/bin/dzo restart x --scheduled --minutes 30 --lock 7 --kick 3\n")
 	assert.Contains(t, read("u/dzo-restart-x.timer"), "OnCalendar=*-*-* 03:30:00")
 	bt := read("u/dzo-backup-x.timer")
 	assert.Contains(t, bt, "OnCalendar=*-*-* 00:00:00\n")
@@ -189,7 +195,9 @@ mods:
 	assert.Len(t, third.Removed, 4, "restart timer+service, backup timer+service") // removed = %v
 	assert.NoFileExists(t, filepath.Join(e.data, "u", "dzo-restart-x.timer"), "the restart timer must be gone")
 	assert.FileExists(t, filepath.Join(e.data, "u", "dzo-image-refresh.timer"), "a unit without dzo's header is not ours and must stay")
-	assert.Contains(t, strings.Join(e.calls(), "\n"), "disable --now dzo-backup-x.service dzo-backup-x.timer dzo-restart-x.service dzo-restart-x.timer")
+	for _, u := range []string{"dzo-backup-x.service", "dzo-backup-x.timer", "dzo-restart-x.service", "dzo-restart-x.timer"} {
+		assert.Contains(t, e.calls(), "--user disable --now "+u)
+	}
 }
 
 func TestDryRunWritesNothing(t *testing.T) {
@@ -456,6 +464,11 @@ func TestServeAndWebUnits(t *testing.T) {
 	assert.Contains(t, got["dzo-web.service"], "ExecStart=/usr/bin/dzo web\n")
 	assert.Contains(t, got["dzo-web.service"], "ExecReload=/bin/kill -HUP $MAINPID", "a reload re-reads the certificate files")
 	assert.Contains(t, got["dzo-web.service"], "WantedBy=default.target")
+	for _, unit := range []string{"dzo-serve.service", "dzo-web.service", "dzo-exporter.service"} {
+		service, _, _ := strings.Cut(got[unit], "[Install]")
+		_, service, _ = strings.Cut(service, "[Service]")
+		assert.Contains(t, service, "\nRestartForceExitStatus=SIGHUP\n", "%s: systemd takes the death by a HUP for a clean exit", unit)
+	}
 
 	// an instance with the dzo-admin mod needs serve, unless it is switched off
 	write(t, filepath.Join(e.data, "site", "site.yaml"), "image: localhost/dzo-runtime:test\nlocal_mods:\n  tools: {path: "+filepath.Join(e.data, "toolsrc")+"}\n  dzo-admin: {path: "+filepath.Join(e.data, "toolsrc")+"}\n")
@@ -578,4 +591,76 @@ func TestSyncWithoutTheAdminModMakesNoAnnounceToken(t *testing.T) {
 	_, err = Sync(t.Context(), e.opts, tree, e.lc, false)
 	require.NoError(t, err)
 	assert.NoFileExists(t, filepath.Join(e.opts.Cfg.Paths.Secrets, "announce.token"), "no instance runs dzo-admin: no token needed")
+}
+
+// A check that runs less than once an hour can fall into quiet_hours every time.
+func TestTheUpdateCheckRunsAtLeastHourly(t *testing.T) {
+	for _, interval := range []string{"24h", "5h", "2h"} {
+		e := newEnv(t)
+		yaml := filepath.Join(e.data, "site", "instances", "x", "instance.yaml")
+		b, err := os.ReadFile(yaml)
+		require.NoError(t, err)
+		write(t, yaml, strings.Replace(string(b), "check_interval: 30m, restart_minute: 0, ", "check_interval: "+interval+", ", 1))
+		e.sync(false)
+		timer, err := os.ReadFile(filepath.Join(e.data, "u", "dzo-update-check.timer"))
+		require.NoError(t, err)
+		assert.Contains(t, string(timer), "OnCalendar=hourly\n", interval)
+	}
+}
+
+// An error of a file of one server is about that server, also if the file is not its unit: the job of another
+// server must not name it, and that of its own must.
+func TestAnErrorOfAFileIsAboutItsServer(t *testing.T) {
+	for file, dir := range map[string]bool{
+		"dzo-restart-x.timer": true, "dzo-restart-x.service": true, "dzo-backup-x.timer": true, "dzo-x.service.d": false,
+	} {
+		e := newEnv(t)
+		path := filepath.Join(e.opts.UnitDir, file)
+		if dir { // in the way of the rename
+			write(t, filepath.Join(path, "x"), "")
+		} else { // in the way of the directory
+			write(t, path, "")
+		}
+		_, err := Sync(t.Context(), e.opts, e.tree(), e.lc, false)
+		var scope *site.ScopeError
+		require.ErrorAs(t, err, &scope, file)
+		assert.Equal(t, "x", scope.Instance, file)
+	}
+	// A timer that is not wanted any more.
+	e := newEnv(t)
+	e.sync(false)
+	p := filepath.Join(e.data, "site", "instances", "x", "instance.yaml")
+	b, err := os.ReadFile(p)
+	require.NoError(t, err)
+	write(t, p, strings.Replace(string(b), `schedule: ["04:00"], `, "", 1))
+	dir := e.opts.UnitDir
+	require.NoError(t, os.Chmod(dir, 0o500))       //nolint:gosec // fixture
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) }) //nolint:gosec // fixture
+	_, err = Sync(t.Context(), e.opts, e.tree(), e.lc, false)
+	var scope *site.ScopeError
+	if os.Getuid() != 0 {
+		require.ErrorAs(t, err, &scope)
+		assert.Equal(t, "x", scope.Instance)
+	}
+
+	e = newEnv(t)
+	write(t, filepath.Join(e.opts.UnitDir, "dzo-logs.timer", "x"), "")
+	_, err = Sync(t.Context(), e.opts, e.tree(), e.lc, false)
+	scope = nil
+	require.ErrorAs(t, err, &scope)
+	assert.Empty(t, scope.Instance)
+}
+
+// The timers of a server are not its unit: they are written while that is held back.
+func TestTheTimersOfAHeldServerAreWritten(t *testing.T) {
+	e := newEnv(t)
+	e.sync(false)
+	e.localMod("tools", "g2")
+	p := filepath.Join(e.data, "site", "instances", "x", "instance.yaml")
+	b, err := os.ReadFile(p)
+	require.NoError(t, err)
+	write(t, p, strings.Replace(string(b), "04:00", "05:00", 1))
+	res := e.sync(false)
+	assert.Equal(t, []string{filepath.Join(e.opts.UnitDir, "dzo-restart-x.timer")}, res.Written)
+	assert.NoFileExists(t, filepath.Join(e.data, "instances", "x", "runtime", "unread.json"))
 }

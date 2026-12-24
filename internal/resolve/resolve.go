@@ -82,14 +82,6 @@ func pinnedBuild(runtimeDir string) string {
 	return ""
 }
 
-// PinBuild pins an instance to a server build (`dzo instance upgrade` does this).
-func PinBuild(runtimeDir, build string) error {
-	if err := os.MkdirAll(runtimeDir, 0o750); err != nil {
-		return err
-	}
-	return os.WriteFile(BuildPinFile(runtimeDir), []byte(build+"\n"), 0o600)
-}
-
 // BuildPinFile is where an instance's pinned server build is recorded, below its runtime dir.
 func BuildPinFile(runtimeDir string) string { return filepath.Join(runtimeDir, "build") }
 
@@ -199,6 +191,14 @@ func (i *Instance) RConListen() string {
 		return ""
 	}
 	return i.rconBind()
+}
+
+// StopLimit is how long systemd lets the server stop before it kills it (TimeoutStopSec of the unit).
+func (i *Instance) StopLimit() time.Duration {
+	if i.Stop.Method == site.StopKill {
+		return 30 * time.Second
+	}
+	return i.Stop.Timeout.Std() + stopTimeout + 30*time.Second
 }
 
 // AdminName is the local servermod that enables the admin integration.
@@ -318,18 +318,18 @@ func Resolve(cfg *config.Config, t *site.Tree, name string) (*Instance, error) {
 }
 
 // ResolveAll resolves every instance (sorted by name) and checks that no two
-// of them claim the same port.
+// of them claim the same port. An error is a *site.ScopeError.
 func ResolveAll(cfg *config.Config, t *site.Tree) ([]*Instance, error) {
 	var out []*Instance
 	owner := map[int]string{}
 	for _, name := range t.InstanceNames() {
 		inst, err := Resolve(cfg, t, name)
 		if err != nil {
-			return nil, err
+			return nil, &site.ScopeError{Instance: name, Err: err}
 		}
 		for _, p := range []int{inst.Ports.Game, inst.Ports.RCon, inst.Ports.Query} {
 			if other, dup := owner[p]; dup && p != 0 {
-				return nil, fmt.Errorf("port %d is used by both instance %q and %q", p, other, name)
+				return nil, &site.ScopeError{Err: fmt.Errorf("port %d is used by both instance %q and %q", p, other, name)}
 			}
 			owner[p] = name
 		}
@@ -448,19 +448,16 @@ func current(s *cache.Store) (id, dir string, err error) {
 
 func resolveMod(cfg *config.Config, t *site.Tree, prod config.Product, ref site.ModRef) (Mod, error) {
 	m := Mod{ID: ref.ID, Local: ref.Local, Server: ref.Server, DebugClient: ref.DebugClient}
-	var store *cache.Store
 	if ref.Local != "" {
 		if _, err := LocalSource(t, ref.Local); err != nil {
 			return m, err
 		}
 		m.Name = "@" + ref.Local
-		store = product.LocalModStore(cfg.Paths.Cache, ref.Local)
 	} else {
 		m.Name = "@" + strconv.FormatUint(ref.ID, 10)
-		store = product.ModStore(cfg.Paths.Cache, prod.WorkshopAppID, ref.ID)
 	}
 	var err error
-	m.Generation, m.Dir, err = current(store)
+	m.Generation, m.Dir, err = current(modStore(cfg, prod.WorkshopAppID, ref.ID, ref.Local))
 	return m, err
 }
 
@@ -583,7 +580,7 @@ func buildQuadlet(inst *Instance) quadlet.ContainerSpec {
 			StartupRetries:  int((startup + startupProbeInterval - 1) / startupProbeInterval),
 		},
 		NotifyHealthy:        true,
-		PreStart:             []string{"-" + dzoBin + " logs rotate " + inst.Name, dzoBin + " instance render " + inst.Name},
+		PreStart:             []string{"-" + dzoBin + " logs rotate " + inst.Name, dzoBin + " instance render " + inst.Name + " " + gensFlag + inst.Gens().arg()},
 		PostStop:             []string{dzoBin + " logs crash-summary " + inst.Name},
 		StopTimeout:          stopTimeout,
 		RestartSec:           restartSec,
@@ -609,13 +606,11 @@ func buildQuadlet(inst *Instance) quadlet.ContainerSpec {
 	case site.StopKill:
 		// No shutdown request: podman stops the container with a one-second grace.
 		spec.StopTimeout = killStopTimeout
-		spec.TimeoutStopSec = 30 * time.Second
 	default:
 		// Ask over RCon first (dzo instance shutdown), then podman's own stop as the fallback.
-		to := inst.Stop.Timeout.Std()
-		spec.ExecStop = []string{dzoBin + " instance shutdown " + inst.Name + " --timeout " + to.String()}
-		spec.TimeoutStopSec = to + stopTimeout + 30*time.Second
+		spec.ExecStop = []string{dzoBin + " instance shutdown " + inst.Name + " --timeout " + inst.Stop.Timeout.Std().String()}
 	}
+	spec.TimeoutStopSec = inst.StopLimit()
 	if inst.Container.Memory != nil {
 		spec.Memory = *inst.Container.Memory
 	}

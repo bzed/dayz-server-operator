@@ -264,7 +264,7 @@ func TestMapAndAudit(t *testing.T) {
 	require.Equal(t, 15360, mapSize("ChernarusPlus"))
 	c, js, _ := e.get("/static/map.js")
 	require.Equal(t, 200, c, "map.js")
-	require.Contains(t, js, "EventSource", "map.js")
+	require.Contains(t, js, "dzoStream(", "map.js")
 	// Flags show the time they have left, Expansion territories are drawn thin.
 	for _, want := range []string{"function ttlText", "Raise flag", "/raise", "goes down in", "goes down now", "m.source === 'territory'"} {
 		_, js, _ := e.get("/static/map.js")

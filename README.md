@@ -50,15 +50,17 @@ differs.
   Server builds are updated by hand, never behind your back.
 - **Restarts players notice.** Scheduled or manual restarts announce
   themselves in game, lock the server, kick the rest and start again with the
-  new build or mods. A brake stops a server that fails to start from restarting
-  in a loop.
+  new mods. Each one is a systemd service of its own, so it goes on when your
+  session ends or a process crashes. A brake stops a server that fails to start
+  from restarting in a loop.
 - **Snapshots and restores.** On btrfs, `dzo` snapshots an instance before
   upgrades, mod updates and wipes, prunes old ones by a retention policy, and
   restores the whole instance or a single path.
 - **Monitoring and notifications.** Prometheus `/metrics`, an Icinga/Nagios
   check, Discord notifications for restarts, failed renders and failed
   downloads, and an optional Discord kill feed.
-- **An admin API, a web interface and a live map.** See who is online, send a
+- **An admin API, a web interface and a live map.** Restart, stop and start the
+  servers, and see when and why the next restart comes. See who is online, send a
   message, teleport, heal or kick a player, give an item, and spawn, repair,
   flip, move or delete a vehicle. Watch players, vehicles and bases on the map.
   See who built a base, charge its flag, edit its members or destroy it, and
@@ -81,7 +83,7 @@ The pages are real, the players are invented. The
 
 | | |
 |---|---|
-| **Dashboard**: every instance at a glance<br><img src="docs/images/dashboard.webp" alt="Dashboard with three instances"> | **Events**: kills, chat, joins and base building, live<br><img src="docs/images/events.webp" alt="Event log of an instance"> |
+| **Dashboard**: every instance at a glance<br><img src="docs/images/dashboard.webp" alt="Dashboard with three instances: a restart countdown, a waiting mod update and a server in maintenance"> | **Events**: kills, chat, joins and base building, live<br><img src="docs/images/events.webp" alt="Event log of an instance"> |
 | **Map**: act on a player where they stand<br><img src="docs/images/map-player.webp" alt="Map zoomed to a player with the action menu open"> | **Vehicles**: owner, last driver and garage<br><img src="docs/images/vehicles.webp" alt="Vehicle table"> |
 | **Player history**: BattlEye, Steam and your own bans<br><img src="docs/images/player.webp" alt="Page of a banned player"> | **Bases**: who owns a base, its members and actions<br><img src="docs/images/bases.webp" alt="Bases table with the panel of a flag"> |
 
@@ -206,8 +208,10 @@ $ dzo restart chernarus --minutes 5              # announce, lock, kick, restart
 
 ```console
 $ dzo status                                     # every instance: state, players, health, restarts
+$ dzo stop chernarus --minutes 10                # announce, then stay stopped until dzo start or a host reboot
+$ dzo restart chernarus --cancel                 # end a countdown, unlock the server
 $ dzo logs chernarus -f                          # the server console
-$ dzo mod update chernarus                       # new mod versions, applied at the next restart
+$ dzo mod update chernarus                       # new mod versions, installed by the next dzo restart
 $ dzo backup create chernarus && dzo backup list chernarus
 $ dzo restore chernarus <snapshot>               # or one path of it
 
@@ -383,7 +387,8 @@ The full design, with decisions, legacy analysis and the phased roadmap, is in
 | `internal/cache` | The immutable, generation-based download cache with atomic activation and safe garbage collection |
 | `internal/steam` | The steamcmd login state machine (pty-driven) and a non-interactive mode for scheduled jobs |
 | `internal/product` | Update scheduling, the Steam Web API freshness client, the steamcmd job runner and the install flow for server builds, workshop mods and local servermods |
-| `internal/updates` | The update engine (`dzo update check`, hourly): refreshes the mods, finds pending updates and applies them by each instance's policy |
+| `internal/updates` | The update engine (`dzo update check`, hourly): refreshes the mods, finds pending updates and starts the restarts by each instance's policy |
+| `internal/control` | What `dzo serve` knows about the restarts of every server: the running job, the next scheduled restart from systemd, waiting updates and maintenance. It launches and cancels the jobs for the API |
 | `internal/units` | `dzo units sync`: writes the quadlets, timers and services dzo generates and removes the ones that no longer apply |
 | `internal/supervise` | Runs an instance's game container through podman when the unit starts a supervisor (`podman.mode: remote`, the container appliance) |
 | `internal/integrate` | Turns the mod integrations and overlays of an instance into what the render merges |

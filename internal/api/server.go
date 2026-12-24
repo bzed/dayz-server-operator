@@ -10,12 +10,14 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/bzed/dayz-server-operator/internal/admin"
 	"github.com/bzed/dayz-server-operator/internal/auth"
 	"github.com/bzed/dayz-server-operator/internal/geoip"
+	"github.com/bzed/dayz-server-operator/internal/jobs"
 	"github.com/bzed/dayz-server-operator/internal/moderation"
 )
 
@@ -45,6 +47,8 @@ type Server struct {
 	TilesDir string
 	// Moderation serves the ban and evidence routes; nil answers them 503.
 	Moderation Moderation
+	// Control restarts, stops and starts the servers; nil answers these routes 503.
+	Control Control
 	// Vehicles holds the last driver of each vehicle (the vehicle records); nil lists the vehicles as the mod reports them.
 	Vehicles VehicleRecords
 	// Structures holds the builder and the last worker of each base object (the structure records); nil
@@ -61,15 +65,26 @@ type Server struct {
 	// Say sends text over the instance's RCon (style rcon of a message): to everyone when steamID
 	// is empty. nil answers the rcon style 503.
 	Say func(ctx context.Context, instance, steamID, text string) error
-	// Recheck is how often an open stream checks that the person behind it is still allowed (default 60 s).
+	// Recheck is how often an open stream checks that the person behind it is still allowed, and that
+	// its server is still there (default 60 s).
 	Recheck time.Duration
-	// Logf receives the login log lines (one per step, never a secret); nil logs nothing.
+	// Beat is how often an open stream sends a sign of life, and the state of the restarts if the client
+	// missed an event with it (default 15 s).
+	Beat time.Duration
+	// Logf receives the log lines of the logins (one per step, never a secret), and of the launches that have
+	// no result when they are answered; nil logs nothing.
 	Logf func(format string, args ...any)
 
 	now func() time.Time
 	// cleanupWait is how long a cleanup waits for the answers of the mod (default maxWait); tests shorten it.
 	cleanupWait time.Duration
-	login       *auth.Backoff
+	// controlWait is how long the routes of Control wait for the outcome (default maxWait); tests shorten it.
+	controlWait time.Duration
+	// endWait is how long they wait when dzo serve ends (default endLimit); tests shorten it.
+	endWait time.Duration
+	beside  *background
+	called  nameCache
+	login   *auth.Backoff
 	// hashSlots bounds the password hashes that run at once (64 MiB each).
 	hashSlots chan struct{}
 	actions   *admin.Limiter
@@ -79,6 +94,7 @@ type Server struct {
 // Accounts is what the API needs of the people and their sessions (moderation.Store).
 type Accounts interface {
 	Session(ctx context.Context, hash string, now time.Time, idle, max time.Duration) (moderation.LoginSession, error)
+	PeekSession(ctx context.Context, hash string, now time.Time, idle, max time.Duration) (moderation.LoginSession, error)
 	CreateSession(ctx context.Context, hash, steamID, client string, now time.Time) error
 	DeleteSession(ctx context.Context, hash string) error
 	DeleteSessions(ctx context.Context, steamID, keepHash string) error
@@ -97,6 +113,7 @@ type Accounts interface {
 	ResetCredentials(ctx context.Context, steamID string) error
 	Person(ctx context.Context, steamID string) (moderation.Person, error)
 	PersonByUsername(ctx context.Context, username string) (moderation.Person, error)
+	DisplayName(ctx context.Context, steamID string) (string, error)
 	Credentials(ctx context.Context, steamID string) (moderation.Credentials, error)
 	UseTOTPStep(ctx context.Context, steamID string, step int64) (bool, error)
 	UseRecoveryCode(ctx context.Context, steamID, hash string) (bool, error)
@@ -135,6 +152,7 @@ func New(installation, version string, hubs *admin.Registry, tokens *TokenStore,
 		Installation: installation, Version: version, Hubs: hubs, Tokens: tokens, Audit: audit,
 		now: time.Now, actions: admin.NewLimiter(actionsPerMin, time.Minute), targets: admin.NewLimiter(perTargetPerMin, time.Minute),
 	}
+	s.beside = newBackground(context.Background())
 	s.hashSlots = make(chan struct{}, hashSlotCount())
 	s.login = auth.NewBackoff(func() time.Time { return s.now() }) // s.now is replaced by tests
 	return s
@@ -309,7 +327,9 @@ func (s *Server) Handler() http.Handler {
 	s.accountRoutes(route, base)
 	route("GET "+base+"/audit", PermAuditView, false, s.audit)
 	route("GET "+base+"/tiles/{map}/{rest...}", PermView, false, s.tile)
-	route("GET "+base+"/instances/{instance}", PermView, true, func(w http.ResponseWriter, _ *http.Request, c *call) { writeJSON(w, 200, c.hub.Status()) })
+	route("GET "+base+"/instances/{instance}", PermView, true, func(w http.ResponseWriter, r *http.Request, c *call) {
+		writeJSON(w, 200, s.statusAs(r.Context(), c.hub.Status(), c.role()))
+	})
 	route("GET "+base+"/instances/{instance}/players", PermView, true, s.players)
 	route("GET "+base+"/instances/{instance}/vehicles", PermView, true, s.vehicles)
 	route("GET "+base+"/instances/{instance}/bases", PermView, true, s.bases)
@@ -358,6 +378,16 @@ func (s *Server) Handler() http.Handler {
 	route("GET "+base+"/instances/{instance}/vehicles/unused", PermDelete, true, s.unusedVehicles)
 	route("POST "+base+"/instances/{instance}/vehicles/cleanup", PermDelete, true, s.cleanupVehicles)
 	route("DELETE "+base+"/instances/{instance}/vehicles/{id}", PermDelete, true, s.deleteVehicle)
+	route("GET "+base+"/instances/{instance}/restarts", PermView, true, s.controlled(s.restarts))
+	route("POST "+base+"/instances/{instance}/restart", PermServerControl, true, s.countDown(jobs.KindRestart))
+	route("POST "+base+"/instances/{instance}/stop", PermServerControl, true, s.countDown(jobs.KindStop))
+	route("POST "+base+"/instances/{instance}/start", PermServerControl, true, s.controlled(s.startServer))
+	route("POST "+base+"/instances/{instance}/job/cancel", PermServerControl, true, s.controlled(s.cancelJob))
+	route("PUT "+base+"/instances/{instance}/maintenance", PermServerControl, true, s.controlled(s.setMaintenance))
+	route("POST "+base+"/instances/stop", PermServerControlAll, false, s.controlled(s.stopAll))
+	route("POST "+base+"/instances/start", PermServerControlAll, false, s.controlled(s.startAll))
+	route("GET "+base+"/config/state", PermView, false, s.controlled(s.configState))
+	route("POST "+base+"/config/apply", PermConfigApply, false, s.controlled(s.applyConfig))
 	route("GET "+base+"/bans", PermBanView, false, s.listBans)
 	route("POST "+base+"/bans", PermBanInstance, false, s.createBan)
 	route("GET "+base+"/bans/{id}", PermBanView, false, s.getBan)
@@ -455,7 +485,7 @@ func (s *Server) resolveSession(w http.ResponseWriter, r *http.Request, c *call)
 		return false
 	}
 	c.session = auth.HashSecret(secret)
-	user, code, msg := s.loadUser(r.Context(), c.who, c.session)
+	user, code, msg := s.loadUser(r.Context(), c.who, c.session, r.Header.Get("X-Dzo-Poll") == "")
 	if user == nil {
 		fail(w, code, "%s", msg)
 		return false
@@ -467,8 +497,13 @@ func (s *Server) resolveSession(w http.ResponseWriter, r *http.Request, c *call)
 
 // loadUser finds the person of a session hash and checks they may still act through the token. It is used
 // when a request starts and again by open streams. Without a person it returns the status and message to answer.
-func (s *Server) loadUser(ctx context.Context, who Principal, sessionHash string) (*User, int, string) {
-	sess, err := s.Accounts.Session(ctx, sessionHash, s.now(), s.Login.idle(), s.Login.max())
+// Without used the session does not count as used: a page that asks by itself has nobody who works with it.
+func (s *Server) loadUser(ctx context.Context, who Principal, sessionHash string, used bool) (*User, int, string) {
+	find := s.Accounts.PeekSession
+	if used {
+		find = s.Accounts.Session
+	}
+	sess, err := find(ctx, sessionHash, s.now(), s.Login.idle(), s.Login.max())
 	var person moderation.Person
 	if err == nil {
 		person, err = s.Accounts.Person(ctx, sess.SteamID)
@@ -517,7 +552,7 @@ func (s *Server) info(w http.ResponseWriter, _ *http.Request, c *call) {
 				info.User.Roles[n] = r
 			}
 		}
-		for _, perm := range []string{PermAuditView, PermBanGlobal, PermBanRevokeAny, PermUsersManage} {
+		for _, perm := range installationPerms {
 			if c.who.CanAll(perm) {
 				info.User.Installation = append(info.User.Installation, perm)
 			}
@@ -526,11 +561,11 @@ func (s *Server) info(w http.ResponseWriter, _ *http.Request, c *call) {
 	writeJSON(w, 200, info)
 }
 
-func (s *Server) instances(w http.ResponseWriter, _ *http.Request, c *call) {
+func (s *Server) instances(w http.ResponseWriter, r *http.Request, c *call) {
 	out := []admin.Status{}
 	for _, n := range s.Hubs.Names() {
 		if hub, ok := s.Hubs.Hub(n); ok && c.who.Allowed(n) {
-			out = append(out, hub.Status())
+			out = append(out, s.statusAs(r.Context(), hub.Status(), c.who.RoleOn(n)))
 		}
 	}
 	writeJSON(w, 200, out)
@@ -611,12 +646,12 @@ func (s *Server) feed(w http.ResponseWriter, r *http.Request, c *call) {
 	writeJSON(w, 200, c.hub.Feed(after, limit))
 }
 
-// stream is the SSE endpoint: the current state first, then every change. With only=feed it carries
-// just the feed events and no snapshot.
+// stream is the SSE endpoint: the current state first, then every change. With only it carries just these
+// kinds of events (see StreamKinds), and of the snapshot just the status.
 func (s *Server) stream(w http.ResponseWriter, r *http.Request, c *call) {
-	only := r.URL.Query().Get("only")
-	if only != "" && only != "feed" {
-		fail(w, http.StatusBadRequest, "only must be feed")
+	only, err := StreamKinds(r.URL.Query().Get("only"))
+	if err != nil {
+		fail(w, http.StatusBadRequest, "%v", err)
 		return
 	}
 	fl, ok := w.(http.Flusher)
@@ -637,18 +672,26 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request, c *call) {
 		fl.Flush()
 		return err == nil
 	}
-	if only == "" {
-		send("status", c.hub.Status())
+	var restart *jobs.State // what the client has, see the beat
+	sendStatus := func(st admin.Status) bool {
+		restart = st.Restart
+		return send("status", s.statusAs(r.Context(), st, c.role()))
+	}
+	wanted := func(kind string) bool { return len(only) == 0 || slices.Contains(only, kind) }
+	if wanted("status") {
+		sendStatus(c.hub.Status())
+	}
+	if len(only) == 0 {
 		send("players", c.hub.Players())
 		send("vehicles", c.hub.Vehicles())
 		send("markers", filterMarkers(c.hub.Markers(""), c.role()))
 		send("events", c.hub.Events())
-	} else {
+	} else if !wanted("status") {
 		// Headers go out now, so the client knows it is subscribed.
 		_, _ = fmt.Fprint(w, ": feed\n\n")
 		fl.Flush()
 	}
-	beat := time.NewTicker(15 * time.Second)
+	beat := time.NewTicker(cmp.Or(s.Beat, 15*time.Second))
 	defer beat.Stop()
 	recheck := time.NewTicker(cmp.Or(s.Recheck, time.Minute))
 	defer recheck.Stop()
@@ -657,7 +700,8 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request, c *call) {
 		case <-r.Context().Done():
 			return
 		case <-recheck.C:
-			if !s.stillAllowed(r.Context(), c) {
+			// Nobody feeds the hub of a server that was removed from the site.
+			if hub, ok := s.Hubs.Hub(c.hub.Name); !ok || hub != c.hub || !s.stillAllowed(r.Context(), c) {
 				return
 			}
 		case <-beat.C:
@@ -665,11 +709,21 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request, c *call) {
 				return
 			}
 			fl.Flush()
+			// A slow client misses events; a restart may be the last one for hours.
+			if st := c.hub.Status(); wanted("status") && st.Restart != restart && !sendStatus(st) {
+				return
+			}
 		case ev, open := <-ch:
 			if !open {
 				return
 			}
-			if only != "" && ev.Kind != only {
+			if !wanted(ev.Kind) {
+				continue
+			}
+			if st, ok := ev.Data.(admin.Status); ok {
+				if !sendStatus(st) {
+					return
+				}
 				continue
 			}
 			data := ev.Data
@@ -690,7 +744,7 @@ func (s *Server) stillAllowed(ctx context.Context, c *call) bool {
 	if c.session == "" {
 		return true
 	}
-	user, _, _ := s.loadUser(ctx, c.who, c.session)
+	user, _, _ := s.loadUser(ctx, c.who, c.session, false)
 	if user == nil {
 		return false
 	}

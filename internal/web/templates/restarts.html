@@ -1,0 +1,127 @@
+{{/* SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de> */}}
+{{/* SPDX-License-Identifier: AGPL-3.0-or-later */}}
+
+{{/* The line of the instance bar. On a phone the reason is cut, never the time. */}}
+{{define "restartline"}}{{if .Text}}<div class="rline{{with .Tone}} r-{{.}}{{end}}"><i class="fa fa-{{.Icon}}" aria-hidden="true"></i>{{template "restarttext" .}}
+{{if .Failed}}<span class="rwhy rfailed" title="{{.Failed}}">{{.Failed}}</span>{{else if .Short}}<span class="rwhy" title="{{.Title}}">{{.Short}}</span>{{end}} <span class="rstale">not current</span>
+{{with .Controls}}<span class="rctl" id="ctlbar" role="group" tabindex="-1" aria-label="Countdown of {{.Instance}}">{{if .Cancel}}<span id="barjob-{{.Cancel}}">{{template "cancel" .}}</span>{{end}}</span>{{end}}</div>{{end}}{{end}}
+
+{{/* The dashboard and the overview: everything, with the countdown line. */}}
+{{define "restartfull"}}<div class="rfull{{with .Tone}} r-{{.}}{{end}}">
+  <p class="rhead"><i class="fa fa-{{.Icon}}" aria-hidden="true"></i>{{template "restarttext" .}} {{with .Long}}<span class="rwhy">{{.}}</span>{{end}} <span class="rstale">not current</span></p>
+  {{if not .Down.IsZero}}<div class="cd" role="img" aria-label="{{.Countdown}}" data-begin="{{template "rfc" .Begin}}" data-down="{{template "rfc" .Down}}">
+    <span class="cd-from">{{.Begin.Format "15:04"}}</span>
+    <div class="cd-line"><i class="cd-done" style="width:{{.Done}}"></i>{{range .Keys}}<i class="cd-tick{{if .Above}} cd-above{{end}}" style="left:{{.Left}}"></i>{{end}}</div>
+    {{range .Keys}}<span class="cd-key{{if .Above}} cd-above{{end}}" style="left:{{.Left}};transform:translateX(-{{.Left}})">{{.Label}} {{.Clock}}</span>{{end}}
+    <span class="cd-to">{{.Down.Format "15:04"}}</span>
+  </div>{{end}}
+  {{with .Waiting}}<p class="rwait">{{upper .}}</p>{{end}}
+  {{with .Failed}}<p class="rfailed">{{upper .}}</p>{{end}}
+</div>{{end}}
+
+{{define "restarttext"}}{{if .At.IsZero}}<span class="rtext">{{template "restartcount" .}}</span>{{else}}<time class="rtext" datetime="{{template "rfc" .At}}">{{template "restartcount" .}}</time>{{end}}{{end}}
+
+{{define "restartcount"}}{{.Stem}}{{if not .Since.IsZero}}<span data-since="{{template "rfc" .Since}}">{{.Left}}</span>{{else if .Left}}<span data-until="{{template "rfc" .At}}"{{if .ShortLeft}} data-short{{end}}>{{.Left}}</span>{{end}}{{end}}
+
+{{define "rfc"}}{{.Format "2006-01-02T15:04:05Z07:00"}}{{end}}
+
+{{/* The part of the overview. */}}
+{{define "restarts"}}<div class="rboth">{{template "restartfull" .}}{{template "controls" .Controls}}</div>
+{{if .Mods}}<p class="rmods">{{join .Mods ", "}}</p>{{end}}
+{{with .Why}}<p class="rmods">No extra restart for them: {{.}}</p>{{end}}
+{{if .History}}{{if .HistErr}}<p class="rmods">{{.HistErr}}</p>
+{{else if not .Rows}}<p class="rmods">No restart is recorded yet.</p>
+{{else}}<details id="rhist" class="rhist"><summary>Last restarts{{with index .Rows 0}} <span class="mute">{{.When}}, {{.What}}, {{.Why}}{{with .Result}}, {{.}}{{end}}</span>{{end}}</summary>
+  <div class="scroll"><table>
+    <thead><tr><th>Time</th><th>What</th><th>Reason</th><th>Result</th></tr></thead>
+    <tbody>{{range .Rows}}
+      <tr class="rh"><td><time datetime="{{template "rfc" .Time}}">{{.When}}</time></td><td>{{.What}}</td><td>{{.Why}}</td><td{{if .Bad}} class="rfailed"{{end}}>{{.Result}}{{if .Err}}{{if .Result}}: {{end}}{{.Err}}{{end}}</td></tr>{{end}}
+    </tbody>
+  </table></div>
+</details>{{end}}{{end}}{{end}}
+
+{{/* What the person can do for a server. The parts have ids, so that restart.js never makes one of the other: a
+   button always sends what it was made for. An id of a countdown has that of its job. */}}
+{{define "controls"}}{{with .}}<div class="rctl" id="ctl-{{.Instance}}" role="group" tabindex="-1" aria-label="Restarts of {{.Instance}}">
+  {{if .Cancel}}<span id="job-{{.Cancel}}">{{template "cancel" .}}</span>{{end}}
+  {{if .Start}}<button id="start-{{.Instance}}" hx-post="{{.Base}}/start" hx-target="#flash" hx-disabled-elt="this" aria-label="Start {{.Instance}}"><i class="fa fa-play" aria-hidden="true"></i>Start</button>{{end}}
+  {{if .Restart}}<button id="restart-{{.Instance}}" class="quiet" hx-get="{{.Base}}/restart/form?kind=restart" hx-target="#ctl" hx-disabled-elt="this" aria-haspopup="dialog" aria-label="Restart… {{.Instance}}"><i class="fa fa-refresh" aria-hidden="true"></i>Restart…</button>{{end}}
+  {{if .Stop}}<button id="stop-{{.Instance}}" class="quiet" hx-get="{{.Base}}/restart/form?kind=stop" hx-target="#ctl" hx-disabled-elt="this" aria-haspopup="dialog" aria-label="Stop… {{.Instance}}"><i class="fa fa-stop" aria-hidden="true"></i>Stop…</button>{{end}}
+  {{if .Maintenance}}<label id="reboot-{{.Instance}}" class="check"><input type="checkbox" name="reboot" value="1" hx-post="{{.Base}}/maintenance" hx-trigger="change" hx-target="#flash" hx-disabled-elt="this"{{if .Reboot}} checked{{end}}>Start again after a host reboot</label>{{end}}
+</div>{{end}}{{end}}
+
+{{define "cancel"}}<form hx-post="{{.Base}}/job/cancel" hx-target="#flash" hx-disabled-elt="find button"><input type="hidden" name="id" value="{{.Cancel}}"><button aria-label="Cancel the {{.CancelWhat}} of {{.Instance}}"><i class="fa fa-times" aria-hidden="true"></i>Cancel</button></form>{{end}}
+
+{{/* The dialog that the forms open in. It is outside of the parts that are fetched again. */}}
+{{define "ctldialog"}}<dialog id="ctl" aria-labelledby="ctl-h"></dialog>{{end}}
+
+{{define "countdownform"}}{{if .Title}}<h2 id="ctl-h">{{.Title}}</h2>{{end}}
+{{if .Err}}<p class="flash err" role="alert">{{.Err}}</p>
+<div class="btns"><button type="button" class="quiet" data-dialog-close autofocus>Close</button></div>
+{{else}}<form class="cdform" hx-post="{{.Action}}" hx-target="#cd-err" hx-disabled-elt="find fieldset" hx-disinherit="hx-target hx-disabled-elt"{{if .Title}} aria-labelledby="ctl-h"{{else}} aria-label="{{.Kind}}"{{end}}>
+  <fieldset>
+    {{with .Note}}<p id="cd-note" class="cdnote">{{.}}</p>{{end}}
+    <div class="cdnums">
+      {{$t := .Timeline}}
+      <label>Countdown<input type="number" name="minutes" min="1" max="1440" step="1" inputmode="numeric" required aria-describedby="cd-hint cd-err"{{if not .Unknown}} value="{{$t.Minutes}}"{{end}}{{if .Dialog}} autofocus{{end}}></label>
+      <label>Lock<input type="number" name="lock" min="0" max="1440" step="1" inputmode="numeric" required aria-describedby="cd-hint cd-err"{{if not .Unknown}} value="{{$t.Lock}}"{{end}}></label>
+      <label>Kick<input type="number" name="kick" min="0" max="1440" step="1" inputmode="numeric" required aria-describedby="cd-hint cd-err"{{if not .Unknown}} value="{{$t.Kick}}"{{end}}></label>
+    </div>
+    <p id="cd-hint" class="cdhint">Minutes before the server goes down. From the lock on nobody can join, at the kick the players have to leave.</p>
+    <label>Message to the players<input name="text" maxlength="400" autocomplete="off" aria-describedby="cd-err" placeholder="{{if .Stop}}Server shutdown{{else}}Server restart{{end}}"{{with $t.Text}} value="{{.}}"{{end}}></label>
+    {{if .Stop}}<label class="check"><input type="checkbox" name="reboot" value="1" checked>Start again after a host reboot</label>{{end}}
+    <div id="cd-err" role="alert"></div>
+    <div class="btns">
+      <button><i class="fa fa-{{if .Stop}}stop{{else}}refresh{{end}}" aria-hidden="true"></i>{{.Kind}}</button>
+      <span class="cdnow" hx-get="{{.Part}}" hx-trigger="every 15s, dzo:look" data-live>{{template "nowbutton" .}}</span>
+      {{if .Dialog}}<button type="button" class="quiet" data-dialog-close>Close</button>{{end}}
+    </div>
+  </fieldset>
+  <p class="cdwait" role="status">Sending. This can take half a minute.</p>
+</form>{{end}}{{end}}
+
+{{/* Its question names who is online, so an open form fetches it again. */}}
+{{define "nowbutton"}}<button class="danger" name="now" value="1" formnovalidate data-confirm="{{.Confirm}}">{{.Kind}} now</button> <span class="rstale">The list of players online is not current.</span>{{end}}
+
+{{/* All servers at once. */}}
+{{define "stopall"}}{{template "head" .}}
+<h1><i class="fa fa-power-off" aria-hidden="true"></i>Stop all servers</h1>
+<div id="flash" class="toast"></div>
+{{with .Data}}
+<p class="lead">Every server of this installation goes down after one countdown, and stays in maintenance until somebody starts it.</p>
+{{if .Err}}<p class="flash err">{{.Err}}</p>{{else}}
+<div hx-get="/b/{{.Backend}}/stop-all?part=servers" hx-trigger="every 5s, dzo:look, visibilitychange from:document" data-live>{{template "stopservers" .}}</div>
+<section id="stopall">
+  <h2>Countdown for all</h2>
+  {{template "countdownform" .Form}}
+</section>
+{{end}}
+<p><a href="/">Back to the servers</a></p>
+{{end}}
+{{template "foot" .}}{{end}}
+
+{{define "stopservers"}}<table class="stoplist">
+  <thead><tr><th>Server</th><th>Now</th><th>With this stop</th></tr></thead>
+  <tbody>{{range .Servers}}
+    <tr id="all-{{.Instance}}"><td class="name"><a href="/b/{{$.Backend}}/i/{{.Instance}}">{{.Instance}}</a></td><td>{{with .Now}}{{.}}, {{end}}<span{{with .Line.Tone}} class="r-{{.}}"{{end}}>{{template "restarttext" .Line}}</span>{{with .Line.Long}} <span class="rwhy">{{.}}</span>{{end}} <span class="rstale">not current</span></td><td>{{.Then}}</td></tr>{{end}}
+  </tbody>
+</table>{{end}}
+
+{{define "stopresults"}}<h2 tabindex="-1" data-focus>{{.Title}}</h2>
+<p>{{with .Others}}{{.}} {{end}}{{if .Open}}Where the outcome is open, dzo goes on with it. Look at the list above before you try again.{{else}}The list above goes on to show what they do.{{end}}</p>
+<ul class="results">{{range .Rows}}
+  <li{{if .Bad}} class="bad"{{end}}><i class="fa fa-{{if .Bad}}exclamation-triangle{{else if .Open}}clock-o{{else}}check{{end}}" aria-hidden="true"></i><strong>{{.Instance}}</strong> {{.Text}}</li>{{end}}
+</ul>{{end}}
+
+{{/* The notice about a changed configuration, on the dashboard. */}}
+{{define "config"}}{{if .Show}}<section class="cfg{{if or .Error .Failed}} bad{{end}}" aria-label="Configuration">
+  <div class="cfgtop">
+    <p class="cfghead"><i class="fa fa-{{if .Error}}exclamation-triangle{{else}}file-text-o{{end}}" aria-hidden="true"></i>{{if .Applying}}The configuration is being applied{{else if .Changed}}Configuration changed, not applied yet{{else if .Error}}The configuration has an error{{else}}Everything is applied{{end}} <span class="rstale">not current</span></p>
+    {{if .CanApply}}<div class="rctl" id="ctl-config-{{.Backend}}" role="group" tabindex="-1" aria-label="Configuration"><button id="apply-{{.Backend}}" hx-post="/b/{{.Backend}}/apply" hx-target="#flash" hx-disabled-elt="this"{{if or .Error .Applying}} disabled{{end}}><i class="fa fa-check" aria-hidden="true"></i>Apply</button></div>{{end}}
+  </div>
+  {{if .Changed}}<ul class="files">{{range .Files}}<li>{{.}}</li>{{end}}</ul>
+  {{with .Rest}}<details id="cfgrest"><summary>{{len .}} more</summary><ul class="files">{{range .}}<li>{{.}}</li>{{end}}</ul></details>{{end}}
+  {{if .More}}<p class="mute">{{if .Files}}and others{{else}}files of other servers{{end}}</p>{{end}}{{end}}
+  {{with .Error}}<p>It cannot be applied until this is corrected:</p><pre>{{.}}</pre>{{end}}
+  {{with .Failed}}<p>The last apply failed, {{$.When}}{{with .Actor}}, by {{.}}{{end}}{{if .Output}}:{{else}}.{{end}}</p>{{with .Output}}<pre>{{.}}</pre>{{end}}{{end}}
+</section>{{end}}{{end}}

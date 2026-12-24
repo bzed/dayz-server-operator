@@ -134,7 +134,18 @@ func (c BackupConfig) Validate() error {
 	return nil
 }
 
-// Validate checks every schedule entry.
+// maxAnnounceMinutes is the longest countdown; a restart job (jobs.Timeline) takes no longer one.
+const maxAnnounceMinutes = 24 * 60
+
+// validateMinutes refuses a countdown that no job takes. key is the one of the announcement.
+func (a Announce) validateMinutes(key string) error {
+	if a.Minutes > maxAnnounceMinutes {
+		return fmt.Errorf("%s.minutes: at most %d (one day), got %d", key, maxAnnounceMinutes, a.Minutes)
+	}
+	return nil
+}
+
+// Validate checks every schedule entry and the announcement.
 func (c RestartsConfig) Validate() error {
 	for _, s := range c.Schedule {
 		if _, err := ParseRestartTime(s); err != nil {
@@ -145,42 +156,8 @@ func (c RestartsConfig) Validate() error {
 	if a.Minutes < 0 || a.Lock < 0 || a.Kick < 0 || (a.Minutes > 0 && (a.Kick > a.Lock || a.Lock > a.Minutes)) {
 		return fmt.Errorf("restarts.announce: want minutes >= lock >= kick >= 0 (minutes before the restart), got %d, %d, %d", a.Minutes, a.Lock, a.Kick)
 	}
+	if err := a.validateMinutes("restarts.announce"); err != nil {
+		return err
+	}
 	return a.validateWays("restarts.announce.ways")
-}
-
-// Next returns the first time after `after` that matches the entry, in the location of `after`
-// (the systemd timers that run the restarts use the local time of the host).
-func (r RestartTime) Next(after time.Time) time.Time {
-	day := time.Date(after.Year(), after.Month(), after.Day(), 0, 0, 0, 0, after.Location())
-	for i := 0; i <= 8; i++ {
-		d := day.AddDate(0, 0, i)
-		if len(r.Days) > 0 && indexOfInt(r.Days, (int(d.Weekday())+6)%7) < 0 {
-			continue
-		}
-		for h := 0; h < 24; h++ {
-			if r.Hour >= 0 && r.Hour != h {
-				continue
-			}
-			if t := time.Date(d.Year(), d.Month(), d.Day(), h, r.Minute, 0, 0, d.Location()); t.After(after) {
-				return t
-			}
-		}
-	}
-	return time.Time{}
-}
-
-// NextRestart returns the earliest next time of the restarts.schedule entries (invalid entries are
-// skipped), or the zero time when there are none.
-func NextRestart(entries []string, after time.Time) time.Time {
-	var next time.Time
-	for _, e := range entries {
-		rt, err := ParseRestartTime(e)
-		if err != nil {
-			continue
-		}
-		if t := rt.Next(after); !t.IsZero() && (next.IsZero() || t.Before(next)) {
-			next = t
-		}
-	}
-	return next
 }

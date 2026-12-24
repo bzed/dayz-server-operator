@@ -255,7 +255,8 @@ the file and print what is wrong. A key dzo does not know is ignored.
       the address from the API, so it is set once, on the host of ``dzo serve``. Changing it takes
       effect when ``dzo serve`` starts, and passkeys registered under the old name stop working.
    ``login``
-      ``session_idle_hours`` (unset: 12) is how long a web session can sit unused before it ends.
+      ``session_idle_hours`` (unset: 12) is how long a web session can sit unused before it ends. A page that
+      refreshes itself is no use of the session.
       ``session_max_days`` (unset: 7) is how long it lives at most however busy the person is. Both
       are whole numbers and must be at least 1; dzo refuses ``0`` and negative values when the
       configuration loads. A change affects the sessions that exist as soon as ``dzo serve``
@@ -436,13 +437,13 @@ explained there, see :ref:`instance-yaml`.
      params: {cpuCount: auto, limitFPS: 60, extra: ["-netlog"]}
      updates:
        policy: auto                      # default
-       check_interval: 1h                # default
+       check_interval: 1h                # default; due up to 5 minutes early
        window: ["06:00-10:00"]
-       quiet_hours: ["18:00-24:00"]
-       min_restart_interval: 4h
+       quiet_hours: ["20:00-23:00"]      # no update restart, also not after max_delay
+       min_restart_interval: 4h          # counts from the last restart in the history
        batch_delay: 20m
        apply_with_scheduled_restart: true
-       max_delay: 12h
+       max_delay: 12h                    # not stronger than quiet_hours
        restart_minute: 0
        restart_announce: {minutes: 30, lock: 7, kick: 3, text: "MOD UPDATE! Restart", ways: []}
      restarts:
@@ -548,16 +549,16 @@ replaces the site's (see :ref:`site-yaml` for the rules). The notes below say
    overlays: [login-times, stamina]   # default: none
    updates:
      policy: auto                  # default; auto | notify | manual (mods only)
-     check_interval: 1h            # default
+     check_interval: 1h            # default; a check is due up to 5 minutes early
      window: ["06:00-10:00", "14:00-16:00"]   # default: none (any time)
-     quiet_hours: ["18:00-24:00"]  # default: none
-     min_restart_interval: 4h      # default: none
+     quiet_hours: ["20:00-23:00"]  # default: none; no update restart, also not after max_delay
+     min_restart_interval: 4h      # default: none; counts from the last restart in the history
      batch_delay: 20m              # default: none
      apply_with_scheduled_restart: true   # default: false
-     max_delay: 12h                # default: none
+     max_delay: 12h                # default: none; ends every limit but quiet_hours
      restart_minute: 0             # default: unset
      restart_announce:             # default: none (no countdown fields set)
-       minutes: 12
+       minutes: 12                 # default: 0 (no countdown); at most 1440
        lock: 5
        kick: 2
        text: "MOD UPDATE! Restart" # default: none
@@ -566,7 +567,7 @@ replaces the site's (see :ref:`site-yaml` for the rules). The notes below say
    restarts:
      schedule: ["04:00", "Sat 16:00"]   # default: none (no maintenance restart)
      announce:                     # how it reaches the players, see operations
-       minutes: 30
+       minutes: 30                 # default: 0 (no countdown); at most 1440
        lock: 7
        kick: 3
        text: "Restart"
@@ -657,7 +658,11 @@ Keys:
 ``name``
    The name of the instance; required, and it must be the name of the directory
    ``instances/<name>/``. It is the name in every command, the unit names
-   (``dzo-<name>.service``) and the directory below ``paths.instances``.
+   (``dzo-<name>.service``) and the directory below ``paths.instances``. A name must not
+   start with ``job@`` or ``apply@``, because dzo uses the units ``dzo-job@<name>.service`` and
+   ``dzo-apply@site.service`` for its own jobs, or with ``-``, because commands read it as a flag. A name must not be ``watchdog``,
+   because dzo uses the unit ``dzo-watchdog.service`` for its watchdog. The site does not load
+   with such a name.
 
 ``product``
    Which server build family the instance runs. The exact build is chosen with
@@ -837,25 +842,54 @@ Keys:
       gracefully within the update windows, ``notify`` only reports, and ``manual`` only
       records it.
    ``check_interval``
-      How often the update check runs. Default ``1h``.
+      How often dzo asks Steam and the local sources for new mod versions. Default ``1h``; an empty value,
+      ``0`` or a negative value also means ``1h``. A value that is not a duration is an error when dzo loads
+      the site. A check is due a little early, because the timer is not exact: at most 5 minutes, or a
+      quarter of the interval if that is less. With ``1h``, a run 59 minutes 30 seconds after the last one
+      is due, and a run 50 minutes after it is not. The key does not limit anything else: on every run
+      the check looks at the mod updates that wait, and applies the rules below. ``dzo-update-check.timer``
+      runs every hour, also with a longer interval. It runs more often if the shortest ``check_interval`` of all
+      instances is less than an hour and is a number of minutes that divides an hour (30m, 15m). So a check
+      with ``24h`` asks Steam once a day, and still decides every hour about the update restarts. A change of
+      the value applies at the next run; run ``dzo instance apply`` to change the timer.
    ``window``
       Time ranges (``HH:MM-HH:MM``, a range can span midnight) in which an automatic update
       restart can happen. Default: any time.
    ``quiet_hours``
-      Time ranges in which it never happens.
+      Time ranges in which the update check starts no restart. Default: none. The form is that of
+      ``window``: local time of the host, the start included, the end excluded, so ``23:00`` is outside of
+      ``20:00-23:00``. The check looks at two times: now, and the time of the restart at the end of the
+      ``restart_announce`` countdown. Both must be outside. With ``20:00-23:00`` and a countdown of 30
+      minutes, a check starts a restart at 19:25, but not at 19:45 or 22:45. It can start one at 23:00.
+      ``max_delay`` does not override this key. Scheduled restarts and restarts by hand ignore it, and they
+      install the updates. A range that dzo cannot read makes the check report the server as failed
+      (``the update schedule is invalid``). The check reads the key on every run.
    ``min_restart_interval``
-      No automatic update restart less than this after the last restart.
+      No automatic update restart less than this after the last restart. Default: none. dzo takes the
+      time from the restart history of the server. Every restart :ref:`job <jobs>` and start job that is done counts,
+      whatever its reason, and so does a crash. ``dzo instance start | restart``, ``dzo restore``, ``dzo wipe --restart``,
+      ``dzo rcon rotate --restart`` and a start by systemd at the boot of the host do not count, because they are not in
+      the history. A server without a history uses the last update restart that an older
+      dzo recorded. A change applies at the next check.
    ``batch_delay``
       Wait this long after the first pending update for more, so they go in one restart.
    ``apply_with_scheduled_restart``
       ``true`` uses the next maintenance restart (``restarts.schedule``) for the update instead of
-      a restart of its own.
+      a restart of its own. dzo asks systemd for the time, so run ``dzo instance apply`` after a change of
+      the schedule. If the time is not known, the check decides as without a schedule and logs this.
    ``max_delay``
-      dzo applies an update pending this long whatever ``window`` and ``quiet_hours`` say.
+      The longest time an update waits for the other limits. Default: none. After this time, ``window``,
+      ``batch_delay``, ``min_restart_interval``, ``apply_with_scheduled_restart`` and ``restart_minute`` do
+      not hold the restart back. ``quiet_hours`` still does: with ``max_delay: 12h`` and quiet hours
+      ``20:00-23:00``, an update that is 13 hours old at 21:00 waits until 23:00. The time counts from
+      the check that found the update. It starts again after a restart :ref:`job <jobs>` or a start job, because that
+      installs the updates. Other starts, for example by systemd after a crash, do not start it again. It does not end the hold after a
+      cancelled countdown or a failed update restart, see :doc:`mods-and-updates`. A change applies at the
+      next check.
    ``restart_minute``
       See below.
    ``restart_announce``
-      The countdown of an update restart, the keys of ``restarts.announce``.
+      The countdown of an update restart, the keys and the limit of ``restarts.announce``.
 
 ``welcome``
    The message every player gets when joining. The default is ``Welcome to #name!``. Set your
@@ -894,14 +928,16 @@ Keys:
    minutes, the update check starts ``0`` at XX:30 and ``30`` at XX:00. ``dzo instance apply``
    adds those minutes to ``dzo-update-check.timer``. A check that runs more than 10 minutes after
    the start of the slot waits for the next hour. Without it an update restart starts at the first
-   check that finds the update. Together with ``min_restart_interval: 1h`` dzo restarts a server
+   check that the other rules allow. Together with ``min_restart_interval: 1h`` dzo restarts a server
    for updates at most once an hour.
 
 ``stop``
    How the server is brought down, for ``dzo instance stop``, every restart (maintenance,
    updates, ``dzo restart``) and a reboot of the host. ``method: rcon`` (the default)
    sends ``#shutdown`` over RCon, waits up to ``timeout`` (default ``30s``) for the
-   process to exit, and kills it when it does not. The restart that follows is
+   process to exit, and kills it when it does not. A server whose RCon does not answer the
+   login within 10 seconds is killed without that wait. One that took the login but does not answer
+   ``#shutdown`` within 10 seconds can still be saving, so it gets the wait too. The restart that follows is
    immediate, and dzo does not announce it to players (use ``dzo restart``
    for a countdown). ``method: kill`` skips the request and kills the server at once.
    ``ignore_asserts`` (default ``true``) starts the server with a stdin that answers
@@ -917,7 +953,13 @@ Keys:
       The times of day as ``HH:MM`` or ``Mon,Thu HH:MM``, see :doc:`operations`. Default: none.
    ``announce``
       The countdown before the restart: ``minutes``, ``lock`` and ``kick`` (minutes before the
-      restart, ``minutes`` >= ``lock`` >= ``kick``). ``text`` is the message. ``ways`` sets how
+      restart, ``minutes`` >= ``lock`` >= ``kick``). The default is 0, no countdown. ``minutes`` can be 1440
+      (one day) at most, because no restart takes a longer countdown. With a larger value on one server the whole site
+      does not load, and the error names the key and the limit. Then ``dzo units sync`` changes nothing, ``dzo serve``
+      does not start, and no server gets its scheduled restart. An older dzo accepted a larger value: correct it before
+      the upgrade. After a change, run ``dzo
+      instance apply <name>``: the timer starts ``minutes`` before the restart, and its service has ``minutes``, ``lock``
+      and ``kick``. Until then, the timer keeps the earlier numbers. ``text`` is the message. ``ways`` sets how
       and when it reaches the players, with ``within``, ``way``, ``type``, ``every``, ``at`` and
       ``now``. The explanation is in :doc:`operations`.
 
@@ -928,8 +970,11 @@ Keys:
 
 ``restart_limit``
    Crash-loop brake: after ``burst`` (default 5) starts within ``interval`` (default ``30m``)
-   the server stays stopped and dzo alerts you. dzo accepts ``cooldown`` for a retry after
-   that time but does not act on it yet. Site default.
+   the server stays stopped and dzo alerts you. The limit counts the starts after a crash, and those of
+   ``dzo instance start`` and ``dzo instance restart``. ``dzo start``, ``dzo restart``, a scheduled restart and a
+   restart of the web set the counter back to zero before they start the server. So they also work for a server that
+   the limit stopped. For ``dzo instance start`` run ``dzo instance ack-failure <name>`` first. dzo accepts
+   ``cooldown`` for a retry after that time but does not act on it yet. Site default.
 
 ``notify``
    ``discord`` lists the names of the webhooks of ``notify.discord`` in ``config.yaml``

@@ -116,7 +116,7 @@ StopTimeout=120
 
 [Service]
 ExecStartPre=-/usr/bin/dzo logs rotate beta
-ExecStartPre=/usr/bin/dzo instance render beta
+ExecStartPre=/usr/bin/dzo instance render beta --generations=eyJidWlsZCI6IjIwMCIsIm1vZHMiOnsiQGR6by1hZG1pbiI6ImFiY2QifX0
 Restart=always
 SuccessExitStatus=255
 RestartSec=15s

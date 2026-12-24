@@ -40,16 +40,16 @@ func newExporterCmd() *cobra.Command {
 			"files are also picked up by themselves. Game servers are never involved in a certificate change.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			reload, stopReload := reloadOnSIGHUP(ctx)
+			defer stopReload()
 			cfg, err := config.Load(configPath)
 			if err != nil {
 				return err
 			}
-			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
-			defer stop()
 			col := newCollector(cfg)
 			col.Start(ctx)
-			reload, stopReload := reloadOnSIGHUP(ctx)
-			defer stopReload()
 			errw := cmd.ErrOrStderr()
 			return exporter.Serve(ctx, cfg.Exporter, monitor.Handler(col), reload,
 				func(addr string) { _, _ = fmt.Fprintf(errw, "exporter on %s\n", addr) },

@@ -13,6 +13,7 @@ import (
 
 // reloadOnSIGHUP returns a channel that receives a value for every SIGHUP (one is kept pending, more are
 // dropped) and a func that stops the relay and waits for its goroutine. The relay also ends with ctx.
+// A command calls it before anything else: a signal that comes earlier ends the process.
 func reloadOnSIGHUP(ctx context.Context) (<-chan struct{}, func()) {
 	reload := make(chan struct{}, 1)
 	hup := make(chan os.Signal, 1)

@@ -52,6 +52,7 @@ func (b *browser) waitPath(t *testing.T, path string) {
 }
 
 func TestE2EPasswordTOTPLogin(t *testing.T) {
+	t.Parallel()
 	l, base := newBrowserLogin(t)
 	l.ann("admin")
 	b := newBrowser(t)
@@ -79,6 +80,7 @@ func TestE2EPasswordTOTPLogin(t *testing.T) {
 }
 
 func TestE2ESteamLogin(t *testing.T) {
+	t.Parallel()
 	l, base := newBrowserLogin(t)
 	l.ann("admin")
 	b := newBrowser(t)
@@ -112,6 +114,7 @@ func (b *browser) addAuthenticator(t *testing.T) {
 }
 
 func TestE2EPasskeyEnrolAndLogin(t *testing.T) {
+	t.Parallel()
 	l, base := newBrowserLogin(t)
 	require.NoError(t, l.st.PutPerson(t.Context(), moderation.Person{SteamID: loginSteamA, Name: "Ann", Grants: []moderation.Grant{{Instance: "*", Role: "admin"}}}, time.Now()))
 	b := newBrowser(t)
@@ -147,6 +150,7 @@ func TestE2EPasskeyEnrolAndLogin(t *testing.T) {
 }
 
 func TestE2EViewerCannotKick(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleViewer)
 	useRealAssets(t, e.assets)
 	b := newBrowser(t)
@@ -165,6 +169,7 @@ func TestE2EViewerCannotKick(t *testing.T) {
 }
 
 func TestE2ELogout(t *testing.T) {
+	t.Parallel()
 	l, base := newBrowserLogin(t)
 	l.ann("admin")
 	b := newBrowser(t)

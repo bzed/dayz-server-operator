@@ -624,6 +624,9 @@ func (i Instance) Validate() error {
 	if err := i.Backup.Validate(); err != nil {
 		return err
 	}
+	if err := i.Updates.RestartAnnounce.validateMinutes("updates.restart_announce"); err != nil {
+		errs = append(errs, err.Error())
+	}
 	if err := i.Updates.RestartAnnounce.validateWays("updates.restart_announce.ways"); err != nil {
 		errs = append(errs, err.Error())
 	}

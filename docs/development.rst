@@ -420,6 +420,12 @@ The test suite needs no Steam account and no DayZ server: fakes and recorded
 fixtures replace steamcmd, systemd, podman, RCon and the Steam API.
 Coverage must stay at 85 % or more; CI fails below that.
 
+One test, ``TestJobsWithRealSystemd`` in ``internal/jobs``, uses the systemd of
+your user. It starts dummy services and removes them again. It also reloads the
+user manager (``systemctl --user daemon-reload``). The names of its units start
+with ``dzo-zztest`` or ``dzo-job@zztest``. The test skips where there is no user
+systemd, for example in most containers, and where systemd is older than 257.
+
 Test conventions
 ~~~~~~~~~~~~~~~~
 
@@ -503,6 +509,13 @@ dzo serves. htmx, Leaflet and Fork Awesome are compiled into the binary, so
 the tests need nothing but a browser. A missing browser fails the test, it
 never skips it.
 
+Every test has its own server and its own browser, and the tests run beside each
+other. Begin a new test with ``t.Parallel()``, and do not share anything between
+tests. Four tests run at a time. ``make e2e E2E_PARALLEL=2`` changes this number, for
+a small machine. ``E2E_RUN`` (default ``^TestE2E``) and ``E2E_SKIP`` (default: none)
+are regular expressions of test names. They run a part of the suite, for example
+``make e2e E2E_RUN='^TestE2EMap'``.
+
 ``DZO_E2E_CHROME``
    the browser binary; default: chromedp's lookup (``google-chrome``,
    ``chromium``)
@@ -523,7 +536,9 @@ CI runs ``make e2e`` in a ``debian:trixie`` container with Debian's
 ``chromium``, as an unprivileged user with the sandbox on, and a second run in
 ``debian:forky``. The JavaScript is compiled into the binary, so a suite only
 brings the browser of its release. ``debian:forky`` covers the browser that the
-next Debian release ships.
+next Debian release ships. A CI runner is small. Thus it runs one test at a
+time, and three runners share the suite of each release. The matrix in
+``.github/workflows/ci.yml`` gives the parts.
 
 On a machine that is not Debian trixie, ``make e2e-container`` runs the same
 suite in a ``debian:trixie`` podman container. The container is built from
@@ -553,7 +568,8 @@ the documentation networks (``192.0.2.0/24``, ``198.51.100.0/24``,
 ``DZO_SCREENSHOT_TILES``
    the directory with the map tiles, ``maptiles`` below ``paths.cache``. Build
    the tiles first with ``dzo map tiles build chernarusplus`` (:doc:`admin-map`).
-   Unset, the map shows the plain grid; do not commit those images. Keep every
+   Unset, the map shows the plain grid; do not commit those images: put the committed ``map.webp`` and
+   ``map-player.webp`` back (``git checkout``). Keep every
    map image below the original resolution of the imagery (1 pixel per metre),
    because the imagery is Bohemia Interactive's artwork.
 

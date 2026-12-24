@@ -130,21 +130,92 @@ func TestEvaluateScheduleDeferredToScheduledRestart(t *testing.T) {
 	assert.False(t, d.Apply, "Apply = true, want false (deferred to scheduled restart): %s", d.Reason)
 }
 
-func TestEvaluateScheduleMaxDelayOverridesEverything(t *testing.T) {
+func TestMaxDelayOverridesTheRest(t *testing.T) {
+	half := 30
 	cfg := site.UpdatesConfig{
-		Window:             []string{"06:00-10:00"},
-		QuietHours:         []string{"00:00-23:59"},
-		MinRestartInterval: site.Duration(4 * time.Hour),
-		MaxDelay:           site.Duration(12 * time.Hour),
+		Window:                    []string{"06:00-10:00"},
+		QuietHours:                []string{"20:00-23:00"},
+		BatchDelay:                site.Duration(48 * time.Hour),
+		MinRestartInterval:        site.Duration(4 * time.Hour),
+		ApplyWithScheduledRestart: true,
+		RestartMinute:             &half,
+		MaxDelay:                  site.Duration(12 * time.Hour),
 	}
-	now := mustParse(t, "2026-01-01T12:00:00")
-	d, err := EvaluateSchedule(cfg, ScheduleInput{
-		PendingSince:  now.Add(-13 * time.Hour),
-		LastRestartAt: now.Add(-1 * time.Minute),
-		Now:           now,
-	})
-	require.NoError(t, err, "EvaluateSchedule")
-	assert.True(t, d.Apply, "Apply = false, want true (max_delay override): %s", d.Reason)
+	now := mustParse(t, "2026-01-01T12:17:00")
+	in := ScheduleInput{
+		PendingSince:         now.Add(-13 * time.Hour),
+		LastRestartAt:        now.Add(-1 * time.Minute),
+		NextScheduledRestart: now.Add(time.Hour),
+		Now:                  now,
+	}
+	d, err := EvaluateSchedule(cfg, in)
+	require.NoError(t, err)
+	assert.True(t, d.Apply, d.Reason)
+	assert.Contains(t, d.Reason, "max_delay")
+
+	in.PendingSince = now.Add(-time.Hour) // not yet
+	d, err = EvaluateSchedule(cfg, in)
+	require.NoError(t, err)
+	assert.False(t, d.Apply, d.Reason)
+}
+
+func TestQuietHoursWinOverMaxDelay(t *testing.T) {
+	cfg := site.UpdatesConfig{QuietHours: []string{"20:00-23:00"}, MaxDelay: site.Duration(12 * time.Hour)}
+	now := mustParse(t, "2026-01-01T21:00:00")
+	d, err := EvaluateSchedule(cfg, ScheduleInput{PendingSince: now.Add(-13 * time.Hour), Now: now})
+	require.NoError(t, err)
+	assert.False(t, d.Apply, d.Reason)
+	assert.Contains(t, d.Reason, "inside quiet_hours")
+}
+
+func TestCountdownMustEndOutsideQuietHours(t *testing.T) {
+	cfg := site.UpdatesConfig{QuietHours: []string{"20:00-23:00"}, MaxDelay: site.Duration(12 * time.Hour)}
+	for _, c := range []struct {
+		now   string
+		apply bool
+	}{
+		{"19:25", true},
+		{"19:30", false}, // the restart would be at 20:00, which is inside
+		{"19:45", false},
+		{"22:45", false},
+		{"23:00", true}, // the end is outside
+	} {
+		now := mustParse(t, "2026-01-01T"+c.now+":00")
+		for name, since := range map[string]time.Duration{"new": 0, "max_delay exceeded": 13 * time.Hour} {
+			d, err := EvaluateSchedule(cfg, ScheduleInput{PendingSince: now.Add(-since), Now: now, Lead: 30 * time.Minute})
+			require.NoError(t, err)
+			assert.Equal(t, c.apply, d.Apply, "%s, %s: %s", c.now, name, d.Reason)
+			if !c.apply {
+				assert.Contains(t, d.Reason, "inside quiet_hours", c.now)
+			}
+		}
+	}
+}
+
+func TestQuietHoursAcrossMidnightAndSummerTime(t *testing.T) {
+	berlin, err := time.LoadLocation("Europe/Berlin")
+	require.NoError(t, err)
+	at := func(month time.Month, day, hour, minute int) time.Time {
+		return time.Date(2026, month, day, hour, minute, 0, 0, berlin)
+	}
+	for _, c := range []struct {
+		quiet string
+		now   time.Time
+		lead  time.Duration
+		apply bool
+	}{
+		{"23:00-01:00", at(1, 1, 22, 45), 30 * time.Minute, false},
+		{"23:00-01:00", at(1, 2, 0, 45), 30 * time.Minute, false},
+		{"23:00-01:00", at(1, 2, 1, 0), 30 * time.Minute, true},
+		// 2026-03-29 02:00 jumps to 03:00: 20 minutes after 01:50 the clock shows 03:10.
+		{"03:00-04:00", at(3, 29, 1, 50), 20 * time.Minute, false},
+		{"03:00-04:00", at(3, 29, 1, 30), 20 * time.Minute, true},
+	} {
+		cfg := site.UpdatesConfig{QuietHours: []string{c.quiet}}
+		d, err := EvaluateSchedule(cfg, ScheduleInput{PendingSince: c.now, Now: c.now, Lead: c.lead})
+		require.NoError(t, err)
+		assert.Equal(t, c.apply, d.Apply, "%s at %s: %s", c.quiet, c.now, d.Reason)
+	}
 }
 
 func TestEvaluateScheduleInvalidWindowErrors(t *testing.T) {
@@ -204,4 +275,19 @@ func TestEvaluateScheduleUpdateSlot(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, c.apply, d.Apply)
 	}
+}
+
+// The reasons are shown until the next check, so they have no time that is wrong a minute later.
+func TestReasonsHaveNoTimes(t *testing.T) {
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	d, err := EvaluateSchedule(site.UpdatesConfig{ApplyWithScheduledRestart: true}, ScheduleInput{
+		PendingSince: now, Now: now, NextScheduledRestart: now.Add(3 * time.Hour),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "deferred to the next scheduled restart", d.Reason)
+	d, err = EvaluateSchedule(site.UpdatesConfig{MinRestartInterval: site.Duration(4 * time.Hour)}, ScheduleInput{
+		PendingSince: now, Now: now, LastRestartAt: now.Add(-3 * time.Minute),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "min_restart_interval has not passed since the last restart", d.Reason)
 }

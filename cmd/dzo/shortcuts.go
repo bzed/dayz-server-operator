@@ -4,59 +4,61 @@
 package main
 
 import (
-	"errors"
+	"context"
 	"fmt"
 	"os/exec"
 	"strconv"
-	"sync"
 
 	"github.com/spf13/cobra"
 
 	"github.com/bzed/dayz-server-operator/internal/admin"
 	"github.com/bzed/dayz-server-operator/internal/config"
 	"github.com/bzed/dayz-server-operator/internal/instance"
+	"github.com/bzed/dayz-server-operator/internal/jobs"
 	"github.com/bzed/dayz-server-operator/internal/resolve"
 	"github.com/bzed/dayz-server-operator/internal/site"
 	"github.com/bzed/dayz-server-operator/internal/web"
 )
 
-// newStartCmd and newStopCmd are the short forms the documentation uses.
+// newStartCmd starts servers, each as a job.
 func newStartCmd() *cobra.Command {
 	var configPath string
 	var all bool
-	c := newInstanceStartCmd()
-	plain := c.RunE
-	c.Use = "start [<name> | --all]"
-	c.Short = "Start an instance, or every instance one after another (--all)"
-	c.Long = "Without --all the instance is started at once (dzo instance start). --all starts every instance " +
-		"of the site, one after another in name order: staggered starts are gentler on the disk and the I/O. " +
-		"An instance that fails to start does not stop the others; the command fails with the number of the " +
-		"instances that failed."
-	c.Args = cobra.MaximumNArgs(1)
-	c.RunE = func(cmd *cobra.Command, args []string) error {
-		if all == (len(args) == 1) {
-			return fmt.Errorf("give an instance name or --all")
-		}
-		if !all {
-			return plain(cmd, args)
-		}
-		_, tree, err := loadSite(configPath)
-		if err != nil {
-			return err
-		}
-		lc := lifecycleOf(cmd)
-		failed := 0
-		for _, n := range tree.InstanceNames() {
-			if err := lc.Start(cmd.Context(), n); err != nil {
-				failed++
-				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "%s: %v\n", n, err)
+	c := &cobra.Command{
+		Use:   "start [<name> | --all]",
+		Short: "Start an instance, or every instance one after another (--all)",
+		Long: "Installs the mod updates that wait, starts the server and waits until it answers. This ends the " +
+			"maintenance that dzo stop began. The start is a job of its own (a systemd unit): the command prints its log, " +
+			"and Ctrl-C ends only the printing. --all starts every instance of the site, one after another: staggered " +
+			"starts are gentler on the disk and the I/O. An instance that fails to start does not stop the others; the " +
+			"command fails with the number of the instances that failed.",
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if all == (len(args) == 1) {
+				return fmt.Errorf("give an instance name or --all")
 			}
-		}
-		if failed > 0 {
-			return fmt.Errorf("%d instance(s) failed", failed)
-		}
-		return nil
+			cfg, tree, err := loadSite(configPath)
+			if err != nil {
+				return err
+			}
+			request := func(name string) (jobs.Request, error) {
+				r := byHand(name, jobs.KindStart)
+				r.Stagger = all
+				_, err := resolve.Resolve(cfg, tree, name) // else the start fails, and everybody gets an alert
+				return r, err
+			}
+			if all {
+				return launchEvery(cmd, cfg, configPath, tree.InstanceNames(), false, request)
+			}
+			r, err := request(args[0])
+			if err != nil {
+				return err
+			}
+			return launchAndFollow(cmd, cfg, configPath, r)
+		},
 	}
+	lifecycleFlags(c, &instance.Lifecycle{})
+	systemdRunFlag(c)
 	configFlag(c, &configPath)
 	c.Flags().BoolVar(&all, "all", false, "every instance")
 	return c
@@ -74,139 +76,160 @@ func lifecycleOf(cmd *cobra.Command) instance.Lifecycle {
 	return lc
 }
 
-// stopOptions are the countdown flags of dzo stop. counting is true when any of --graceful,
-// --minutes, --lock, --kick and --text was given.
-type stopOptions struct {
-	counting, cancel bool
-
-	minutes, lock, kick          int
-	minutesSet, lockSet, kickSet bool
-	text                         string
+// stopPlainly stops a server without a job and without its countdown, when there can be no job. cfg is nil if it
+// does not load. stayDown is the choice of --no-start-after-reboot, which only a job can save.
+func stopPlainly(ctx context.Context, cmd *cobra.Command, cfg *config.Config, name string, minutes int, stayDown bool, why error) error {
+	warn := func(format string, a ...any) {
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: "+format+"\n", a...)
+	}
+	countdown := "a countdown"
+	if minutes > 0 {
+		countdown = fmt.Sprintf("the countdown of %d minutes", minutes)
+	}
+	warn("%s stops at once, without %s: %v", name, countdown, why)
+	const comesBack = "a restart that is under way or scheduled can start it again"
+	if cfg == nil {
+		warn("%s is not marked as in maintenance by this stop. Unless it was in maintenance before, %s", name, comesBack)
+	} else {
+		m, found, err := jobs.Store{Dir: cfg.Paths.DB}.Mark(name)
+		void := false
+		if found {
+			state, serr := lifecycleOf(cmd).State(ctx, name)
+			void = serr == nil && !instance.Down(state) && state != instance.StateQueued
+		}
+		switch {
+		case void: // the server came up after it, and dzo watchdog may be about to remove it
+			warn("the maintenance mark of %s is older than its last start and does not count: %s", name, comesBack)
+		case err != nil:
+			warn("the maintenance mark of %s cannot be read, and this stop did not change it: %v", name, err)
+		case found:
+			warn("%s stays in maintenance as it was: %s", name, describeMark(m))
+		default:
+			warn("%s is not marked as in maintenance, so %s", name, comesBack)
+		}
+		stayDown = stayDown && (err != nil || !found || void || m.StartAfterReboot)
+	}
+	if stayDown {
+		warn("--no-start-after-reboot was not saved: %s can start again after a reboot of the host", name)
+	}
+	return lifecycleOf(cmd).Stop(ctx, name)
 }
 
-// stopWithOptions cancels a countdown, or counts down and stops one resolved instance.
-func stopWithOptions(cmd *cobra.Command, cfg *config.Config, inst *resolve.Instance, lc instance.Lifecycle, o stopOptions) error {
-	r := rconRestarter(cmd, cfg, inst, lc)
-	if o.cancel {
-		return cancelCountdown(cmd, inst, r)
+// describeMark says since when a server is in maintenance, who began it, and what a reboot does.
+func describeMark(m jobs.Mark) string {
+	text := "it starts again after a reboot of the host"
+	if !m.StartAfterReboot {
+		text = "it stays stopped after a reboot of the host"
 	}
-	a := resolve.AnnouncementOf(inst.Restarts.Announce, o.text)
-	if o.minutesSet {
-		a.Minutes = o.minutes
+	if m.By != "" {
+		text = "by " + m.By + ", " + text
 	}
-	if o.lockSet {
-		a.Lock = o.lock
+	if !m.Since.IsZero() {
+		text = "since " + m.Since.Local().Format("2006-01-02 15:04") + " " + text
 	}
-	if o.kickSet {
-		a.Kick = o.kick
+	return text
+}
+
+// known refuses a name that is no server: a job would mark it as in maintenance. A server that is not in
+// the site any more is one while it runs. If the site does not load, or systemd gives no answer, any name is
+// good.
+func known(cmd *cobra.Command, cfg *config.Config, name string) error {
+	tree, err := site.LoadTree(cfg.Paths.Site)
+	if err != nil {
+		return nil
 	}
-	err := r.Stop(cmd.Context(), inst.Name, a)
-	if errors.Is(err, instance.ErrCancelled) {
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s: the stop was cancelled\n", inst.Name)
+	_, err = tree.Instance(name)
+	if err == nil {
+		return nil
+	}
+	if running, serr := lifecycleOf(cmd).IsRunning(cmd.Context(), name); serr != nil || running {
 		return nil
 	}
 	return err
 }
 
-// stopOne stops one instance: plainly without a countdown option (no resolution, a plain stop must
-// work even when the instance does not resolve), otherwise after cancelling or counting down.
-func stopOne(cmd *cobra.Command, cfg *config.Config, tree *site.Tree, name string, lc instance.Lifecycle, o stopOptions) error {
-	if !o.counting && !o.cancel {
-		return lc.Stop(cmd.Context(), name)
-	}
-	inst, err := resolve.Resolve(cfg, tree, name)
-	if err != nil {
-		return err
-	}
-	return stopWithOptions(cmd, cfg, inst, lc, o)
-}
-
-// stopAll stops every instance of the site at the same time: a systemctl stop blocks until the
-// server is down, and with a countdown every server counts down in parallel. One instance that
-// fails does not stop the others.
-func stopAll(cmd *cobra.Command, cfg *config.Config, tree *site.Tree, lc instance.Lifecycle, o stopOptions) error {
-	var (
-		mu     sync.Mutex
-		wg     sync.WaitGroup
-		failed int
-	)
-	for _, n := range tree.InstanceNames() {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if err := stopOne(cmd, cfg, tree, n, lc, o); err != nil {
-				mu.Lock()
-				defer mu.Unlock()
-				failed++
-				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "%s: %v\n", n, err)
-			}
-		}()
-	}
-	wg.Wait()
-	if failed > 0 {
-		return fmt.Errorf("%d instance(s) failed", failed)
-	}
-	return nil
-}
-
-// newStopCmd stops an instance and keeps it stopped. Without options it is dzo instance stop; with
-// any of the countdown options it announces to the players first, like dzo restart.
+// newStopCmd stops servers, each as a job, and keeps them stopped.
 func newStopCmd() *cobra.Command {
-	var configPath, text string
-	var minutes, lock, kick int
-	var graceful, cancel, all bool
-	c := newInstanceStopCmd()
-	plain := c.RunE
-	c.Use = "stop [<name> | --all] [--graceful | --minutes N --lock N --kick N --text T] [--cancel]"
-	c.Short = "Stop an instance (or every instance) and keep it stopped; with a countdown option, announce, lock and kick the players first"
-	c.Long = "Without options the server is stopped at once (dzo instance stop). --graceful, or any of --minutes, " +
-		"--lock, --kick and --text, counts down in game like dzo restart: announcements, the lock against new " +
-		"logins --lock minutes before the stop, the kick --kick minutes before it, then the stop. The values " +
-		"that are not given come from the instance's restarts.announce. --cancel ends a countdown that is " +
-		"running and unlocks the server. --all takes every instance of the site: the stops run at the same " +
-		"time, so every server stops together, and each one counts down with its own restarts.announce values " +
-		"(the flags override them for every instance). An instance that fails does not stop the others; the " +
-		"command fails with the number of the instances that failed."
-	c.Args = cobra.MaximumNArgs(1)
-	c.RunE = func(cmd *cobra.Command, args []string) error {
-		f := cmd.Flags()
-		if all == (len(args) == 1) {
-			return fmt.Errorf("give an instance name or --all")
-		}
-		o := stopOptions{
-			counting:   graceful || f.Changed("minutes") || f.Changed("lock") || f.Changed("kick") || text != "",
-			cancel:     cancel,
-			minutes:    minutes,
-			lock:       lock,
-			kick:       kick,
-			minutesSet: f.Changed("minutes"),
-			lockSet:    f.Changed("lock"),
-			kickSet:    f.Changed("kick"),
-			text:       text,
-		}
-		if !all {
-			if !o.counting && !o.cancel {
-				return plain(cmd, args)
+	var configPath string
+	var countdown countdownFlags
+	var graceful, cancel, all, stayDown bool
+	c := &cobra.Command{
+		Use:   "stop [<name> | --all] [--graceful | --minutes N --lock N --kick N --text T] [--no-start-after-reboot] [--cancel]",
+		Short: "Stop an instance (or every instance) and keep it stopped; with a countdown option, announce, lock and kick the players first",
+		Long: "Without options the server is stopped at once. --graceful, or any of --minutes, " +
+			"--lock, --kick and --text, counts down in game like dzo restart: announcements, the lock against new " +
+			"logins --lock minutes before the stop, the kick --kick minutes before it, then the stop. The values " +
+			"that are not given come from the instance's restarts.announce. A stopped server is in maintenance: scheduled " +
+			"restarts and the update check skip it until dzo start, dzo restart or dzo instance upgrade. After a reboot of the host it starts " +
+			"again, unless --no-start-after-reboot is given. The stop is a job of its own (a systemd unit): the command " +
+			"prints its log, and Ctrl-C ends only the printing. A stop replaces a restart that is counting down. If the job " +
+			"cannot be launched, the server is stopped at once, without a countdown and without maintenance. --cancel " +
+			"ends a countdown and unlocks the server. --all takes every instance of the site: the stops run at the same " +
+			"time, so every server stops together, and each one counts down with its own restarts.announce values " +
+			"(the flags override them for every instance). A server that is in maintenance already keeps the time, the person and " +
+			"the message of its maintenance, and also that it stays stopped after a reboot. An instance that fails does not stop the others; the " +
+			"command fails with the number of the instances that failed.",
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if all == (len(args) == 1) {
+				return fmt.Errorf("give an instance name or --all")
 			}
-			cfg, inst, err := loadInstance(configPath, args[0])
+			counting := graceful || countdown.given(cmd)
+			cfg, err := config.Load(configPath)
+			switch {
+			case err != nil && !all && !counting && !cancel:
+				return stopPlainly(cmd.Context(), cmd, nil, args[0], 0, stayDown, err) // a stop is always possible
+			case err != nil:
+				return err
+			case !all && cancel:
+				ctx, stop := interruptible(cmd)
+				defer stop()
+				return silent(cmd, cancelCountdown(ctx, cmd, launcherOf(cmd, cfg, configPath), args[0]))
+			}
+			if !all && !counting {
+				if err := known(cmd, cfg, args[0]); err != nil {
+					return err
+				}
+				r := byHand(args[0], jobs.KindStop)
+				r.StartAfterReboot = !stayDown
+				return launchAndFollow(cmd, cfg, configPath, r)
+			}
+			tree, err := site.LoadTree(cfg.Paths.Site)
 			if err != nil {
 				return err
 			}
-			return stopWithOptions(cmd, cfg, inst, lifecycleOf(cmd), o)
-		}
-		cfg, tree, err := loadSite(configPath)
-		if err != nil {
-			return err
-		}
-		return stopAll(cmd, cfg, tree, lifecycleOf(cmd), o)
+			if cancel {
+				return cancelEvery(cmd, launcherOf(cmd, cfg, configPath), tree.InstanceNames())
+			}
+			request := func(name string) (jobs.Request, error) {
+				r := byHand(name, jobs.KindStop)
+				r.StartAfterReboot, r.KeepMark = !stayDown, all
+				if !counting {
+					return r, nil
+				}
+				inst, err := resolve.Resolve(cfg, tree, name)
+				if err == nil {
+					r.Timeline = countdown.timeline(cmd, inst.Restarts.Announce, "")
+				}
+				return r, err
+			}
+			if all {
+				return launchEvery(cmd, cfg, configPath, tree.InstanceNames(), true, request)
+			}
+			r, err := request(args[0])
+			if err != nil {
+				return err
+			}
+			return launchAndFollow(cmd, cfg, configPath, r)
+		},
 	}
+	lifecycleFlags(c, &instance.Lifecycle{})
+	systemdRunFlag(c)
 	configFlag(c, &configPath)
 	c.Flags().BoolVar(&all, "all", false, "every instance")
 	c.Flags().BoolVar(&graceful, "graceful", false, "count down with restarts.announce before stopping")
-	c.Flags().IntVar(&minutes, "minutes", 0, "start the countdown this many minutes before the stop (default: restarts.announce.minutes)")
-	c.Flags().IntVar(&lock, "lock", 0, "lock the server this many minutes before the stop")
-	c.Flags().IntVar(&kick, "kick", 0, "kick the players this many minutes before the stop")
-	c.Flags().StringVar(&text, "text", "", "announcement text (default: Server shutdown)")
+	countdown.add(c, "stop", "Server shutdown")
+	c.Flags().BoolVar(&stayDown, "no-start-after-reboot", false, "keep the server stopped after a reboot of the host too")
 	c.Flags().BoolVar(&cancel, "cancel", false, "cancel a stop (or restart) that is counting down, and unlock the server")
 	return c
 }

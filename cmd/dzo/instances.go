@@ -17,6 +17,7 @@ import (
 	"github.com/bzed/dayz-server-operator/internal/instance"
 	"github.com/bzed/dayz-server-operator/internal/mission"
 	"github.com/bzed/dayz-server-operator/internal/site"
+	"github.com/bzed/dayz-server-operator/internal/units"
 )
 
 // instanceUnitFiles are the generated unit files of one instance.
@@ -26,6 +27,7 @@ func instanceUnitFiles(quadletDir, unitDir, name string) []string {
 		filepath.Join(quadletDir, "dzo-"+name+".container"),
 		filepath.Join(unitDir, "dzo-restart-"+name+".*"),
 		filepath.Join(unitDir, "dzo-backup-"+name+".*"),
+		units.MaintenanceDropIn(unitDir, name),
 	} {
 		m, _ := filepath.Glob(p)
 		out = append(out, m...)
@@ -40,7 +42,7 @@ func newInstanceRemoveCmd() *cobra.Command {
 		Use:   "remove <name> [--keep-snapshots] [--delete-logs] [--yes]",
 		Short: "Delete an instance: stop it, remove its units and its data directory, and (unless kept) its snapshots",
 		Long: "Stops the instance, removes its units and timers, deletes instances/<name> (the whole subvolume: mission, " +
-			"profiles, persistence) and, unless --keep-snapshots, its snapshots. The log archive is kept unless " +
+			"profiles, persistence), its restart history and, unless --keep-snapshots, its snapshots. The log archive is kept unless " +
 			"--delete-logs. Mods and server builds in the cache are not touched. Afterwards delete " +
 			"instances/<name>/ from the site repository and commit it, or the instance comes back with `dzo instance create`.",
 		Args: cobra.ExactArgs(1),
@@ -65,8 +67,16 @@ func newInstanceRemoveCmd() *cobra.Command {
 			if err := confirm(cmd, yes, what+"."); err != nil {
 				return err
 			}
-			lc := instance.Lifecycle{UserMode: true}
-			if active, _ := lc.IsActive(cmd.Context(), name); active {
+			l := launcherOf(cmd, cfg, configPath)
+			lc := l.LC
+			if err := refuseWhileBusy(cmd.Context(), l, name); err != nil {
+				return err
+			}
+			active, err := lc.IsRunning(cmd.Context(), name)
+			if err != nil {
+				return err
+			}
+			if active {
 				if err := lc.Stop(cmd.Context(), name); err != nil {
 					return err
 				}
@@ -85,6 +95,7 @@ func newInstanceRemoveCmd() *cobra.Command {
 			for _, f := range files {
 				_ = os.Remove(f)
 			}
+			_ = os.Remove(filepath.Dir(units.MaintenanceDropIn(u, name))) // stays with a file of the admin
 			if len(files) > 0 {
 				_ = lc.DaemonReload(cmd.Context())
 			}
@@ -102,6 +113,9 @@ func newInstanceRemoveCmd() *cobra.Command {
 			}
 			if deleteLogs {
 				_ = os.RemoveAll(logArchive(cfg, name))
+			}
+			if err := l.Store.Forget(name); err != nil {
+				return err
 			}
 			_, _ = fmt.Fprintf(out, "now delete instances/%s from the site repository and commit it\n", name)
 			return nil
@@ -179,8 +193,14 @@ func newInstanceCloneCmd() *cobra.Command {
 				return fmt.Errorf("instance %s exists (%s)", to.Name, to.Paths.Root)
 			}
 			lc := instance.Lifecycle{UserMode: true}
-			if active, _ := lc.IsActive(cmd.Context(), from.Name); active && !force {
-				return fmt.Errorf("instance %s is running: stop it, or use --force for a crash-consistent copy", from.Name)
+			if !force {
+				active, err := lc.IsRunning(cmd.Context(), from.Name)
+				if err != nil {
+					return err
+				}
+				if active {
+					return fmt.Errorf("instance %s is running: stop it, or use --force for a crash-consistent copy", from.Name)
+				}
 			}
 			if sub, _ := btrfs.IsSubvolume(from.Paths.Root); sub {
 				if err := btrfs.Snapshot(from.Paths.Root, to.Paths.Root, false); err != nil {

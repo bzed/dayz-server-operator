@@ -84,6 +84,7 @@ func newRootCmd() *cobra.Command {
 		newUpdateCmd(),
 		newRestartCmd(),
 		newUnitsCmd(),
+		newWatchdogCmd(),
 		newStatusCmd(),
 		newRestoreCmd(),
 		newStartCmd(),

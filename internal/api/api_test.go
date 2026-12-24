@@ -41,6 +41,7 @@ func newEnv(t testing.TB) *env {
 	alpha := hubs.Add(admin.NewHub("alpha"))
 	hubs.Add(admin.NewHub("beta"))
 	srv := New("test-site", "v0", hubs, NewTokenStore(filepath.Join(dir, "tokens.json")), admin.NewAudit(filepath.Join(dir, "audit.jsonl")))
+	t.Cleanup(srv.Close) // after the listener, as dzo serve does
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	return &env{t: t, srv: srv, ts: ts, hubs: hubs, alpha: alpha}

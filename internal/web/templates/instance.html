@@ -7,7 +7,12 @@
   {{if .Status.Connected}}<span class="dot on"></span>dzo-admin connected{{with .Status.Hello}} (mod {{.ModVersion}}, world {{.World}}){{end}}
   {{else}}<span class="dot"></span>dzo-admin not connected{{end}}
 </p>
-<div id="flash"></div>
+<div id="flash" class="toast"></div>
+
+{{if .Restarts.Text}}<section>
+  <h2><i class="fa fa-clock-o" aria-hidden="true"></i>Restarts</h2>
+  <div hx-get="/b/{{.Backend}}/i/{{.Instance}}/restart/full" hx-trigger="every 5s, dzo:look, visibilitychange from:document" data-live>{{template "restarts" .Restarts}}</div>
+</section>{{template "ctldialog"}}{{end}}
 
 {{if .Can.Broadcast}}<section>
   <h2><i class="fa fa-bullhorn" aria-hidden="true"></i>Broadcast</h2>

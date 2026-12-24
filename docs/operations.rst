@@ -14,8 +14,10 @@ Start, stop, status
    dzo status [deerisle]        # build, mods, running, uptime, players, pending updates
    dzo logs deerisle -f         # server console from journald
 
-``dzo start`` returns when the server answers Steam queries, not just when the
-container runs. Under the hood these are plain systemd user units
+``dzo start`` installs the mod updates that wait, with their snapshot and hooks, and starts the
+server. It returns when the server answers Steam queries, not just when the
+container runs. ``dzo start``, ``dzo stop`` and ``dzo restart`` each run as a :ref:`job <jobs>`.
+Under the hood these are plain systemd user units
 (``dzo-deerisle.service``), so ``systemctl --user`` and ``journalctl --user``
 work too.
 
@@ -30,6 +32,121 @@ belong to the unit, so a pending update stays pending through a crash restart.
 A running server switches to a new unit at its next restart - also when
 ``podman.mode`` changes.
 
+A server that is still booting counts as running. The commands that need a stopped server refuse it, and a
+restart stops it first. If systemd does not say whether a server runs, these commands fail and change
+nothing. Correct the problem with systemd, then run the command again.
+
+.. _jobs:
+
+Jobs
+----
+
+``dzo restart``, ``dzo stop``, ``dzo start`` and ``dzo instance upgrade`` each run as a job: a systemd user service of
+its own, ``dzo-job@<name>.service``. A restart by the timer, a restart for a mod update and the restarts, stops and
+starts of the web interface and the API are jobs too. ``dzo instance start | stop | restart`` are not jobs, but they
+also refuse to work while a job of the server runs. ``start`` and ``restart`` end the :ref:`maintenance <maintenance>`. A job does not need your session, ``dzo serve`` or ``dzo web``.
+
+.. code-block:: text
+
+   $ dzo restart deerisle
+   ...                                  # the log of the job
+   deerisle: the restart is done
+
+**Following.** The command prints the log of the job until the job ends. It exits with an error if the job
+fails, or if a stop replaces the job. If you press Ctrl-C, or if your SSH session ends, only the printing
+ends and the job goes on. After Ctrl-C, dzo prints the command that ends the job, and the exit code is 130. The log
+of the last job is ``<paths.db>/jobs/<name>.log``. If a job ends before it begins its work, look at
+``journalctl --user -u dzo-job@<name>``.
+
+**A job needs its record.** dzo writes the state of the job to ``<paths.db>/jobs/<name>.json``. If dzo cannot write the
+first one, for example because the disk is full, the job ends at once and does nothing to the server. The command and
+the API say that the job ended before it began. ``dzo stop`` then stops the server without a job, see
+:ref:`maintenance <maintenance>`. To start a server, make free space first, then run ``dzo start <name>``. If the disk gets
+full later, the job goes on to its end.
+
+After a reboot of the host with a full disk, no server starts, also not with ``dzo instance start``: the render before
+the start cannot open the database with the bans. The servers become ``failed``. Make free space. The watchdog then goes
+on with a restart that the reboot interrupted after the stop of the server, and it starts the servers whose maintenance
+ended with the reboot. Any other server stays ``failed`` until you run ``dzo start <name>`` or until its next scheduled
+restart.
+
+**One job for each server.** While a job runs, dzo refuses a second restart or start of that server. The error
+says what runs and who started it. A scheduled restart does not wait: dzo skips it. ``dzo instance start | stop |
+restart | remove``, ``dzo restore``, ``dzo wipe``, ``dzo mission reinit`` and ``dzo rcon rotate --restart`` also refuse
+while a job runs.
+
+**A stop is always possible.** ``dzo stop`` replaces a restart or a start that runs. During the countdown of
+a restart, the times of the stop apply from then on. Later, the job ends and does not start the
+server. If RCon does not answer, it can take up to 45 seconds until the stop takes over. The command says
+that it waits. If you press Ctrl-C during this time, dzo withdraws the stop, and the other job goes on.
+
+**Cancel.** ``dzo restart <name> --cancel`` and ``dzo stop <name> --cancel`` do the same: they end the countdown
+of the server, however it was started. dzo tells the players, unlocks the server and keeps it running. The command
+waits until this is done. If there is no countdown, the command says so and exits with an error. You
+can cancel until dzo stops the server. This includes the time after the kick. When dzo stops the server, it is too
+late to cancel. If you press Ctrl-C after dzo sent the
+cancel, the cancel still applies. If dzo cannot unlock the server, the
+command prints a warning with the RCon command that does it, and Discord gets an alert.
+
+After a cancelled countdown, the update check starts no restart for that server until another restart of the server is
+done. The same is true after an update restart that failed. The next scheduled restart does it, or run
+``dzo restart <name>``. ``dzo start`` of a server that runs does not do it, and the start after a reboot does not do it
+either. See :doc:`mods-and-updates`.
+
+**After a crash of the job,** systemd starts it again. The job goes on with the time that is left, and does not take
+a finished snapshot again.
+
+**Alerts.** Discord gets an alert if a job fails. It also gets one if a cancelled job cannot unlock the server (but not if
+the host shuts down, because the server and its lock end too), and if
+a stop cannot write the :ref:`maintenance <maintenance>` mark: then the next scheduled restart starts the server.
+
+**Every restart job and every start job installs the mod updates that wait.** The reason, the time of
+day and ``updates.policy`` make no difference. A new server build always needs ``dzo instance upgrade``. See
+:doc:`mods-and-updates`.
+
+Some starts are not a job. They use the unit as it is, and an update that waits goes on waiting:
+
+* systemd starts the server again after a crash.
+* systemd starts the server when the host boots. It does not start a server in :ref:`maintenance <maintenance>`. If the
+  reboot ends the maintenance, the watchdog starts the server with a start job, which installs the updates.
+* ``dzo instance start | restart``, ``dzo rcon rotate --restart``, ``dzo wipe --restart`` and ``dzo restore``.
+* The :ref:`watchdog <watchdog>` starts the server without its job, after the job died two times.
+
+If ``dzo instance apply`` wrote the update to the unit already, these starts load it too, but without the snapshot and
+the update hooks of a job.
+
+.. _watchdog:
+
+The watchdog
+~~~~~~~~~~~~
+
+The service of a job can go away before the job ends: after a reboot of the host, or if the job crashes too many
+times. Then ``dzo watchdog`` looks after the server. ``dzo-watchdog.timer`` runs this command every minute, also while
+``dzo serve`` is down. It does not touch a server whose job runs.
+
+* **The job died in the countdown.** The watchdog unlocks the server. The server keeps running, and the restart does
+  not take place. The result of the job is ``interrupted``.
+* **The job died later, and the server is down.** The watchdog starts the job again, and the job goes on. It does this
+  once for each job. If the job dies again, its result is ``failed`` and the watchdog starts the server without it. If
+  the job did not finish the installation of the mod updates, the server starts with the mods and the build that it ran
+  before. If dzo cannot write its unit for that, the server stays down and the alert gives the reason.
+* **The job died later, and the server runs.** The watchdog unlocks the server. The result is ``interrupted``.
+* **A stop died** while it stopped the server. The watchdog starts the job again, once. If the host was rebooted, the
+  server starts instead, unless you gave ``--no-start-after-reboot``.
+
+While the server starts or stops, or while systemd is about to start it, the watchdog waits and looks again one minute
+later.
+
+A shutdown of the host while a job starts the server does not make the job ``failed``. A job waits five seconds after a
+start that did not work. If the host shuts down in this time, the job is ``interrupted``, and the watchdog looks at the
+server after the boot.
+
+If the disk is full, dzo cannot write the result of the job. Then the watchdog unlocks or starts the server only in the
+first five minutes after the last change of the job. After that it only writes the problem to its journal.
+
+In each case Discord gets an alert that a job failed, and the result is in the restart history of the server. If the
+unlock fails, the alert says so.
+
 .. _stopping-the-server:
 
 Stopping the server
@@ -41,7 +158,11 @@ Every stop goes through the unit: ``dzo stop``, every restart, an update, a rebo
 ``rcon`` (default)
    ``dzo instance shutdown`` sends ``#shutdown`` over RCon and waits up to
    ``stop.timeout`` (30 s) for the process to exit. Then podman stops the container
-   (``SIGTERM``, ``SIGKILL`` after 120 s). The restart is immediate.
+   (``SIGTERM``, ``SIGKILL`` after 120 s). The restart is immediate. If RCon does not answer the login
+   within 10 seconds, podman stops the container at once. If the server took the login but does not answer
+   ``#shutdown`` within 10 seconds, it can still be saving. Then dzo also waits up to ``stop.timeout`` for the process
+   to exit. So the slowest stop takes ``stop.timeout`` plus 20 seconds, and then the up to 120 s of podman. The time
+   limit of the unit (``TimeoutStopSec``) is longer, and it follows ``stop.timeout``.
 ``kill``
    No request: ``SIGTERM`` and, one second later, ``SIGKILL``.
 
@@ -82,6 +203,12 @@ A graceful restart runs on a timeline. Every number is minutes before the restar
    the players are kicked (3). The countdown ends here. dzo stops the service
    when the restart time is reached.
 
+The numbers and the text that you leave out come from ``restarts.announce``. If such a number does not fit those that
+you give, dzo lowers it: with ``--minutes 5`` and a configured lock of 7, the lock is at 5 minutes. The numbers
+that you give must fit: at most 1440 minutes (one day), the lock not before the start of the countdown, and the kick
+not before the lock. The text can have 400 bytes and no control characters. dzo refuses other values. ``--now``
+ignores the numbers. The text is then the reason that the kicked players see.
+
 The countdown: the first message when it starts, then at 20 and 15 minutes
 left over RCon (``say``). From 10 minutes left on, a message comes once a minute
 as an on-screen notification, plus
@@ -90,6 +217,12 @@ Each message is ``<text> in <time>``. dzo announces the lock as well (in the sam
 one is due then). The kick tries up to three passes, then kicks everyone. The countdown is dzo's own. dzo never uses the server's
 built-in countdown and shutdown of ``messages.xml`` (see ``messages`` in
 :doc:`configuration`).
+
+The countdown works toward a fixed time. Slow messages do not move the restart. dzo skips a message that
+is more than a second late, because its text would be wrong. dzo waits at most 10 seconds for the answer to
+a RCon command. If the kick is at the restart time itself (``kick`` 0) and RCon does not answer, the restart
+can be up to a minute late.
+``--cancel`` ends the countdown within about a second, or when the RCon command that runs at that moment ends.
 
 How the countdown reaches the players is ``announce.ways`` (in ``restarts.announce`` and in ``updates.restart_announce``), a list of rules:
 
@@ -139,9 +272,13 @@ connects again for the next one. dzo tries
 a failed lock or kick once more on the new connection. In any case, dzo stops the server at the
 time you asked for.
 
-The restart runs as its own systemd unit, so it continues if your SSH session
-ends. When a maintenance restart and an update restart fall together, dzo merges them
-into one.
+A maintenance restart and an update restart never run at the same time. The first one is the job of the server and
+installs all mod updates that wait. dzo skips the other one and logs it.
+
+Right before the stop, dzo looks once more if the instance resolves and if its server build and mods are
+installed. If not, for example because of an error in the site repository, dzo does not stop the server. It
+unlocks the server, and the job fails with the reason. The players are kicked by then, but they can join
+again. Correct the site repository, then restart the server again.
 
 .. _graceful-stop:
 
@@ -154,6 +291,7 @@ Stopping with a countdown
 
    dzo stop deerisle --graceful                   # the restarts.announce numbers
    dzo stop deerisle --minutes 10 --lock 3 --kick 1 --text "Server maintenance"
+   dzo stop deerisle --no-start-after-reboot      # stays stopped after a reboot of the host too
    dzo stop deerisle --cancel                     # end a countdown, unlock the server
 
 Any of ``--graceful``, ``--minutes``, ``--lock``, ``--kick`` and ``--text`` turns the countdown on;
@@ -161,21 +299,66 @@ the numbers you leave out come from the instance's ``restarts.announce``. The ti
 messages and the RCon handling are those of the restart above. The messages say
 "Server shutdown" (or your ``--text``) instead of "restart". When the time is up, the service stops
 and stays stopped. An instance that is not running gets no announcement, and without RCon
-the stop goes ahead at once. ``dzo stop <name> --cancel`` (and ``dzo restart <name> --cancel``)
-ends either countdown.
-
-The countdown runs in the command itself (only scheduled restarts run as a unit of their own), so
-it ends with your session. For a long one, run it inside ``tmux``, or as
-``systemd-run --user dzo stop deerisle --graceful``.
+the stop goes ahead at once. The stop is a :ref:`job <jobs>`: it goes on when your session ends, and
+``--cancel`` ends its countdown.
 
 ``dzo stop --all`` (and ``dzo start --all``) take every instance of the site. The stops run at
 the same time, so every server's graceful stop waits in parallel. With a countdown, each instance
 counts down with its own ``restarts.announce`` numbers — the flags override them for every
 instance — and all servers stop together. The log lines and the cancel notice carry the
 instance's name. An instance that fails (dzo cannot stop its unit, or the instance does not resolve)
-does not stop the others; the command fails with ``N instance(s) failed``. ``dzo stop --all
---cancel`` ends the countdown of every instance. ``dzo start --all`` starts the instances one
-after another.
+does not stop the others; the command fails with ``N instance(s) failed``. A restart that is
+counting down is replaced, so its server stops with the others. ``dzo stop --all
+--cancel`` ends the countdown of every instance. It fails if no instance has one. ``dzo start --all`` starts the
+instances one after another.
+
+.. _maintenance:
+
+Maintenance
+~~~~~~~~~~~
+
+A server that ``dzo stop`` stopped is in maintenance. dzo writes a mark for it,
+``<paths.db>/maintenance/<name>.json``, with the time and the person.
+
+* The scheduled restarts skip the server. The log of the restart service says ``<name> is in maintenance,
+  skipped``. If the maintenance begins right after this check, the restart job sees the mark and ends without
+  doing anything.
+* The update check starts no restart for the server. Downloads of new mod versions go on.
+* systemd does not start the server while the mark is there, also not after a reboot of the host. For this,
+  ``dzo units sync`` writes the file ``dzo-<name>.service.d/10-dzo-maintenance.conf`` for every server, with the
+  line ``ConditionPathExists=!<mark>``. The file is in ``~/.config/systemd/user``, also for a quadlet unit. A
+  server that waits for a restart to take its updates gets the file too. A blocked start is not a failure. An older
+  dzo did not write this file: see :ref:`upgrading`.
+* ``dzo start``, ``dzo restart`` and ``dzo instance upgrade`` start the server and end the maintenance. The other
+  commands that start the server
+  (``dzo instance start | restart``, ``dzo rcon rotate --restart``, and ``dzo restore`` and ``dzo wipe --restart`` of a
+  server that ran) end it too.
+* After a reboot of the host the maintenance ends, and the server starts again. This is the default. With
+  ``--no-start-after-reboot`` the server stays stopped until you start it. The option applies to this stop only.
+  :ref:`dzo watchdog <watchdog>` launches a start job, usually within one minute after the boot. If the job fails, Discord
+  gets an alert, and you start the server with ``dzo start``. If the watchdog cannot launch the job, it tries again every
+  minute. Then there is no alert, but the reason is in ``journalctl --user -u dzo-watchdog``. In the :doc:`container
+  appliance <container>`, only a reboot of the host ends the maintenance. A restart of the appliance does not.
+* ``dzo stop --all`` and **Stop all** of the web do not replace the mark of a server that is in maintenance already. The
+  time, the person and the message stay. A server that was to stay stopped after a reboot still does so. With
+  ``--no-start-after-reboot``, all servers stay stopped after a reboot, also those. A stop of one server
+  (``dzo stop <name>``) replaces its mark, and only its own options count.
+* If a server runs although it has a mark, the watchdog removes the mark.
+
+A server that is down after a crash or a failed render is not in maintenance. The next scheduled restart tries to
+start it.
+
+In two cases ``dzo stop`` stops the server directly through systemd, without a job:
+
+* ``config.yaml`` does not load, and you gave no countdown option. With ``--all`` or a countdown option the command fails.
+* The job cannot begin, for example because ``paths.db`` is not writable or ``systemd-run`` fails. This also applies
+  to each server of ``--all``.
+
+Then the server stops at once, also if you asked for a countdown. dzo prints a warning with the reason. This stop
+writes no mark. A server that was in maintenance before stays in maintenance, and the warning says since when and by
+whom. Any other server is not marked as in maintenance, so a restart that runs or the next scheduled restart can start it
+again. ``--no-start-after-reboot`` is not saved either: the warning says so, unless the mark that is there already has
+that choice. Correct the problem and run ``dzo stop <name>`` again.
 
 Scheduled restarts
 ------------------
@@ -197,17 +380,53 @@ hour at that minute, and ``hourly`` is short for ``*:00``:
 ``dzo instance apply <name>`` turns them into ``dzo-restart-<name>.timer``. The times are the
 restart itself: the timer fires ``announce.minutes`` earlier, when the countdown starts. For
 example, 04:00 with ``minutes: 30`` fires at 03:30. Give every server its own times, so they do not go down together.
-HTTPS for the web interface and the API, certificate renewal and port 443 are in :ref:`web-https`.
+
+The service of the timer runs ``dzo restart <name> --scheduled --minutes N --lock N --kick N``. These are the numbers
+of ``announce`` at the time of the last ``apply``. A change of the numbers or of the times in ``instance.yaml`` has no
+effect until the next ``dzo instance apply`` or ``dzo units sync``. So the restart does not move before you apply it.
+The ``text`` is not in the service: the restart reads it when it starts. The timer fires with an accuracy of one
+second.
+
+If a scheduled restart cannot take place, the server keeps running, the restart history has a ``failed`` entry with the
+reason, and Discord gets an alert. This occurs if the site does not load, if dzo cannot read the
+:ref:`maintenance <maintenance>` mark, or if systemd does not start the job. A restart that dzo skips, because the server
+is in maintenance or a job runs, is not in the history. If ``config.yaml`` itself does not load, dzo does not know where
+the history is and where to send the alert. Then only ``journalctl --user -u dzo-restart-<name>`` has the error.
 
 For a one-off restart ("today at 18:30"), run ``dzo restart <name>`` at that time, for example with
 ``systemd-run --user --on-calendar='2026-12-24 18:30' dzo restart <name>``. Give the full date: a
-time alone (``18:30``) repeats every day. The web interface cannot schedule restarts yet.
+time alone (``18:30``) repeats every day. The countdown begins at that time. The web interface cannot schedule restarts yet.
 
 dzo renders the instance when the server starts (``ExecStartPre``), not before the countdown. A
 restart does not test the render first. If the render fails, the server stays down, the live
 mission is not changed, and Discord reports the failed render. So after a change to the site
 repository, run ``dzo instance render <name> --dry-run`` while the server still runs, before the
 next restart.
+
+.. _applying:
+
+Applying a change
+-----------------
+
+``dzo instance apply`` and ``dzo units sync`` write the units and the timers, then tell systemd to read them. Then
+they run ``systemctl --user reload dzo-serve.service`` if ``dzo serve`` ran before, so it reads the site again. They do
+this also when no unit changed, because the site can have changed. A ``dzo serve`` that the command itself starts gets
+no reload: it reads the site at its start. If the reload of ``dzo serve`` fails, dzo prints a warning and the command
+continues. ``--dry-run`` does not reload.
+
+A restart job does the same, but only for the units of its own server. The units of other servers and of dzo itself stay
+as they are. If the configuration of another server has an error, the log of the job has a warning, and the job goes on.
+``dzo units sync`` refuses such a site until you correct it. An ``instance.yaml`` that does not load at all still ends
+the job, whichever server it belongs to.
+
+If systemd does not read, enable or disable a unit, the command exits with an error that begins with ``daemon-reload:``,
+``enable:`` or ``disable:``. The unit files are correct then, but they are not in effect. dzo keeps their names in
+``<paths.db>/units.unapplied.json``. Correct the problem, then run ``dzo units sync`` again: it does all these steps again, also
+when no file changed. A restart job prints a warning for a failed ``enable`` or ``disable`` and starts the server.
+
+``dzo serve`` can do the same for an admin, and it tells which changes are not applied yet: see :ref:`config-routes`.
+
+HTTPS for the web interface and the API, certificate renewal and port 443 are in :ref:`web-https`.
 
 Health checks and crash loops
 -----------------------------
@@ -233,6 +452,12 @@ Two brakes stop endless restarts:
   ``dzo instance ack-failure <name>``;
 * ``restart_limit``: after ``burst`` starts within ``interval`` the unit stays
   failed, Icinga turns critical and Discord reports the crash loop.
+
+The ``restart_limit`` is only for a server that crashes. systemd counts every start of the unit. A
+:ref:`job <jobs>` sets the counter back to zero right before it starts the server. So ``dzo start``, ``dzo restart``,
+the scheduled restarts and the restarts of the web never reach the limit, and they also start a server that a crash
+loop stopped. ``dzo instance start`` and ``dzo instance restart`` do not reset the counter. For these, run
+``dzo instance ack-failure <name>`` first.
 
 Console and RCon
 ----------------
@@ -263,7 +488,9 @@ Logs
 * Profile logs are rotated into an archive outside the instance, see below.
 * After an unclean exit the unit's ``ExecStopPost`` runs ``dzo logs crash-summary``: the last 25 lines
   of the newest ``error.log``, script log, crash log and RPT go to the journal and to Discord. It
-  runs before the next start rotates the files.
+  runs before the next start rotates the files. It also adds the crash to the restart history of the
+  server, ``<paths.db>/restarts/<name>.jsonl``. An exit while dzo itself stops or starts the server is not
+  a crash.
 
 .. _audit-log:
 
@@ -338,8 +565,8 @@ instance's units; unless ``--keep-snapshots``, it also deletes the snapshots. Th
 ``instances/<name>/`` from the site repository.
 
 Development mode: ``dzo instance render`` (render only, nothing is started) and ``dzo shell`` (a
-container with the instance's mounts and a shell, without starting the server). Only
-``dzo start`` starts a server.
+container with the instance's mounts and a shell, without starting the server). Neither
+starts the server.
 
 You cannot rename an instance in place, because the name is part of unit names,
 paths and the database. Clone to the new name and remove the old instance.

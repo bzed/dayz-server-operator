@@ -74,6 +74,12 @@ const (
 	// and Steam say about them.
 	PermPlayerHistory = "player.history"
 
+	// PermServerControl restarts, stops and starts a server and cancels its countdown. PermServerControlAll
+	// stops and starts all servers, PermConfigApply applies the configuration.
+	PermServerControl    = "server.control"
+	PermServerControlAll = "server.control_all"
+	PermConfigApply      = "config.apply"
+
 	secretPrefix   = "dzo_"
 	secretBytes    = 24
 	defaultMaxDays = 365
@@ -84,9 +90,10 @@ var rolePerms = map[Role][]string{
 	RoleViewer:    {PermView},
 	RoleAnnouncer: {PermView, PermBroadcast},
 	RoleModerator: {PermView, PermMessage, PermKick, PermBanView, PermBanInstance, PermEvidenceAdd, PermPlayerHistory},
-	RoleOperator:  {PermView, PermMessage, PermKick, PermKill, PermHeal, PermFixGear, PermBroadcast, PermTeleport, PermSpawn, PermRepair, PermDelete, PermRaise, PermTerritoryEdit, PermGroupEdit, PermFactionEdit, PermBanView, PermBanInstance, PermBanLong, PermBanIP, PermEvidenceAdd, PermPlayerIP, PermPlayerHistory},
+	RoleOperator:  {PermView, PermMessage, PermKick, PermKill, PermHeal, PermFixGear, PermBroadcast, PermTeleport, PermSpawn, PermRepair, PermDelete, PermRaise, PermTerritoryEdit, PermGroupEdit, PermFactionEdit, PermBanView, PermBanInstance, PermBanLong, PermBanIP, PermEvidenceAdd, PermPlayerIP, PermPlayerHistory, PermServerControl},
 	RoleAdmin: {PermView, PermMessage, PermKick, PermKill, PermHeal, PermFixGear, PermBroadcast, PermTeleport, PermSpawn, PermRepair, PermDelete, PermRaise, PermTerritoryEdit, PermGroupEdit, PermFactionEdit, PermBaseDestroy, PermAuditView,
-		PermBanView, PermBanInstance, PermBanLong, PermBanIP, PermBanGlobal, PermBanRevokeAny, PermEvidenceAdd, PermPlayerIP, PermIPHistory, PermPlayerHistory, PermUsersManage},
+		PermBanView, PermBanInstance, PermBanLong, PermBanIP, PermBanGlobal, PermBanRevokeAny, PermEvidenceAdd, PermPlayerIP, PermIPHistory, PermPlayerHistory, PermUsersManage,
+		PermServerControl, PermServerControlAll, PermConfigApply},
 }
 
 // Rank orders roles; a marker is visible to roles of at least its rank.

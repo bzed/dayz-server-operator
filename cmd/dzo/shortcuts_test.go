@@ -9,18 +9,24 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/bzed/dayz-server-operator/internal/jobs"
 )
 
 func TestStartAndStopShortForms(t *testing.T) {
-	script := writeFakeSystemctlCmd(t, 0)
-	for _, c := range []string{"start", "stop"} {
-		_, err := runCmd(t, c, "deerisle", "--command", script)
-		assert.NoError(t, err, "dzo %s", c)
+	e := newCLIEnv(t, exporterSite(t, ""))
+	for c, kind := range map[string]jobs.Kind{"start": jobs.KindStart, "stop": jobs.KindStop} {
+		out, err := e.run(c, "x", "--command", filepath.Join(e.dir, "systemctl"), "--systemd-run", filepath.Join(e.dir, "systemd-run"))
+		require.NoError(t, err, "dzo %s: %s", c, out)
+		assert.Equal(t, kind, e.request("x").Kind)
 	}
+	assert.Empty(t, e.systemctl(), "the jobs call systemctl")
 }
 
 func TestLogsAsksTheJournalOfTheUnit(t *testing.T) {
@@ -118,44 +124,22 @@ func TestSiteValidateChecksIconsAgainstAWebAssetsOverride(t *testing.T) {
 }
 
 func TestStopWithCountdownOptions(t *testing.T) {
-	cfg := exporterSite(t, "")
-	script := writeFakeSystemctlCmd(t, 0) // not active: there is nobody to announce to
-	for _, args := range [][]string{
-		{"stop", "x", "--graceful", "--config", cfg, "--command", script},
-		{"stop", "x", "--minutes", "5", "--lock", "2", "--kick", "1", "--text", "Maintenance", "--config", cfg, "--command", script},
+	e := newCLIEnv(t, announcingSite(t))
+	for _, tc := range []struct {
+		flags []string
+		want  jobs.Timeline
+	}{
+		{[]string{"--graceful"}, jobs.Timeline{Minutes: 30, Lock: 7, Kick: 3}},
+		{[]string{"--minutes", "5", "--lock", "2", "--kick", "1", "--text", "Maintenance"}, jobs.Timeline{Minutes: 5, Lock: 2, Kick: 1, Text: "Maintenance"}},
+		{[]string{"--text", "Maintenance"}, jobs.Timeline{Minutes: 30, Lock: 7, Kick: 3, Text: "Maintenance"}},
 	} {
-		out, err := runCmd(t, args...)
-		require.NoError(t, err, "dzo %v: %s", args, out)
+		out, err := e.run(append([]string{"stop", "x"}, tc.flags...)...)
+		require.NoError(t, err, "dzo stop x %v: %s", tc.flags, out)
+		assert.Equal(t, tc.want, e.request("x").Timeline, "%v", tc.flags)
 	}
 	// the countdown options need the site; an unknown instance fails instead of stopping plainly
-	_, err := runCmd(t, "stop", "nope", "--graceful", "--config", cfg, "--command", script)
+	_, err := e.run("stop", "nope", "--graceful")
 	assert.Error(t, err, "an unknown instance must fail")
-}
-
-func TestStopCancelNamesTheInstance(t *testing.T) {
-	cfg := exporterSite(t, "")
-	script := writeFakeSystemctlCmd(t, 0)
-	out, err := runCmd(t, "stop", "x", "--cancel", "--config", cfg, "--command", script)
-	require.NoError(t, err, "stop --cancel: %s", out)
-	assert.Contains(t, out, "x: cancelled", "the cancel message names the instance")
-}
-
-func TestStopCountdownLogsNameTheInstance(t *testing.T) {
-	cfg := exporterSite(t, "")
-	script := writeActiveSystemctlCmd(t) // is-active answers "active", but the fixture has no RCon password
-	out, err := runCmd(t, "stop", "x", "--graceful", "--config", cfg, "--command", script)
-	require.NoError(t, err, "stop --graceful: %s", out)
-	assert.Contains(t, out, "x: RCon unreachable", "the countdown log names the instance")
-}
-
-// writeActiveSystemctlCmd writes a systemctl stub whose is-active answers "active" and that
-// succeeds otherwise: the unit is running, so dzo stop counts down before stopping it.
-func writeActiveSystemctlCmd(t testing.TB) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "fake-systemctl.sh")
-	writeFile(t, path, "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = \"is-active\" ] && { echo active; exit 0; }; done\nexit 0\n")
-	require.NoError(t, os.Chmod(path, 0o755)) //nolint:gosec // test fixture, needs to run
-	return path
 }
 
 // allSite is exporterSite with a second instance, y, for the --all commands.
@@ -172,37 +156,6 @@ network: host
 	return cfg
 }
 
-// writeRecordingSystemctlCmd writes a systemctl stub that appends its arguments to argsFile and succeeds.
-func writeRecordingSystemctlCmd(t testing.TB, argsFile string) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "fake-systemctl.sh")
-	writeFile(t, path, "#!/bin/sh\necho \"$@\" >> "+argsFile+"\nexit 0\n")
-	require.NoError(t, os.Chmod(path, 0o755)) //nolint:gosec // test fixture, needs to run
-	return path
-}
-
-// writeActiveRecordingSystemctlCmd is writeRecordingSystemctlCmd whose is-active answers "active":
-// the units are running, so dzo stop counts down before stopping them.
-func writeActiveRecordingSystemctlCmd(t testing.TB, argsFile string) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "fake-systemctl.sh")
-	writeFile(t, path, "#!/bin/sh\necho \"$@\" >> "+argsFile+"\nfor a in \"$@\"; do [ \"$a\" = \"is-active\" ] && { echo active; exit 0; }; done\nexit 0\n")
-	require.NoError(t, os.Chmod(path, 0o755)) //nolint:gosec // test fixture, needs to run
-	return path
-}
-
-func TestStartAll(t *testing.T) {
-	cfg := allSite(t)
-	args := filepath.Join(t.TempDir(), "systemctl-args")
-	script := writeRecordingSystemctlCmd(t, args)
-	out, err := runCmd(t, "start", "--all", "--config", cfg, "--command", script)
-	require.NoError(t, err, "start --all: %s", out)
-	b, err := os.ReadFile(args) //nolint:gosec // test fixture path under t.TempDir()
-	require.NoError(t, err, "read the recorded systemctl arguments")
-	assert.Contains(t, string(b), "--user start dzo-x.service", "x was started")
-	assert.Contains(t, string(b), "--user start dzo-y.service", "y was started")
-}
-
 func TestStartAllNeedsNameOrAll(t *testing.T) {
 	_, err := runCmd(t, "start")
 	require.Error(t, err, "start without a name and without --all must fail")
@@ -211,30 +164,12 @@ func TestStartAllNeedsNameOrAll(t *testing.T) {
 }
 
 func TestStartAllContinuesAfterAFailure(t *testing.T) {
-	cfg := allSite(t)
-	dir := t.TempDir()
-	args := filepath.Join(dir, "systemctl-args")
-	script := filepath.Join(dir, "systemctl")
-	writeFile(t, script, "#!/bin/sh\necho \"$@\" >> "+args+"\nfor a in \"$@\"; do [ \"$a\" = \"dzo-y.service\" ] && exit 1; done\nexit 0\n")
-	require.NoError(t, os.Chmod(script, 0o755)) //nolint:gosec // test fixture, needs to run
-	_, err := runCmd(t, "start", "--all", "--config", cfg, "--command", script)
-	require.Error(t, err, "one failing instance must fail the run")
-	assert.Contains(t, err.Error(), "1 instance(s) failed")
-	b, rerr := os.ReadFile(args) //nolint:gosec // test fixture path under t.TempDir()
-	require.NoError(t, rerr, "read the recorded systemctl arguments")
-	assert.Contains(t, string(b), "--user start dzo-x.service", "x was started although y failed")
-}
-
-func TestStopAll(t *testing.T) {
-	cfg := allSite(t)
-	args := filepath.Join(t.TempDir(), "systemctl-args")
-	script := writeRecordingSystemctlCmd(t, args)
-	out, err := runCmd(t, "stop", "--all", "--config", cfg, "--command", script)
-	require.NoError(t, err, "stop --all: %s", out)
-	b, err := os.ReadFile(args) //nolint:gosec // test fixture path under t.TempDir()
-	require.NoError(t, err, "read the recorded systemctl arguments")
-	assert.Contains(t, string(b), "--user stop dzo-x.service", "x was stopped")
-	assert.Contains(t, string(b), "--user stop dzo-y.service", "y was stopped")
+	e := newCLIEnv(t, allSite(t))
+	e.put("fails-x", "")
+	out, err := e.run("start", "--all")
+	require.ErrorContains(t, err, "1 instance(s) failed", "one failing instance must fail the run")
+	assert.Contains(t, out, "no bus")
+	assert.Equal(t, jobs.KindStart, e.request("y").Kind, "y was started although x failed")
 }
 
 func TestStopAllNeedsNameOrAll(t *testing.T) {
@@ -244,31 +179,23 @@ func TestStopAllNeedsNameOrAll(t *testing.T) {
 	assert.Error(t, err, "stop --all together with a name must fail")
 }
 
-func TestStopAllGraceful(t *testing.T) {
-	cfg := allSite(t)
-	args := filepath.Join(t.TempDir(), "systemctl-args")
-	script := writeActiveRecordingSystemctlCmd(t, args) // both units are active, neither has a RCon password
-	out, err := runCmd(t, "stop", "--all", "--graceful", "--config", cfg, "--command", script)
-	require.NoError(t, err, "stop --all --graceful: %s", out)
-	assert.Contains(t, out, "x: RCon unreachable", "x was counted down")
-	assert.Contains(t, out, "y: RCon unreachable", "y was counted down")
-	b, err := os.ReadFile(args) //nolint:gosec // test fixture path under t.TempDir()
-	require.NoError(t, err, "read the recorded systemctl arguments")
-	assert.Contains(t, string(b), "--user stop dzo-x.service", "x was stopped")
-	assert.Contains(t, string(b), "--user stop dzo-y.service", "y was stopped")
-}
-
-func TestStopAllCancel(t *testing.T) {
-	cfg := allSite(t)
-	script := writeFakeSystemctlCmd(t, 0)
-	out, err := runCmd(t, "stop", "--all", "--cancel", "--config", cfg, "--command", script)
-	require.NoError(t, err, "stop --all --cancel: %s", out)
-	assert.Contains(t, out, "x: cancelled", "x's countdown was cancelled")
-	assert.Contains(t, out, "y: cancelled", "y's countdown was cancelled")
-	dir := filepath.Dir(cfg)
+func TestStopAll(t *testing.T) {
+	e := newCLIEnv(t, announcingSite(t))
+	out, err := e.run("stop", "--all")
+	require.NoError(t, err, "stop --all: %s", out)
 	for _, n := range []string{"x", "y"} {
-		_, err := os.Stat(filepath.Join(dir, "instances", n, "runtime", "restart-cancel")) //nolint:gosec // test fixture path under t.TempDir()
-		assert.NoError(t, err, "the cancel file of %s exists", n)
+		assert.Equal(t, jobs.KindStop, e.request(n).Kind, n)
+		assert.Equal(t, jobs.Timeline{}, e.request(n).Timeline, n)
+		assert.True(t, e.request(n).KeepMark, n)
+	}
+	_, err = e.run("stop", "x")
+	require.NoError(t, err)
+	assert.False(t, e.request("x").KeepMark, "a stop of this server replaces the mark")
+	_, err = e.run("stop", "--all", "--graceful")
+	require.NoError(t, err)
+	for _, n := range []string{"x", "y"} {
+		assert.Equal(t, 30, e.request(n).Minutes, "%s counts down", n)
+		assert.True(t, e.request(n).KeepMark, n)
 	}
 }
 
@@ -281,21 +208,164 @@ mission_source: {git: g, ref: r, path: p}
 ports: {game: 2402, rcon: 2406, query: 27116}
 network: host
 `)
-	args := filepath.Join(t.TempDir(), "systemctl-args")
-	script := writeRecordingSystemctlCmd(t, args)
-	_, err := runCmd(t, "stop", "--all", "--graceful", "--config", cfg, "--command", script)
-	require.Error(t, err, "one instance failing to resolve must fail the run")
-	assert.Contains(t, err.Error(), "1 instance(s) failed")
-	b, rerr := os.ReadFile(args) //nolint:gosec // test fixture path under t.TempDir()
-	require.NoError(t, rerr, "read the recorded systemctl arguments")
-	assert.Contains(t, string(b), "--user stop dzo-x.service", "x was stopped although y does not resolve")
+	e := newCLIEnv(t, cfg)
+	_, err := e.run("stop", "--all", "--graceful")
+	require.ErrorContains(t, err, "1 instance(s) failed", "one instance failing to resolve must fail the run")
+	assert.Equal(t, jobs.KindStop, e.request("x").Kind, "x was stopped although y does not resolve")
+	assert.Empty(t, e.read("request-y.json"))
 }
 
 func TestStopAllWithNoInstances(t *testing.T) {
 	dir := t.TempDir()
 	cfg := filepath.Join(dir, "config.yaml")
 	writeFile(t, cfg, "paths:\n  data: "+dir+"\n")
-	script := writeFakeSystemctlCmd(t, 0)
-	out, err := runCmd(t, "stop", "--all", "--config", cfg, "--command", script)
-	require.NoError(t, err, "stop --all on an empty site: %s", out)
+	e := newCLIEnv(t, cfg)
+	for _, flag := range []string{"--graceful", "--cancel"} {
+		out, err := e.run("stop", "--all", flag)
+		require.NoError(t, err, "stop --all %s on an empty site: %s", flag, out)
+	}
+}
+
+// The stop of a server does not depend on the job.
+func TestStopWithoutAJob(t *testing.T) {
+	for name, tc := range map[string]struct {
+		breaks func(e *cliEnv)
+		why    string
+	}{
+		"systemd-run fails": {func(e *cliEnv) { e.put("fails-x", "") }, "no bus"},
+		"no request":        {func(e *cliEnv) { writeFile(e.t, filepath.Join(e.cfg.Paths.DB, "jobs"), "in the way") }, "not a directory"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newCLIEnv(t, announcingSite(t))
+			tc.breaks(e)
+			out, err := e.run("stop", "x")
+			require.NoError(t, err, out)
+			assert.Equal(t, "--user stop dzo-x.service", e.systemctl())
+			assert.Contains(t, out, tc.why)
+			assert.Contains(t, out, "without a countdown")
+			assert.Contains(t, out, "not marked as in maintenance")
+
+			out, err = e.run("stop", "x", "--minutes", "5")
+			require.NoError(t, err, out)
+			assert.Equal(t, 2, strings.Count(e.systemctl(), "stop dzo-x.service"))
+			assert.Contains(t, out, "without the countdown of 5 minutes")
+
+			_, err = e.run("restart", "x")
+			require.ErrorContains(t, err, tc.why, "only a stop does that")
+			assert.Equal(t, 2, strings.Count(e.systemctl(), " dzo-x.service"))
+		})
+	}
+	t.Run("all", func(t *testing.T) {
+		e := newCLIEnv(t, announcingSite(t))
+		e.put("fails-x", "")
+		out, err := e.run("stop", "--all", "--graceful")
+		require.NoError(t, err, out)
+		assert.Equal(t, "--user stop dzo-x.service", e.systemctl())
+		assert.Contains(t, out, "x stops at once, without the countdown of 30 minutes")
+		assert.Contains(t, out, "y: the stop is done")
+	})
+	t.Run("and systemctl fails too", func(t *testing.T) {
+		e := newCLIEnv(t, announcingSite(t))
+		e.put("fails-x", "")
+		e.put("systemctl", "#!/bin/sh\nexit 1\n")
+		_, err := e.run("stop", "x")
+		require.Error(t, err)
+	})
+	t.Run("not when a stop runs", func(t *testing.T) {
+		e := newCLIEnv(t, announcingSite(t))
+		e.running("x", jobs.KindStop, jobs.PhaseStopping)
+		_, err := e.run("stop", "x")
+		require.ErrorContains(t, err, "a stop of x is running")
+		assert.Empty(t, e.systemctl())
+	})
+	t.Run("not with a bad request", func(t *testing.T) {
+		e := newCLIEnv(t, announcingSite(t))
+		_, err := e.run("stop", "x", "--minutes", "5", "--lock", "9")
+		require.ErrorContains(t, err, "minutes")
+		assert.Empty(t, e.systemctl())
+	})
+}
+
+// What the stop could not write matters only if the server has no mark that says it.
+func TestStopWithoutAJobLooksAtTheMark(t *testing.T) {
+	const (
+		unmarked = "not marked as in maintenance"
+		notSaved = "--no-start-after-reboot was not saved"
+	)
+	at := time.Date(2026, 12, 24, 18, 0, 0, 0, time.UTC)
+	for name, tc := range map[string]struct {
+		mark *jobs.Mark
+		args []string
+		says []string
+		not  []string
+	}{
+		"no mark":            {says: []string{unmarked}, not: []string{notSaved}},
+		"no mark, stay down": {args: []string{"--no-start-after-reboot"}, says: []string{unmarked, notSaved}},
+		"a mark":             {mark: &jobs.Mark{By: "anna", Since: at, StartAfterReboot: true}, says: []string{"x stays in maintenance", "by anna", "it starts again after a reboot"}, not: []string{unmarked, notSaved}},
+		"a mark, stay down":  {mark: &jobs.Mark{By: "anna", StartAfterReboot: true}, args: []string{"--no-start-after-reboot"}, says: []string{"x stays in maintenance", notSaved}, not: []string{unmarked}},
+		"stays down already": {mark: &jobs.Mark{By: "anna"}, args: []string{"--no-start-after-reboot"}, says: []string{"x stays in maintenance", "stays stopped after a reboot"}, not: []string{unmarked, notSaved}},
+	} {
+		for _, which := range []string{"x", "--all"} {
+			t.Run(name+" "+which, func(t *testing.T) {
+				e := newCLIEnv(t, announcingSite(t))
+				e.put("fails-x", "")
+				if tc.mark != nil {
+					require.NoError(t, e.store.SetMark("x", *tc.mark))
+				}
+				out, err := e.run(append([]string{"stop", which}, tc.args...)...)
+				require.NoError(t, err, out)
+				for _, s := range tc.says {
+					assert.Contains(t, out, s)
+				}
+				for _, s := range tc.not {
+					assert.NotContains(t, out, s)
+				}
+			})
+		}
+	}
+	t.Run("a mark that cannot be read", func(t *testing.T) {
+		e := newCLIEnv(t, announcingSite(t))
+		e.put("fails-x", "")
+		writeFile(t, e.store.MarkPath("x"), "{")
+		out, err := e.run("stop", "x", "--no-start-after-reboot")
+		require.NoError(t, err, out)
+		assert.Contains(t, out, "the maintenance mark of x cannot be read")
+		assert.Contains(t, out, notSaved)
+		assert.NotContains(t, out, unmarked)
+	})
+	t.Run("the server runs in spite of its mark", func(t *testing.T) {
+		e := newCLIEnv(t, announcingSite(t))
+		e.put("fails-x", "")
+		e.put("state", "active")
+		require.NoError(t, e.store.SetMark("x", jobs.Mark{By: "anna"}))
+		out, err := e.run("stop", "x", "--no-start-after-reboot")
+		require.NoError(t, err, out)
+		assert.Contains(t, out, "does not count")
+		assert.Contains(t, out, notSaved)
+		assert.NotContains(t, out, "stays in maintenance")
+	})
+	t.Run("the configuration does not load", func(t *testing.T) {
+		e := newCLIEnv(t, announcingSite(t))
+		writeFile(t, e.cfgPath, "paths: [\n")
+		out, err := e.run("stop", "x", "--no-start-after-reboot")
+		require.NoError(t, err, out)
+		assert.Contains(t, out, "Unless it was in maintenance before")
+		assert.Contains(t, out, notSaved)
+	})
+}
+
+func TestInterruptedWhileAStopWaits(t *testing.T) {
+	for _, args := range [][]string{{"stop", "x"}, {"stop", "--all"}} {
+		e := newCLIEnv(t, announcingSite(t))
+		r := e.running("x", jobs.KindRestart, jobs.PhaseAnnouncing)
+		b := e.start(args...)
+		b.says("x: waiting until a restart (manual by bob) hands over to the stop")
+		require.NoError(t, syscall.Kill(os.Getpid(), syscall.SIGINT))
+		assert.Equal(t, 130, exitCode(b.wait()), "%v", args)
+		assert.Contains(t, b.out.String(), "x: the stop was withdrawn and has not stopped the server")
+		assert.NotContains(t, b.out.String(), "context canceled")
+		_, asked := e.store.PeekControl("x", r.ID)
+		assert.False(t, asked, "the restart goes on")
+		assert.Empty(t, e.systemctl(), "no stop without the job either")
+	}
 }

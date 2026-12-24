@@ -207,7 +207,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
       <ul class="rows one">
         <li><span class="cmd">dzo status <em>[&lt;n&gt;]</em></span><span class="what">state, players, health, pending updates</span></li>
         <li class="c"><span class="cmd">dzo start &lt;n&gt;</span><span class="what">waits until the server answers</span></li>
-        <li class="c"><span class="cmd">dzo stop &lt;n&gt;</span><span class="what">asks over RCon, then stays stopped</span></li>
+        <li class="c"><span class="cmd">dzo stop &lt;n&gt;</span><span class="what">stays stopped until <code>dzo start</code>, <code>dzo restart</code> or a host reboot</span></li>
+        <li class="c"><span class="cmd">dzo stop &lt;n&gt; --no-start-after-reboot</span><span class="what">stays stopped after a host reboot too</span></li>
         <li><span class="cmd">dzo logs &lt;n&gt; -f</span><span class="what">follow the server console</span></li>
         <li><span class="cmd">dzo events &lt;n&gt; -f</span><span class="what">follow kills, joins, chat, raids</span></li>
         <li class="c"><span class="cmd">dzo instance ack-failure &lt;n&gt;</span><span class="what">allow starts again after a failed render or a crash loop</span></li>
@@ -217,7 +218,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
     <div class="task">
       <h2>Restart without annoying players</h2>
       <ul class="rows one">
-        <li class="c"><span class="cmd">dzo restart &lt;n&gt; --minutes 30 --lock 3</span><span class="what">announce, lock 3 minutes before, kick, restart</span></li>
+        <li class="c"><span class="cmd">dzo restart &lt;n&gt; --minutes 30 --lock 3</span><span class="what">announce, lock 3 minutes before, kick, restart with the new mods</span></li>
         <li class="c"><span class="cmd">dzo restart &lt;n&gt; --now</span><span class="what">no countdown</span></li>
         <li class="c"><span class="cmd">dzo restart &lt;n&gt; --cancel</span><span class="what">stop the countdown, unlock</span></li>
         <li class="c"><span class="cmd">dzo instance apply &lt;n&gt;</span><span class="what">after changing <code>restarts.schedule</code>: rewrite the timers</span></li>

@@ -27,14 +27,16 @@ type ScheduleInput struct {
 	// PendingSince is when the earliest currently undelivered update was
 	// first detected. Zero means nothing is pending.
 	PendingSince time.Time
-	// LastRestartAt is when this instance was last restarted for an
-	// update. Zero means never.
+	// LastRestartAt is when this instance was last restarted, for any
+	// reason. Zero means never.
 	LastRestartAt time.Time
 	// NextScheduledRestart is the next scheduled maintenance restart, if
 	// any (RestartsConfig.Schedule resolved by the caller). Zero means
 	// none is scheduled.
 	NextScheduledRestart time.Time
 	Now                  time.Time
+	// Lead is the countdown of the update restart: the server restarts at Now+Lead.
+	Lead time.Duration
 }
 
 // EvaluateSchedule implements the window/quiet-hours/batching/
@@ -52,20 +54,24 @@ func EvaluateSchedule(cfg site.UpdatesConfig, in ScheduleInput) (Decision, error
 	}
 	pendingFor := now.Sub(in.PendingSince)
 
-	// max_delay is an unconditional upper bound (§C7: "then apply even
-	// outside the window"): once hit, every other gate below is skipped.
-	if cfg.MaxDelay.Std() > 0 && pendingFor >= cfg.MaxDelay.Std() {
-		return Decision{Apply: true, Reason: "max_delay exceeded, applying regardless of window/quiet-hours"}, nil
-	}
-
-	if len(cfg.QuietHours) > 0 {
-		inQuiet, err := inAnyRange(now, cfg.QuietHours)
+	// quiet_hours hold for every update restart, also one that max_delay asks for. The countdown
+	// must also end outside of them.
+	for _, t := range []struct {
+		at     time.Time
+		reason string
+	}{{now, "inside quiet_hours"}, {now.Add(in.Lead), "the restart would be inside quiet_hours"}} {
+		quiet, err := inAnyRange(t.at, cfg.QuietHours)
 		if err != nil {
 			return Decision{}, fmt.Errorf("product: quiet_hours: %w", err)
 		}
-		if inQuiet {
-			return Decision{Apply: false, Reason: "inside quiet_hours"}, nil
+		if quiet {
+			return Decision{Apply: false, Reason: t.reason}, nil
 		}
+	}
+
+	// max_delay is the upper bound for the other limits (§C7: "then apply even outside the window").
+	if cfg.MaxDelay.Std() > 0 && pendingFor >= cfg.MaxDelay.Std() {
+		return Decision{Apply: true, Reason: "max_delay is exceeded, so the window and the other limits do not apply"}, nil
 	}
 
 	if len(cfg.Window) > 0 {
@@ -74,20 +80,19 @@ func EvaluateSchedule(cfg site.UpdatesConfig, in ScheduleInput) (Decision, error
 			return Decision{}, fmt.Errorf("product: window: %w", err)
 		}
 		if !inWindow {
-			return Decision{Apply: false, Reason: "outside update window"}, nil
+			return Decision{Apply: false, Reason: "outside the update window"}, nil
 		}
 	}
 
 	if cfg.MinRestartInterval.Std() > 0 && !in.LastRestartAt.IsZero() {
-		if since := now.Sub(in.LastRestartAt); since < cfg.MinRestartInterval.Std() {
-			return Decision{Apply: false, Reason: fmt.Sprintf(
-				"min_restart_interval not elapsed (last restart %s ago)", since.Round(time.Second))}, nil
+		if now.Sub(in.LastRestartAt) < cfg.MinRestartInterval.Std() {
+			// The reasons have no times of this moment: they are shown until the next check.
+			return Decision{Apply: false, Reason: "min_restart_interval has not passed since the last restart"}, nil
 		}
 	}
 
 	if cfg.ApplyWithScheduledRestart && !in.NextScheduledRestart.IsZero() && in.NextScheduledRestart.After(now) {
-		return Decision{Apply: false, Reason: fmt.Sprintf(
-			"deferred to the scheduled restart at %s", in.NextScheduledRestart.Format(time.RFC3339))}, nil
+		return Decision{Apply: false, Reason: "deferred to the next scheduled restart"}, nil
 	}
 
 	if cfg.BatchDelay.Std() > 0 && pendingFor < cfg.BatchDelay.Std() {
@@ -104,7 +109,7 @@ func EvaluateSchedule(cfg site.UpdatesConfig, in ScheduleInput) (Decision, error
 		}
 	}
 
-	return Decision{Apply: true, Reason: "within window, past batch_delay and min_restart_interval"}, nil
+	return Decision{Apply: true, Reason: "the rules allow an update restart now"}, nil
 }
 
 // slotTolerance is how many minutes after the start of its slot an update restart is still begun.

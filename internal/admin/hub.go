@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/bzed/dayz-server-operator/internal/jobs"
 )
 
 // Timing of the command queue. A command the mod got but never answered is
@@ -100,8 +102,12 @@ type Status struct {
 	Types     int       `json:"types"`
 	// GameTime is the in-game time of day ("14:05"), when the mod reports it.
 	GameTime string `json:"game_time,omitempty"`
-	// NextRestart is the next scheduled restart of the instance, when it has a schedule.
+	// NextRestart is when the running restart takes the server down, or else its next scheduled restart. It is
+	// left out when there is none, or when it is not known (see Restart).
 	NextRestart *time.Time `json:"next_restart,omitempty"`
+	// Restart is the state of the restarts, updates and maintenance of the server (SetRestart). Nobody changes
+	// what it points to.
+	Restart *jobs.State `json:"restart,omitempty"`
 }
 
 // Hub holds one instance's world state and command queue. The mod side is
@@ -119,8 +125,6 @@ type Hub struct {
 	// Styles are the icon and colour the site config gives a layer (the watch rules); they fill in
 	// what a marker leaves unset, before the defaults of the layers the mod defines do.
 	Styles map[string]Layer
-	// NextRestart returns the next scheduled restart after a time, or the zero time; nil without a schedule.
-	NextRestart func(time.Time) time.Time
 	// Logf receives problems that must not stop the hub (a feed log that cannot be written). Nil logs nothing.
 	Logf func(format string, args ...any)
 
@@ -129,9 +133,10 @@ type Hub struct {
 	mu       sync.Mutex
 	hello    *Hello
 	lastSeen time.Time
-	// sentPlayers and sentRestart are what the last status event said, so a change is announced.
+	// restart is what SetRestart said last.
+	restart *jobs.State
+	// sentPlayers and sentClock are what the last status event said, so a change is announced.
 	sentPlayers int
-	sentRestart time.Time
 	sentClock   string
 	// wantTypes asks the mod to send the class list again from the start.
 	wantTypes  bool
@@ -186,15 +191,9 @@ func (h *Hub) Sync(req SyncRequest) SyncReply {
 		h.players = req.Players[:min(len(req.Players), maxSyncPlayers)]
 		h.linkVehiclesLocked()
 		h.emit("players", append([]Player(nil), h.players...))
-		// The status carries the player count and the next restart, which the map shows.
-		s := h.statusLocked()
-		var next time.Time
-		if s.NextRestart != nil {
-			next = *s.NextRestart
-		}
-		if s.Players != h.sentPlayers || !next.Equal(h.sentRestart) {
-			h.sentPlayers, h.sentRestart = s.Players, next
-			h.sentClock = s.GameTime
+		// The status carries the player count, which the map shows.
+		if s := h.statusLocked(); s.Players != h.sentPlayers {
+			h.sentPlayers, h.sentClock = s.Players, s.GameTime
 			h.emit("status", s)
 		}
 	}
@@ -384,11 +383,7 @@ func (h *Hub) statusLocked() Status {
 		Players: len(h.players), Vehicles: len(h.vehicles), Markers: len(h.markers), Events: len(h.events), Types: len(h.types.names),
 	}
 	s.GameTime = h.gameTime
-	if h.NextRestart != nil {
-		if t := h.NextRestart(h.now()); !t.IsZero() {
-			s.NextRestart = &t
-		}
-	}
+	s.Restart, s.NextRestart = h.restart, nextRestart(h.restart)
 	return s
 }
 

@@ -89,30 +89,32 @@ type Tree struct {
 
 // LoadTree reads and validates the site checkout at dir. site.yaml is
 // optional; unknown YAML keys are errors, so a typo does not silently
-// fall back to a default.
+// fall back to a default. Each error is a *ScopeError, joined with the others.
 func LoadTree(dir string) (*Tree, error) {
 	t := &Tree{
 		Dir: dir, Instances: map[string]Instance{}, Maps: map[string]MapPreset{},
 		Integrations: map[uint64]LoadedIntegration{}, InstanceIntegrations: map[string]map[uint64]LoadedIntegration{},
 	}
 	var errs []error
+	// wrong notes an error of an instance, or with "" of what all of them share.
+	wrong := func(instance string, err error) { errs = append(errs, &ScopeError{Instance: instance, Err: err}) }
 	if _, err := readStrict(filepath.Join(dir, "site.yaml"), &t.Site, true); err != nil {
-		errs = append(errs, err)
+		wrong("", err)
 	}
 	for _, w := range t.Site.Defaults.AdminMap.Watch {
 		if err := w.Validate(); err != nil {
-			errs = append(errs, fmt.Errorf("site.yaml defaults.admin_map: %w", err))
+			wrong("", fmt.Errorf("site.yaml defaults.admin_map: %w", err))
 		}
 	}
 	if err := ValidateMessages(t.Site.Defaults.Messages); err != nil {
-		errs = append(errs, fmt.Errorf("site.yaml defaults.%w", err))
+		wrong("", fmt.Errorf("site.yaml defaults.%w", err))
 	}
 	if err := ValidateWelcome(t.Site.Defaults.Welcome); err != nil {
-		errs = append(errs, fmt.Errorf("site.yaml defaults.%w", err))
+		wrong("", fmt.Errorf("site.yaml defaults.%w", err))
 	}
 	for name, l := range t.Site.LocalMods {
 		if err := l.Validate(name); err != nil {
-			errs = append(errs, err)
+			wrong("", err)
 		}
 	}
 
@@ -120,36 +122,48 @@ func LoadTree(dir string) (*Tree, error) {
 	for _, path := range maps {
 		var m MapPreset
 		if _, err := readStrict(path, &m, false); err != nil {
-			errs = append(errs, err)
+			wrong("", err)
 			continue
 		}
 		if err := m.Validate(); err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", path, err))
+			wrong("", fmt.Errorf("%s: %w", path, err))
 			continue
 		}
 		t.Maps[strings.TrimSuffix(filepath.Base(path), ".yaml")] = m
 	}
 
-	loadIntegrations(filepath.Join(dir, "integrations", "mods"), t.Integrations, &errs)
+	loadIntegrations(filepath.Join(dir, "integrations", "mods"), t.Integrations, func(err error) { wrong("", err) })
 
 	files, _ := filepath.Glob(filepath.Join(dir, "instances", "*", "instance.yaml"))
 	for _, path := range files {
+		dirName := filepath.Base(filepath.Dir(path))
 		var inst Instance
 		if _, err := readStrict(path, &inst, false); err != nil {
-			errs = append(errs, err)
+			wrong(dirName, err)
 			continue
 		}
-		if dirName := filepath.Base(filepath.Dir(path)); inst.Name != dirName {
-			errs = append(errs, fmt.Errorf("%s: name %q does not match directory %q", path, inst.Name, dirName))
+		if inst.Name != dirName {
+			wrong(dirName, fmt.Errorf("%s: name %q does not match directory %q", path, inst.Name, dirName))
+			continue
+		}
+		// The unit of the first would be dzo-job@<name>.service, the job of another server, and that of the
+		// second dzo-apply@site.service, which applies the configuration. Commands read the third as a flag.
+		if strings.HasPrefix(inst.Name, "job@") || strings.HasPrefix(inst.Name, "apply@") || strings.HasPrefix(inst.Name, "-") {
+			wrong(dirName, fmt.Errorf("%s: name %q must not start with \"job@\", \"apply@\" or \"-\"", path, inst.Name))
+			continue
+		}
+		// Its unit would be dzo-watchdog.service, the watchdog of the restart jobs.
+		if inst.Name == "watchdog" {
+			wrong(dirName, fmt.Errorf("%s: name %q must not be \"watchdog\"", path, inst.Name))
 			continue
 		}
 		if err := inst.Validate(); err != nil {
-			errs = append(errs, err)
+			wrong(dirName, err)
 			continue
 		}
 		t.Instances[inst.Name] = inst
 		mine := map[uint64]LoadedIntegration{}
-		loadIntegrations(filepath.Join(filepath.Dir(path), "integrations"), mine, &errs)
+		loadIntegrations(filepath.Join(filepath.Dir(path), "integrations"), mine, func(err error) { wrong(dirName, err) })
 		if len(mine) > 0 {
 			t.InstanceIntegrations[inst.Name] = mine
 		}
@@ -161,18 +175,18 @@ func LoadTree(dir string) (*Tree, error) {
 }
 
 // loadIntegrations reads <root>/<id>/integration.yaml for every directory below root into out,
-// keyed by the mod id and by each alias. A directory without an integration.yaml is skipped.
-func loadIntegrations(root string, out map[uint64]LoadedIntegration, errs *[]error) {
+// keyed by the mod id and by each alias. A directory without an integration.yaml is skipped. wrong gets the errors.
+func loadIntegrations(root string, out map[uint64]LoadedIntegration, wrong func(error)) {
 	files, _ := filepath.Glob(filepath.Join(root, "*", "integration.yaml"))
 	sort.Strings(files)
 	for _, path := range files {
 		var in Integration
 		if _, err := readStrict(path, &in, false); err != nil {
-			*errs = append(*errs, err)
+			wrong(err)
 			continue
 		}
 		if err := in.Validate(); err != nil {
-			*errs = append(*errs, fmt.Errorf("%s: %w", path, err))
+			wrong(fmt.Errorf("%s: %w", path, err))
 			continue
 		}
 		li := LoadedIntegration{Integration: in, Dir: filepath.Dir(path)}

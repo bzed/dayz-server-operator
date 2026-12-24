@@ -16,7 +16,11 @@ import (
 func writeFakeSystemctlCmd(t testing.TB, exitCode int) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "fake-systemctl.sh")
-	script := "#!/bin/sh\nexit " + strconv.Itoa(exitCode) + "\n"
+	script := "#!/bin/sh\n"
+	if exitCode == 0 {
+		script += showState("inactive")
+	}
+	script += "exit " + strconv.Itoa(exitCode) + "\n"
 	require.NoError(t, os.WriteFile(path, []byte(script), 0o755), "write fake systemctl") //nolint:gosec // test fixture, fixed 0755 mode
 	return path
 }

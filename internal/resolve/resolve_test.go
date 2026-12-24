@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/bzed/dayz-server-operator/internal/admin"
 	"github.com/bzed/dayz-server-operator/internal/config"
+	"github.com/bzed/dayz-server-operator/internal/instance"
 	"github.com/bzed/dayz-server-operator/internal/quadlet"
 	"github.com/bzed/dayz-server-operator/internal/site"
 )
@@ -161,6 +163,25 @@ func TestStopMethods(t *testing.T) {
 	assert.Contains(t, q.Exec[2], "'-mod=@1559212036'")
 }
 
+// systemd must not kill a stop that takes as long as it may: that ends as a crash ("timeout").
+func TestTheUnitOutlastsTheSlowestStop(t *testing.T) {
+	for _, timeout := range []time.Duration{0, time.Second, 10 * time.Minute} {
+		cfg, tree, _ := fixture(t, true)
+		raw := tree.Instances["alpha"]
+		raw.Stop.Timeout = site.Duration(timeout)
+		tree.Instances["alpha"] = raw
+		inst, err := Resolve(cfg, tree, "alpha")
+		require.NoError(t, err)
+		q := inst.Quadlet
+		require.Len(t, q.ExecStop, 1)
+		_, arg, _ := strings.Cut(q.ExecStop[0], "--timeout ")
+		wait, err := time.ParseDuration(arg)
+		require.NoError(t, err)
+		// The login, the answer to #shutdown, the wait, the last look, and then podman.
+		assert.Less(t, 2*instance.ShutdownRCon+wait+time.Second+q.StopTimeout, q.TimeoutStopSec, timeout)
+	}
+}
+
 func TestResolveErrors(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -203,6 +224,11 @@ func TestResolveAllPortConflict(t *testing.T) {
 	tree.Instances["beta"] = b
 	_, err := ResolveAll(cfg, tree)
 	require.ErrorContains(t, err, "port 2303", "want a port conflict")
+	for _, name := range []string{"alpha", "beta"} {
+		text, all := site.TextFor(name, err, "ask an admin")
+		assert.Equal(t, "ask an admin", text, "it names two servers")
+		assert.False(t, all)
+	}
 }
 
 func TestResolveAllPropagatesError(t *testing.T) {
@@ -210,6 +236,10 @@ func TestResolveAllPropagatesError(t *testing.T) {
 	delete(cfg.Products, "dayz-experimental")
 	_, err := ResolveAll(cfg, tree)
 	require.Error(t, err)
+	text, _ := site.TextFor("alpha", err, "ask an admin")
+	assert.Equal(t, "ask an admin", text)
+	text, _ = site.TextFor("beta", err, "ask an admin")
+	assert.Equal(t, err.Error(), text)
 }
 
 func TestBrokenCurrentLink(t *testing.T) {
@@ -255,7 +285,7 @@ func TestHooksBecomeUnitLines(t *testing.T) {
 	q := inst.Quadlet
 	require.Len(t, q.PreStart, 3, "pre_start must follow the render")
 	assert.Equal(t, "/usr/bin/dzo instance hook alpha pre_start", q.PreStart[2])
-	assert.Equal(t, "/usr/bin/dzo instance render alpha", q.PreStart[1])
+	assert.True(t, strings.HasPrefix(q.PreStart[1], "/usr/bin/dzo instance render alpha --generations="), q.PreStart[1])
 	require.Len(t, q.PostStop, 2)
 	assert.Equal(t, "/usr/bin/dzo instance hook alpha post_stop", q.PostStop[1])
 	assert.Equal(t, "/usr/bin/dzo logs crash-summary alpha", q.PostStop[0])
@@ -298,7 +328,7 @@ func TestUnitsUseTheConfiguredBinary(t *testing.T) {
 	require.NoError(t, err)
 	q := inst.Quadlet
 	require.NotEmpty(t, q.PreStart)
-	assert.Equal(t, "/opt/dzo/bin/dzo instance render alpha", q.PreStart[len(q.PreStart)-1])
+	assert.True(t, strings.HasPrefix(q.PreStart[len(q.PreStart)-1], "/opt/dzo/bin/dzo instance render alpha "), "%v", q.PreStart)
 	require.NotEmpty(t, q.Volumes)
 	assert.Equal(t, "/opt/dzo/bin/dzo", q.Volumes[0].Source)
 }
@@ -324,7 +354,7 @@ func TestHealthBinaryRemote(t *testing.T) {
 	assert.Equal(t, "/srv/d/bin/dzo", inst.Quadlet.Volumes[0].Source, "the health binary the host's podman can see")
 	assert.Equal(t, "/usr/local/bin/dzo", inst.Quadlet.Volumes[0].Destination)
 	assert.True(t, inst.Quadlet.Volumes[0].ReadOnly)
-	assert.Equal(t, "/usr/bin/dzo instance render alpha", inst.Quadlet.PreStart[1],
+	assert.True(t, strings.HasPrefix(inst.Quadlet.PreStart[1], "/usr/bin/dzo instance render alpha "),
 		"the supervisor's own commands still run the appliance's binary")
 }
 

@@ -27,6 +27,7 @@ import (
 	"github.com/bzed/dayz-server-operator/internal/api"
 	"github.com/bzed/dayz-server-operator/internal/apiclient"
 	"github.com/bzed/dayz-server-operator/internal/config"
+	"github.com/bzed/dayz-server-operator/internal/jobs"
 	"github.com/bzed/dayz-server-operator/internal/moderation"
 	"github.com/bzed/dayz-server-operator/internal/notify"
 	"github.com/bzed/dayz-server-operator/internal/resolve"
@@ -164,6 +165,180 @@ func TestRunEndToEnd(t *testing.T) {
 	cancel()
 	require.NoError(t, <-done)
 	_ = admin.ProtocolVersion
+}
+
+// fakeControl notes what Run tells it.
+type fakeControl struct {
+	api.Control // what the API needs, only Launch does something
+	hubs        *admin.Registry
+	reloaded    chan []string // the names of the site, only of servers that have a hub
+	ended       chan struct{}
+	begun       chan struct{} // if set, a launch closes it and goes on until it is ended
+	loaded      []map[string]string
+	site        string
+}
+
+func (f *fakeControl) Fingerprint(ctx context.Context) (map[string]string, error) {
+	return new(site.Fingerprinter).Fingerprint(ctx, f.site)
+}
+
+func (f *fakeControl) Loaded(fp map[string]string) { f.loaded = append(f.loaded, fp) }
+
+func (f *fakeControl) Reloaded(tree *site.Tree) {
+	var names []string
+	for _, n := range tree.InstanceNames() {
+		if _, ok := f.hubs.Hub(n); ok {
+			names = append(names, n)
+		}
+	}
+	f.reloaded <- names
+}
+
+func (f *fakeControl) Watch(ctx context.Context) {
+	<-ctx.Done()
+	close(f.ended)
+}
+
+func (f *fakeControl) Launch(ctx context.Context, r jobs.Request) (string, error) {
+	if f.begun != nil {
+		close(f.begun)
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
+	return "job of " + r.Instance, nil
+}
+
+func TestTheAPIUsesTheControl(t *testing.T) {
+	cfg, tree := fixture(t)
+	reg := admin.NewRegistry(TokenDir(cfg))
+	secret, _, err := api.NewTokenStore(APITokens(cfg)).Create("op", api.RoleOperator, nil, false, false, time.Hour)
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	addr, done := make(chan string, 1), make(chan error, 1)
+	go func() {
+		done <- Run(ctx, cfg, Options{
+			Version: "test", Hubs: reg, Control: &fakeControl{hubs: reg, reloaded: make(chan []string, 1), ended: make(chan struct{})}, Logf: t.Logf,
+			Load:  func() (*site.Tree, error) { return tree, nil },
+			Ready: func(a, _ string) { addr <- a },
+		})
+	}()
+	now := api.CountdownBody{Now: true, Text: new(string)}
+	res, err := apiclient.New("http://"+<-addr, secret).Restart(t.Context(), "alpha", now)
+	require.NoError(t, err)
+	assert.Equal(t, "job of alpha", res.JobID)
+	cancel()
+	require.NoError(t, <-done)
+}
+
+// A stop that dzo serve takes back at its end must not look like one that goes on.
+func TestAShutdownAnswersAnOpenStop(t *testing.T) {
+	cfg, tree := fixture(t)
+	reg := admin.NewRegistry(TokenDir(cfg))
+	secret, _, err := api.NewTokenStore(APITokens(cfg)).Create("op", api.RoleOperator, nil, false, false, time.Hour)
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	addr, done := make(chan string, 1), make(chan error, 1)
+	ctl := &fakeControl{hubs: reg, reloaded: make(chan []string, 1), ended: make(chan struct{}), begun: make(chan struct{})}
+	go func() {
+		done <- Run(ctx, cfg, Options{
+			Version: "test", Hubs: reg, Control: ctl, Logf: t.Logf,
+			Load:  func() (*site.Tree, error) { return tree, nil },
+			Ready: func(a, _ string) { addr <- a },
+		})
+	}()
+	go func() {
+		<-ctl.begun
+		cancel()
+	}()
+	_, err = apiclient.New("http://"+<-addr, secret).Stop(t.Context(), "alpha", api.CountdownBody{Now: true})
+	require.ErrorContains(t, err, "shutting down")
+	require.NoError(t, <-done)
+}
+
+func TestRunTellsTheControl(t *testing.T) {
+	cfg, tree := fixture(t)
+	reg := admin.NewRegistry(TokenDir(cfg))
+	ctl := &fakeControl{hubs: reg, reloaded: make(chan []string, 1), ended: make(chan struct{})}
+	smaller := *tree
+	smaller.Instances = map[string]site.Instance{"beta": tree.Instances["beta"]}
+	trees := make(chan *site.Tree, 3)
+	trees <- tree
+	trees <- nil // does not load
+	trees <- &smaller
+	reload := make(chan struct{})
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		done <- Run(ctx, cfg, Options{
+			Version: "test", Reload: reload, Hubs: reg, Control: ctl, Logf: t.Logf,
+			Load: func() (*site.Tree, error) {
+				if t := <-trees; t != nil {
+					return t, nil
+				}
+				return nil, os.ErrInvalid
+			},
+		})
+	}()
+	assert.Equal(t, []string{"alpha", "beta"}, <-ctl.reloaded)
+	reload <- struct{}{}
+	reload <- struct{}{}
+	assert.Equal(t, []string{"beta"}, <-ctl.reloaded)
+	cancel()
+	require.NoError(t, <-done)
+	select {
+	case <-ctl.ended:
+	default:
+		require.FailNow(t, "Run did not wait for the end of Watch")
+	}
+}
+
+// Control must take a change that comes while the site is read for one that is not loaded.
+func TestRunTakesTheFingerprintBeforeItLoads(t *testing.T) {
+	cfg, tree := fixture(t)
+	file := filepath.Join(cfg.Paths.Site, "site.yaml")
+	require.NoError(t, os.MkdirAll(cfg.Paths.Site, 0o750))
+	change := func(text string) { require.NoError(t, os.WriteFile(file, []byte(text), 0o600)) }
+	print := func() map[string]string {
+		fp, err := new(site.Fingerprinter).Fingerprint(t.Context(), cfg.Paths.Site)
+		require.NoError(t, err)
+		return fp
+	}
+	change("# 1")
+	first := print()
+	reg := admin.NewRegistry(TokenDir(cfg))
+	ctl := &fakeControl{hubs: reg, site: cfg.Paths.Site, reloaded: make(chan []string, 3), ended: make(chan struct{})}
+	reload, loads := make(chan struct{}), 0
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		done <- Run(ctx, cfg, Options{
+			Version: "test", Reload: reload, Hubs: reg, Control: ctl, Logf: t.Logf,
+			Load: func() (*site.Tree, error) {
+				if loads++; loads == 2 {
+					return nil, os.ErrInvalid
+				}
+				change(fmt.Sprintf("# %d", loads+1))
+				return tree, nil
+			},
+		})
+	}()
+	again := func() {
+		select {
+		case reload <- struct{}{}:
+		case err := <-done:
+			require.FailNow(t, "Run has ended", "%v", err)
+		}
+	}
+	again() // does not load
+	second := print()
+	again()
+	again() // the one before is over then, and the end of Run does not cut it off
+	cancel()
+	require.NoError(t, <-done)
+	require.Len(t, ctl.loaded, 3)
+	assert.Equal(t, first, ctl.loaded[0])
+	assert.Equal(t, second, ctl.loaded[1])
+	assert.Equal(t, []string{"site.yaml"}, site.Diff(first, second))
 }
 
 // selfSigned writes a certificate for 127.0.0.1 and its key under dir and returns the paths.

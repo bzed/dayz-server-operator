@@ -564,6 +564,8 @@ If ``dayz`` already exists as a system user (UID below 1000), ``dzo logs`` and
   ``dayz`` the new UID (``usermod -u <new uid> dayz``), and change the owner of ``/var/lib/dzo``
   to it (``chown -R``). On a new host, the package already creates it that way.
 
+.. _upgrading:
+
 Upgrading
 ---------
 
@@ -578,6 +580,34 @@ container). It uses the new units and the new binary at its next restart. The
 next restart is the next scheduled restart, or ``dzo restart <name>``. Settings
 that did not exist before get their defaults, so no config edit is needed.
 Check ``dzo version`` and ``dzo status`` afterwards.
+
+Run ``dzo units sync`` once as ``dayz`` after each upgrade. If the package did it already, the command changes nothing.
+The package cannot always do it, and it does not always print a message. It says nothing in these cases:
+
+* The user manager of ``dayz`` does not run during the upgrade.
+* ``/etc/dzo/config.yaml`` is not readable, or the site is not in ``/var/lib/dzo/site`` (another ``paths.site``).
+
+If the package prints ``dzo: units sync failed after the upgrade; run it as dayz``, the lines above this text have the
+reason. Correct it first.
+
+Without this step, the units of a new version are missing. For example, since 0.13.0 there is no
+:ref:`watchdog <watchdog>` then, the update check does not run every hour, and systemd starts a server in
+:ref:`maintenance <maintenance>`.
+
+Going back to an older version
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+An older dzo does not know the units of a newer one. Before you install a version older than 0.13.0:
+
+#. End the :ref:`maintenance <maintenance>` of all servers: ``dzo start --all``. The older dzo cannot end it, and
+   systemd does not start a server in maintenance. If a server must stay down, stop it again with the older version.
+#. Install the older version.
+#. Run ``dzo units sync --deploy '*'`` as ``dayz``. It writes all units again, with the updates that wait. The updates
+   load at the next start of each server. ``--deploy`` is necessary: without it, a server with a waiting update keeps its
+   unit. That unit has an option that the older dzo refuses. Then the server does not start.
+
+After that, ``systemctl --user --failed`` lists ``dzo-watchdog.timer`` as failed until you run
+``systemctl --user reset-failed``, and the files ``dzo-<name>.service.d/10-dzo-maintenance.conf`` that stay have no effect.
 
 Log in to Steam
 ---------------

@@ -27,6 +27,7 @@ import (
 	"github.com/bzed/dayz-server-operator/internal/apiclient"
 	"github.com/bzed/dayz-server-operator/internal/auth"
 	"github.com/bzed/dayz-server-operator/internal/geoip/geoiptest"
+	"github.com/bzed/dayz-server-operator/internal/jobs"
 	"github.com/bzed/dayz-server-operator/internal/moderation"
 )
 
@@ -238,6 +239,46 @@ func demoStructures(now time.Time) baseStructures {
 	}
 }
 
+// demoAnnounce is the countdown that the servers are configured with.
+var demoAnnounce = jobs.Timeline{Minutes: 30, Lock: 7, Kick: 3, Text: "Restart"}
+
+// demoNext is the next scheduled restart, on a full hour.
+func demoNext(now time.Time) time.Time { return now.Truncate(time.Hour).Add(2 * time.Hour) }
+
+// demoCountdown is a server that counts down to a restart for two mod updates.
+func demoCountdown(now time.Time) jobs.State {
+	next, mods := demoNext(now), []string{"Better Lanterns", "Quiet Rivers"}
+	began := now.Add(-3*time.Minute - 20*time.Second)
+	at := func(minutes int) time.Time { return began.Add(time.Duration(minutes) * time.Minute) }
+	return jobs.State{
+		Server: "active", Announce: demoAnnounce, Next: &next, Waiting: mods, Last: &demoHistory(now)[0],
+		Job: &jobs.Record{
+			Request: jobs.Request{ID: "9f2c41d07be6a835", Instance: demoInst, Kind: jobs.KindRestart, Reason: jobs.ReasonUpdate, Mods: mods,
+				Source: "cli", Timeline: jobs.Timeline{Minutes: 15, Lock: 6, Kick: 2, Text: "Update of the mods"}},
+			Began: began, LockAt: at(9), KickAt: at(13), DownAt: at(15), Phase: jobs.PhaseAnnouncing, Updated: began,
+		},
+	}
+}
+
+// demoWaiting is a server whose mod update waits for the scheduled restart.
+func demoWaiting(now time.Time) jobs.State {
+	next := demoNext(now)
+	return jobs.State{Server: "active", Announce: demoAnnounce, Next: &next, Waiting: []string{"Quiet Rivers"}, WaitingAt: &next}
+}
+
+// demoHistory is what the overview lists under "Last restarts".
+func demoHistory(now time.Time) []jobs.Entry {
+	at := func(days, hour, minute int) time.Time {
+		return time.Date(now.Year(), now.Month(), now.Day()-days, hour, minute, 12, 0, now.Location())
+	}
+	return []jobs.Entry{
+		{Time: at(1, 22, 1), Kind: jobs.KindRestart, Reason: jobs.ReasonScheduled, Result: jobs.PhaseDone, Seconds: 1892},
+		{Time: at(1, 17, 40), Kind: jobs.KindRestart, Reason: jobs.ReasonManual, Actor: "jonas", Result: jobs.PhaseCancelled, EndedBy: "mara", Seconds: 312},
+		{Time: at(1, 10, 1), Kind: jobs.KindRestart, Reason: jobs.ReasonUpdate, Mods: []string{"Sawmill Tools"}, Result: jobs.PhaseDone, Seconds: 988},
+		{Time: at(2, 22, 1), Kind: jobs.KindRestart, Reason: jobs.ReasonScheduled, Result: jobs.PhaseDone, Seconds: 1890},
+	}
+}
+
 // demoEnv is the invented installation "home" with three instances and an admin called mara logged in.
 func demoEnv(t *testing.T) (url string) {
 	t.Helper()
@@ -253,14 +294,15 @@ func demoEnv(t *testing.T) (url string) {
 	apiSrv.GeoIP = geoiptest.Legacy(t, map[string]string{"198.51.100.0/24": "DE", "203.0.113.0/24": "CZ", "192.0.2.0/24": "SE"})
 	apiSrv.TilesDir = os.Getenv("DZO_SCREENSHOT_TILES")
 
-	restart := now.Add(107 * time.Minute)
+	apiSrv.Control = webControl{history: demoHistory(now)}
 	main := hubs.Add(admin.NewHub(demoInst))
-	main.NextRestart = func(time.Time) time.Time { return restart }
+	main.SetRestart(demoCountdown(now))
 	demoFeed(t, filepath.Join(dir, "feed.jsonl"), now)
 	require.NoError(t, main.UseFeedLog(&admin.FeedLog{Path: filepath.Join(dir, "feed.jsonl")}))
 	livonia := hubs.Add(admin.NewHub("livonia"))
-	livonia.NextRestart = func(time.Time) time.Time { return restart.Add(time.Hour) }
-	hubs.Add(admin.NewHub("sakhal-test"))
+	livonia.SetRestart(demoWaiting(now))
+	hubs.Add(admin.NewHub("sakhal-test")).SetRestart(jobs.State{Server: "inactive", Announce: demoAnnounce,
+		Maintenance: &jobs.Mark{Since: now.Add(-47 * time.Minute), By: "mara", StartAfterReboot: true}})
 
 	first := demoSync(t)
 	hello := first
@@ -373,11 +415,16 @@ func TestScreenshots(t *testing.T) {
 	}
 	p := demoPlayers
 
-	b.run(t, size(1200, 400))
-	open("/", "table.rows")
+	b.run(t, size(1200, 650))
+	open("/", "#restart-livonia")
 	b.shoot(t, "dashboard", "", 0)
+	b.clickUntil(t, "#restart-livonia", func() bool { return b.count("#ctl[open] .cdform") == 1 })
+	b.shoot(t, "restart-form", "", 0)
 
 	b.run(t, size(1200, 900))
+	open(demoBase, "#rhist summary")
+	b.clickUntil(t, "#rhist summary", func() bool { return b.count("#rhist[open]") == 1 })
+	b.shoot(t, "restarts", "section:has(#rhist)", 0)
 	open(demoBase, "#player-"+p[0].id()+" button[data-rowpanel]")
 	b.run(t, chromedp.WaitVisible("a[href*='label=']", chromedp.ByQuery))
 	b.shoot(t, "vehicles", "section:has([hx-get$='/vehicles'])", 0)

@@ -321,7 +321,7 @@ func newModRefreshCmd() *cobra.Command {
 		Short: "Wipe steamcmd's state for mods and download them again as new generations",
 		Long: "For a broken or incomplete download, or a bad steamcmd cache. Downloads again even when " +
 			"Steam's time_updated is unchanged and stores the result as a new generation; the old one stays " +
-			"until nothing uses it. Servers switch at their next restart.",
+			"until nothing uses it. Servers switch at the next dzo restart or dzo start.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !force {
 				return errors.New("refresh downloads again regardless of Steam's version: pass --force")

@@ -5,11 +5,13 @@ package web
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -21,13 +23,42 @@ import (
 )
 
 type backendView struct {
-	Name      string
-	Info      *api.Info
-	Instances []admin.Status
-	Err       string
+	Name              string
+	Info              *api.Info
+	Instances         []serverRow
+	Err               string
+	StopAll, StartAll bool // the person can do it, and it makes sense now
+}
+
+// serverRow is a server on the dashboard.
+type serverRow struct {
+	admin.Status
+	Line restartView // what the status says about the restarts
+}
+
+// serversView is the part of the dashboard that is refreshed.
+type serversView struct {
+	Backends []backendView
+	Now      time.Time
 }
 
 func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
+	s.render(w, "dashboard", s.page(r, "Dashboard", "", "", "dashboard", s.serversOf(r)))
+}
+
+// servers answers with the part of the dashboard that is refreshed. A page keeps what it shows when the API
+// does not answer, so that is an error here.
+func (s *Server) servers(w http.ResponseWriter, r *http.Request) {
+	v, code := s.serversOf(r), http.StatusOK
+	for _, b := range v.Backends {
+		if b.Err != "" {
+			code = http.StatusBadGateway
+		}
+	}
+	s.renderCode(w, code, "servers", v)
+}
+
+func (s *Server) serversOf(r *http.Request) serversView {
 	var views []backendView
 	for _, b := range s.backends {
 		v := backendView{Name: b.Name}
@@ -36,13 +67,22 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 			v.Err = err.Error()
 		} else {
 			v.Info = &info
-			if v.Instances, err = c.Instances(r.Context()); err != nil {
+			servers, err := c.Instances(r.Context())
+			if err != nil {
 				v.Err = err.Error()
+			}
+			all := holds(r, api.PermServerControlAll)
+			for _, st := range servers {
+				callMe(infoOf(r), st.Restart)
+				row := serverRow{st, s.lineFor(r, b.Name, st)}
+				v.Instances = append(v.Instances, row)
+				v.StopAll = v.StopAll || all && st.Restart != nil
+				v.StartAll = v.StartAll || all && row.Line.Controls != nil && row.Line.Controls.Maintenance
 			}
 		}
 		views = append(views, v)
 	}
-	s.render(w, "dashboard", s.page(r, "Dashboard", "", "", "dashboard", views))
+	return serversView{Backends: views, Now: s.now()}
 }
 
 // target resolves the backend and instance of a request, or answers 404.
@@ -64,6 +104,7 @@ type instView struct {
 	Expansion         bool // the mod reports Expansion: its notification types are offered
 	Rcon              bool // the broadcast form may use RCon say
 	Bases             bool // the role sees the operator markers: the page shows the base list
+	Restarts          restartsView
 }
 
 func (s *Server) instance(w http.ResponseWriter, r *http.Request) {
@@ -75,12 +116,15 @@ func (s *Server) instance(w http.ResponseWriter, r *http.Request) {
 	var err error
 	if v.Status, err = c.Status(r.Context(), inst); err != nil {
 		v.Err = err.Error()
+	} else {
+		callMe(infoOf(r), v.Status.Restart)
+		v.Restarts = s.restartsOf(r, c, b.Name, v.Status)
 	}
 	v.Role, v.Can = roleOn(infoOf(r), inst), canOn(r, inst)
 	v.Expansion, v.Rcon = v.Status.Hello.Has("expansion"), true
 	v.Bases = v.Role.Rank() >= api.RoleOperator.Rank()
 	pg := s.page(r, inst, b.Name, inst, "overview", v)
-	pg.setFacts(v.Status, err)
+	s.setFacts(&pg, r, v.Status, err)
 	s.render(w, "instance", pg)
 }
 
@@ -435,7 +479,7 @@ func (s *Server) mapPage(w http.ResponseWriter, r *http.Request) {
 	}
 	v.Role = roleOn(infoOf(r), inst)
 	pg := s.page(r, inst+" map", b.Name, inst, "map", v)
-	pg.setFacts(st, err)
+	s.setFacts(&pg, r, st, err)
 	pg.Class = "map"
 	s.render(w, "map", pg)
 }
@@ -471,25 +515,33 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	only := r.URL.Query().Get("only")
-	if only != "" && only != "feed" {
-		http.Error(w, "only must be feed", http.StatusBadRequest)
+	kinds, err := api.StreamKinds(only)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Accel-Buffering", "no")
 	started := false
-	if only != "" {
-		// A feed stream has no snapshot to start with: open it now, so the browser knows it is connected.
-		started = true
-		w.WriteHeader(http.StatusOK)
-		fl.Flush()
+	relay := func(only string) error {
+		if only == "feed" {
+			// A feed stream has no snapshot to start with: open it now, so the browser knows it is connected.
+			started = true
+			w.WriteHeader(http.StatusOK)
+			fl.Flush()
+		}
+		return c.StreamOnly(r.Context(), inst, only, func(kind string, data json.RawMessage) {
+			started = true
+			_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", kind, data)
+			fl.Flush()
+		})
 	}
-	err := c.StreamOnly(r.Context(), inst, only, func(kind string, data json.RawMessage) {
-		started = true
-		_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", kind, data)
-		fl.Flush()
-	})
+	err = relay(only)
+	var refused *apiclient.Error
+	if errors.As(err, &refused) && refused.Status == http.StatusBadRequest && slices.Contains(kinds, "feed") && !started {
+		err = relay("feed") // an older dzo serve has no status beside the feed
+	}
 	if err != nil && !started {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 	}
@@ -497,8 +549,10 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 
 // ---- actions ----
 
+// flash is the answer to an action. It is an error unless it is OK or Open.
 type flash struct {
 	OK   bool
+	Open bool // it is not known what came of it
 	Text string
 }
 
@@ -675,10 +729,11 @@ func (s *Server) flag(w http.ResponseWriter, r *http.Request) {
 
 // setFacts fills the instance bar from an instance's status; without one (the request failed) the bar has the
 // name and the tabs only.
-func (p *page) setFacts(st admin.Status, err error) {
+func (s *Server) setFacts(p *page, r *http.Request, st admin.Status, err error) {
 	if err != nil {
 		return
 	}
-	f := factsOf(st, p.Now)
-	p.Facts = &f
+	callMe(infoOf(r), st.Restart)
+	f, v := factsOf(st, p.Now), s.lineFor(r, p.Backend, st)
+	p.Facts, p.Restart = &f, &v
 }

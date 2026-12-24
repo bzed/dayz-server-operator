@@ -66,6 +66,7 @@ type Server struct {
 	tmpl     *template.Template
 	navc     navCache
 	now      func() time.Time // the clock, replaced by tests
+	pollWait time.Duration    // default pollWait; tests shorten it
 
 	infos       infoCache
 	webURLCache atomic.Pointer[webURLInfo]
@@ -77,7 +78,7 @@ func New(b *Backend, opts Options) (*Server, error) {
 	if b == nil {
 		return nil, fmt.Errorf("web: no backend configured")
 	}
-	t, err := template.New("").Funcs(template.FuncMap{"pct": pct, "deref": func(f *float64) float64 { return *f }, "join": strings.Join, "expiry": moderation.FormatExpiry, "facts": factsOf, "day": func(t time.Time) string { return t.UTC().Format("2006-01-02") }, "stamp": func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04") }, "ago": ago, "neverDrivenKey": neverDrivenKey, "mapLink": mapLink, "playerMapLink": playerMapLink, "hours": hours, "basewho": baseWho, "basestate": baseState, "basemap": baseMap, "baseconfirm": baseConfirm,
+	t, err := template.New("").Funcs(template.FuncMap{"pct": pct, "deref": func(f *float64) float64 { return *f }, "join": strings.Join, "expiry": moderation.FormatExpiry, "facts": factsOf, "upper": upperFirst, "day": func(t time.Time) string { return t.UTC().Format("2006-01-02") }, "stamp": func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04") }, "ago": ago, "neverDrivenKey": neverDrivenKey, "mapLink": mapLink, "playerMapLink": playerMapLink, "hours": hours, "basewho": baseWho, "basestate": baseState, "basemap": baseMap, "baseconfirm": baseConfirm,
 		"path": url.PathEscape}).ParseFS(templateFS, "templates/*.html")
 	if err != nil {
 		return nil, err
@@ -95,6 +96,16 @@ func (s *Server) backend(name string) *Backend {
 	}
 	return nil
 }
+
+const (
+	instRoute   = "/b/{backend}/i/{instance}" // the routes of an instance begin with it
+	streamRoute = "GET " + instRoute + "/stream"
+	tilesRoute  = "GET /b/{backend}/tiles/{map}/{rest...}"
+)
+
+// unused are the routes that a page asks for by itself without a header that says so, so they are no use of the
+// session: a stream is open for as long as its page, and the map asks for tiles also when it follows a player.
+var unused = []string{streamRoute, tilesRoute}
 
 // Handler returns the web interface's http.Handler.
 func (s *Server) Handler() http.Handler {
@@ -129,8 +140,9 @@ func (s *Server) Handler() http.Handler {
 	s.accountRoutes(mux)
 	s.usersRoutes(mux)
 	mux.HandleFunc("GET /{$}", s.dashboard)
+	mux.HandleFunc("GET /servers", s.servers)
 
-	const inst = "/b/{backend}/i/{instance}"
+	const inst = instRoute
 	mux.HandleFunc("GET /b/{backend}/audit", s.audit)
 	mux.HandleFunc("GET /b/{backend}/players", s.playersPage)
 	mux.HandleFunc("GET /b/{backend}/players/{steamid}", s.playerPage)
@@ -157,11 +169,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET "+inst+"/vehicles/{id}/panel", s.vehiclePanel)
 	mux.HandleFunc("GET "+inst+"/types", s.typesFragment)
 	mux.HandleFunc("GET "+inst+"/vehicle-types", s.vehicleTypesFragment)
-	mux.HandleFunc("GET /b/{backend}/tiles/{map}/{rest...}", s.tiles)
+	mux.HandleFunc(tilesRoute, s.tiles)
 	mux.HandleFunc("GET "+inst+"/map", s.mapPage)
 	mux.HandleFunc("GET "+inst+"/events", s.eventsPage)
 	mux.HandleFunc("GET "+inst+"/feed", s.feedFragment)
-	mux.HandleFunc("GET "+inst+"/stream", s.stream)
+	mux.HandleFunc(streamRoute, s.stream)
+	mux.HandleFunc("GET "+inst+"/restart/bar", s.restartBar)
+	mux.HandleFunc("GET "+inst+"/restart/full", s.restartFull)
+	s.controlRoutes(mux)
 	mux.HandleFunc("POST "+inst+"/message", s.act(actMessage))
 	mux.HandleFunc("POST "+inst+"/players/{steamid}/message", s.act(actMessage))
 	mux.HandleFunc("POST "+inst+"/players/{steamid}/teleport", s.act(actTeleport))
@@ -247,6 +262,7 @@ type page struct {
 	Home       string       // the backend the Bans and Audit log links go to
 	Now        time.Time    // when the page was made, for the facts
 	Facts      *factsView   // the facts of Instance, in the instance bar
+	Restart    *restartView // its restarts, beside them
 	HasPlayers bool         // the player database is served: the header links it
 	UserName   string       // the person logged in, for the header
 	CanUsers   bool         // the person may manage people: the header links the users page

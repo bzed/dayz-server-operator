@@ -202,7 +202,7 @@ func TestInfoReportsRolesPerInstance(t *testing.T) {
 	_, b = w.as("GET", "/api/v1", w.webToken(RoleAdmin), star, "")
 	info = Info{}
 	require.NoError(t, json.Unmarshal(b, &info))
-	assert.ElementsMatch(t, []string{PermAuditView, PermBanGlobal, PermBanRevokeAny, PermUsersManage}, info.User.Installation)
+	assert.ElementsMatch(t, []string{PermAuditView, PermBanGlobal, PermBanRevokeAny, PermUsersManage, PermServerControlAll, PermConfigApply}, info.User.Installation)
 
 	_, b = w.do("GET", "/api/v1", w.token(RoleOperator, nil, false), "")
 	info = Info{}

@@ -12,7 +12,9 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/bzed/dayz-server-operator/internal/backup"
+	"github.com/bzed/dayz-server-operator/internal/config"
 	"github.com/bzed/dayz-server-operator/internal/instance"
+	"github.com/bzed/dayz-server-operator/internal/resolve"
 )
 
 // backupFor resolves an instance and checks that it can be backed up.
@@ -21,6 +23,10 @@ func backupFor(configPath, name string) (*backup.Manager, error) {
 	if err != nil {
 		return nil, err
 	}
+	return backupOf(cfg, inst)
+}
+
+func backupOf(cfg *config.Config, inst *resolve.Instance) (*backup.Manager, error) {
 	if err := backup.Check(cfg, inst); err != nil {
 		return nil, err
 	}
@@ -252,7 +258,15 @@ func newRestoreCmd() *cobra.Command {
 			"for example mpmissions/<map>/storage_1.",
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			m, err := backupFor(configPath, args[0])
+			cfg, inst, err := loadInstance(configPath, args[0])
+			if err != nil {
+				return err
+			}
+			l := launcherOf(cmd, cfg, configPath)
+			if err := refuseWhileBusy(cmd.Context(), l, args[0]); err != nil {
+				return err
+			}
+			m, err := backupOf(cfg, inst)
 			if err != nil {
 				return err
 			}
@@ -260,7 +274,11 @@ func newRestoreCmd() *cobra.Command {
 			o := backup.RestoreOptions{
 				Path: path,
 				Stop: func(ctx context.Context) error {
-					wasActive, _ = lc.IsActive(ctx, args[0])
+					running, err := lc.IsRunning(ctx, args[0])
+					if err != nil {
+						return err
+					}
+					wasActive = running
 					if !wasActive {
 						return nil
 					}
@@ -269,6 +287,9 @@ func newRestoreCmd() *cobra.Command {
 				Start: func(ctx context.Context) error {
 					if !wasActive {
 						return nil // it was stopped: leave it stopped
+					}
+					if err := endMaintenance(cmd, l, args[0]); err != nil {
+						return err
 					}
 					return lc.Start(ctx, args[0])
 				},

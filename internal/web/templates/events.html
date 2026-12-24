@@ -7,7 +7,7 @@
   {{range .Groups}}<label><input type="checkbox" data-group="{{.ID}}" checked>{{.Label}}</label>{{end}}
 </div>
 <div class="evwrap">
-  <ol id="evlog" class="evlog" data-feed="/b/{{.Backend}}/i/{{.Instance}}/feed" data-stream="/b/{{.Backend}}/i/{{.Instance}}/stream?only=feed" data-last="{{.Last}}">{{template "feedrows" .}}</ol>
+  <ol id="evlog" class="evlog" data-feed="/b/{{.Backend}}/i/{{.Instance}}/feed" data-stream="/b/{{.Backend}}/i/{{.Instance}}/stream?only=feed,status" data-last="{{.Last}}">{{template "feedrows" .}}</ol>
   <button id="evnew" class="evnew" type="button" hidden><i class="fa fa-arrow-down" aria-hidden="true"></i>new events</button>
   <span id="evconn" class="conn">connection lost, retrying</span>
 </div>

@@ -29,7 +29,7 @@ find their ports taken. Stop the unit first (``systemctl --user stop dzo-web``)
 if you want to run one in the foreground, for example to see its output.
 
 .. figure:: images/dashboard.webp
-   :alt: The dashboard with three instances
+   :alt: The dashboard with three instances: one counts down to a restart, one has a mod update that waits, one is in maintenance
 
    The dashboard. The players, names and addresses in all screenshots are invented.
 
@@ -194,7 +194,12 @@ one the administrator gave them, so they can also log in without Steam; the seco
 step stays.
 
 **Sessions.** A session ends after ``serve.login.session_idle_hours`` (default 12) without a request, and
-after ``serve.login.session_max_days`` (default 7) at the latest. Logging out, ``dzo user reset``, disabling a
+after ``serve.login.session_max_days`` (default 7) at the latest. Only what you do counts as a request. A page that
+refreshes itself, or a map that stays open or that you move, does not keep the session. So a page that is only
+left open, for example a map on a wall display, ends at the login page after ``session_idle_hours``. For such a
+display, set a higher number. ``session_max_days`` still applies. If dzo cannot write the last use of a session, for
+example because the disk is full, the web goes on. The log of ``dzo serve`` says so once, and the session can end
+too early. Logging out, ``dzo user reset``, disabling a
 person and removing their last grant end it at once. Changing or removing the password also ends it,
 and so does removing a second factor (an authenticator app or a
 passkey). That works in the browser or with ``dzo user
@@ -271,10 +276,15 @@ is the lower of the person's grant and the role of the web token. The roles are:
      - also broadcast, teleport, heal, fix gear and kill players, spawn items and vehicles, repair, flip, move and delete
        vehicles, uncover covered vehicles, unlock and unregister the key of Expansion vehicles, raise flags and charge codelocks,
        edit Expansion territories, groups and factions, give long and IP
-       bans, and see the address a player is connected from
+       bans, and see the address a player is connected from. Restart, stop and start the server, cancel a countdown,
+       and change whether a server in maintenance starts after a reboot (``server.control``)
    * - ``admin``
      - everything, including destroying a base, the audit log, the people page, global bans, the history of IP
-       addresses and markers that are admin-only
+       addresses and markers that are admin-only. An admin on every instance (``*``) can also stop and start all
+       servers together (``server.control_all``)
+
+A person or a token that has the role ``operator`` or ``admin`` already gets the new permissions with the update to this
+version. The buttons are described in :ref:`web-restart-buttons`, the routes of the API in :ref:`control-routes`.
 
 Finding your way
 ----------------
@@ -284,9 +294,185 @@ the installation's instances, with a dot for the connection state of the mod. Es
 outside closes it. The header also has the links **Players**, **Bans**,
 **Audit log**, **People** (admins on every instance only) and **docs**, and your account. Pages of an
 instance (**Overview**, **Map**, **Events**) share an *instance bar* under the header. It shows the
-instance's name, its live facts and the three tabs, and the current tab is underlined. When the
+instance's name, its live facts, the restarts (see :ref:`web-restarts`) and the three tabs. The current tab is
+underlined. When the
 installation cannot be reached, the switcher marks it ``unreachable``; the page still works.
 The list in the switcher is kept for 15 seconds.
+
+.. _web-restarts:
+
+Restarts
+--------
+
+The dashboard, the overview and the instance bar show what ``dzo serve`` knows about the restarts of a server.
+It does not matter who or what started a restart :ref:`job <jobs>`: the schedule, an update, a person or the command
+line. For a restart that is not a job, for example ``dzo instance restart``, the page shows only the state of the server,
+without a countdown or a reason. A crash also gets an entry in the history.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 35 65
+
+   * - Text
+     - Meaning
+   * - ``Next restart 20:00``, ``Scheduled``
+     - The next restart of the ``restarts.schedule``. The time comes from systemd.
+   * - ``Restart 18:00, in 12 min``
+     - A countdown runs. The reason is beside it, for example ``Mod update: RevGuns, VPP`` or ``By anna``. A stop
+       looks the same and starts with ``Stop``.
+   * - ``Checking the configuration``, ``Stopping``, ``Installing 2 mod updates``, ``Starting``
+     - The step that runs now.
+   * - ``In maintenance since 15:02``
+     - A person stopped the server. It stays off until a person starts it, or until a reboot of the host if
+       **Start again after a host reboot** is on (see :ref:`maintenance <maintenance>`).
+   * - ``Server is down``
+     - The server does not run, and it is not in maintenance. ``The state of its restart cannot be read`` beside it
+       means that a restart can be the reason: ``dzo serve`` cannot read the record of the last job.
+   * - ``No restart scheduled``
+     - The instance has no schedule, and no restart runs.
+   * - ``Restart time unknown``
+     - ``dzo serve`` cannot find out the time. The text beside it gives the cause, for example
+       ``Systemd does not answer``.
+
+The dashboard and the overview also show these parts:
+
+* **The countdown line.** The filled part of the line is over. The mark with the name above the line is the time when
+  the server is locked. The mark with the name below the line is the time when the players are kicked. If both are at
+  the same time, there is one mark. The end of the line is the restart. A countdown of 0 minutes has no line.
+* **The mod updates that wait**, for example ``2 mod updates waiting, install at 20:00``. The next restart job or
+  start job installs them (see :ref:`jobs`). The overview also lists the mods. If the update check does not restart the server for them, the
+  overview gives the reason.
+* **The last failure**, in red, for example ``The restart failed``. It stays until a later restart, stop or start.
+  The page shows the error only with the ``operator`` role. All details are on the host, in the log of the last
+  :ref:`job <jobs>`, ``<paths.db>/jobs/<name>.log``. If the job ended before it began its work, look at
+  ``journalctl --user -u dzo-job@<name>``.
+
+The overview also has the list **Last restarts**. Open it to see the last ten entries of the restart history: the
+restarts, stops and starts that were :ref:`jobs <jobs>`, and the crashes, with the time, the reason and the result.
+
+.. figure:: images/restarts.webp
+   :alt: The restarts of an instance: a countdown with the times of the lock and the kick, and the list of the last restarts
+
+   The restarts of an instance on its overview, with an update restart that counts down.
+
+The instance bar shows the time and a short reason in one line. On a narrow screen the reason is cut, but the time is
+always complete. Hold the pointer over the reason to see all of it.
+
+The times are in the time zone of the host of the server. A date or ``tomorrow`` is added when the time is not
+today. Hold the pointer over a time to see it in the time zone of your browser.
+
+The texts refresh themselves. You do not have to reload the page. The dashboard and the overview ask for them every 5
+seconds. The instance bar asks every 15 seconds. On the map and the events page, the live connection also tells the
+bar about a change at once. The minutes count down in the browser. A hidden browser tab does not ask, and it refreshes
+when you show it again. A refresh keeps the keyboard focus and a text that you selected. If a refresh fails, or if
+there is no answer within 10 seconds, the page keeps the last text and marks it as ``not current``. If the live
+connection breaks, the page opens it again. It waits 5 seconds first, and up to a minute when it fails again.
+
+A role below ``operator`` does not see who did something: the pages show ``an admin``. Others see the name. For a
+person who used the web interface this is their display name (``dzo user grant ... --name``). Without a display name it
+is the newest name that they had in the game, from the player database. A person who has neither is shown with their
+Steam ID, because the username is a login name. For what you did yourself, the page then shows your username. A new
+name shows after a minute at most.
+
+An older ``dzo serve`` reports only the time of the next restart. The pages then show only this time, without
+buttons.
+
+.. _web-restart-buttons:
+
+Restart, stop and start a server
+--------------------------------
+
+The dashboard and the overview have buttons beside the restarts of a server. They need the ``operator`` role on that
+instance. The buttons that you see depend on what the server does now:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 35 65
+
+   * - The server
+     - Buttons
+   * - runs
+     - **Restart...** and **Stop...**
+   * - runs, with a countdown
+     - **Cancel** and **Stop...**. The stop replaces the restart or the stop that counts down.
+   * - restarts or starts
+     - **Stop...**. The stop replaces the restart. You cannot cancel after the end of the countdown.
+   * - stops
+     - none
+   * - is in maintenance
+     - **Start**, and the checkbox **Start again after a host reboot**
+   * - is down
+     - **Start**
+
+**Restart...** and **Stop...** open a form:
+
+.. figure:: images/restart-form.webp
+   :alt: The restart form with the countdown, the lock, the kick and the message to the players
+
+   The form of a restart.
+
+* **Countdown**, **Lock** and **Kick** are minutes before the server goes down. From the lock on, nobody can join. At
+  the kick, the players have to leave. The form starts with the numbers of ``restarts.announce`` of the instance
+  (:doc:`configuration`). They must be whole numbers, and ``1440 >= countdown >= lock >= kick >= 0`` must be true. The
+  form does not accept a countdown of 0 minutes. Use **Restart now** or **Stop now** for that.
+* **Message to the players** is one line of at most 400 bytes. dzo sends it as you write it. A restart
+  starts with ``restarts.announce.text``. A stop starts without a message, because the configured one speaks of a
+  restart. If the field is empty, the players see ``Server restart`` or ``Server
+  shutdown`` with the time that is left.
+* **Start again after a host reboot** is only in the form of a stop, and it is on. If you clear it, the server stays down
+  also after a reboot of the host.
+
+If the configuration of the server has an error, dzo does not know the configured countdown. The form then says so, and
+you must fill in the numbers.
+
+**Restart now** and **Stop now** have no countdown and ignore the numbers. The browser asks first. The question names
+the players who are online, at most ten of them. An open form refreshes the names every 15 seconds. If the mod is not
+connected, the question says that it is not known who is online. ``The list of players online is not
+current`` below the buttons means that the last refresh failed: the names can be old.
+
+**Cancel** ends the countdown at once and does not ask. The instance bar has this button too, so that you can cancel from
+the map and the events page. It cancels only the countdown that the page shows. If another countdown runs in the
+meantime, the answer is an error, and nothing is cancelled.
+
+**Start** installs the updates that wait and starts the server. It ends the maintenance. It does not ask.
+
+The answer shows at the top of the page and goes away after some seconds. If dzo refuses a form, the form stays open
+with your input and shows the reason. The buttons are disabled until the answer is there, which can take half a minute.
+
+The colour at the edge of the answer is green for success and red for an error. Yellow means that the outcome is open:
+dzo did not see the end of the action in time, or there was no answer, for example because a connection or a reverse proxy
+failed. The action can still take effect. Look at the state of the server before you try again. When dzo
+goes on with the action, the form closes. When there was no answer, the form stays open with your input.
+
+Stop all servers and start all servers
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+These buttons are on the dashboard, beside the name of the installation. They need the ``admin`` role on every instance
+(``*``).
+
+**Stop all...** opens a page. It lists every server with its state, the number of its players and what the stop does to
+it. The form below the list has one countdown for all servers. It starts with the ``restarts.announce`` of
+``site.yaml``. After you send it, the page shows the result for each server. The title says how many servers had an
+error and for how many the outcome is open. An error on one server does not stop the others. A server that is in
+maintenance already keeps its time, person and message (see :ref:`maintenance <maintenance>`).
+
+**Start all** shows only when a server is in maintenance. It starts all servers that do not run, one after another.
+This includes a server that is down without maintenance.
+
+.. _web-config-notice:
+
+Changed configuration
+~~~~~~~~~~~~~~~~~~~~~
+
+The dashboard shows a notice when a person changed the site repository and did not apply the change. It lists the files
+and units that differ. You see only the files of the instances that you may see, and ``and others`` or ``files of other
+servers`` stands for the rest. If the configuration has an error, the notice shows it. How much of
+the error you see depends on your role (see :ref:`config-routes`).
+
+**Apply** needs the ``admin`` role on every instance (``*``). It does the same as ``dzo units sync`` on the host: it
+writes the units and the timers, and ``dzo serve`` reads the configuration again. It does not restart a server. You
+cannot apply a configuration that has an error. If an apply fails, the notice shows its output (see
+:ref:`config-routes`). The notice refreshes itself and goes away when nothing is left to apply.
 
 Pages
 -----
@@ -294,14 +480,15 @@ Pages
 Dashboard
    The instances of the installation. The page shows the dzo-admin connection state, the world,
    the in-game time (sun or moon) and the players online. It also shows the vehicles, how long the
-   game server has been up and the version of the dzo-admin mod. It also shows the time to the next
-   scheduled restart (``now`` when it is overdue). An instance whose mod is
-   not connected shows the schedule only. On a phone the table keeps the
-   instance, the state, the players and the next restart. The
-   map icon after an instance's name opens its map.
+   game server has been up and the version of the dzo-admin mod. A second line below each instance shows its
+   restarts: the time, the reason, the countdown and the mod updates that wait (see :ref:`web-restarts`). It also
+   shows them when the mod is not connected. The page refreshes itself every 5 seconds. On a phone the table keeps
+   the instance, the state, the players and the restarts. The
+   map icon after an instance's name opens its map. The buttons for the restarts are described in
+   :ref:`web-restart-buttons`, the notice above the table in :ref:`web-config-notice`.
 
 Instance
-   The page shows three things. Broadcast message is one: you can send to everyone, by chat colour,
+   The page starts with the restarts of the server (see :ref:`web-restarts`) and their buttons. Below them it shows three things. Broadcast message is one: you can send to everyone, by chat colour,
    on screen or with RCon ``say``. When ``dzo-admin`` reports DayZ Expansion, you can also send it
    as an Expansion notification of a type you pick, with an optional title and duration. The player
    list (refreshed every 5 seconds) is another: it has a panel of actions per player. The actions
@@ -661,11 +848,12 @@ Live map
    reports. The marker layers include the rebuilt houses and wells with the time until decay wears
    them down. They also include an active sandstorm as a thin sand-coloured wash. A player's icon
    goes from red to green with the player's health (a thick red ring: unconscious, dashed: dead).
-   The instance bar is also on the overview and the events page, as a snapshot there. It shows the
+   The instance bar shows the
    in-game time (with a sun or moon), the players online and the uptime (since ``dzo serve`` last
-   saw the mod start). If the instance has a ``restarts.schedule``, it also shows the time to the
-   next scheduled restart. The bar sits on the map's satellite imagery if you built it (see
-   :doc:`admin-map`). The map always fits the window and zooms in to a few
+   saw the mod start). These facts are live on the map. On the overview and the events page they are from the
+   moment when the page opened. The restarts in the bar are live on all three pages (see :ref:`web-restarts`).
+   The map shows satellite imagery if you built it (see
+   :doc:`admin-map`). It always fits the window and zooms in to a few
    pixels per metre; ``Fit`` shows the whole world again. Icons sit exactly on
    their position. **Drag a player's icon** and drop it to teleport the player
    there. The icon stays under the pointer and at the drop point until you answer (see

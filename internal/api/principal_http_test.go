@@ -5,6 +5,7 @@ package api
 
 import (
 	"encoding/json"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -100,6 +101,56 @@ func TestSessionExpired401(t *testing.T) {
 	other := w.login(steamB, g("*", RoleAdmin))
 	code, _ = w.as("GET", "/api/v1", tok, other, "")
 	assert.Equal(t, 200, code, "serve.login.session_idle_hours is honoured")
+}
+
+// What a page asks for by itself does not keep a session alive, a person who does something does.
+func TestPollsDoNotKeepASession(t *testing.T) {
+	w := newWebEnv(t)
+	tok := w.webToken(RoleAdmin)
+	for _, tc := range []struct {
+		name string
+		hdr  []string
+		want int
+	}{{"poll", []string{"X-Dzo-Poll", "1"}, 401}, {"person", nil, 200}} {
+		session := w.login(steamA, g("*", RoleAdmin))
+		for _, hour := range []time.Duration{0, 5, 10} {
+			w.srv.now = func() time.Time { return banNow.Add(hour * time.Hour) }
+			code, _ := w.as("GET", "/api/v1/instances/alpha", tok, session, "", tc.hdr...)
+			require.Equal(t, 200, code, "%s after %d hours", tc.name, hour)
+		}
+		w.srv.now = func() time.Time { return banNow.Add(15 * time.Hour) }
+		code, _ := w.as("GET", "/api/v1", tok, session, "", tc.hdr...)
+		assert.Equal(t, tc.want, code, tc.name)
+	}
+}
+
+// A stream that stays open is no use of the session either: it ends with it.
+func TestAStreamDoesNotKeepASession(t *testing.T) {
+	w := newWebEnv(t)
+	w.srv.Recheck = 5 * time.Millisecond
+	var hours atomic.Int64
+	w.srv.now = func() time.Time { return banNow.Add(time.Duration(hours.Load()) * time.Hour) }
+	session := w.login(steamA, g("*", RoleAdmin))
+	_, events := openStream(t, w.ts.URL+"/api/v1/instances/alpha/stream?only=status", w.webToken(RoleAdmin), "X-Dzo-Session", session, "X-Dzo-Poll", "1")
+	require.Equal(t, "status", nextEvent(t, events).kind)
+	hours.Store(11)
+	require.Never(t, func() bool {
+		select {
+		case _, open := <-events:
+			return !open
+		default:
+			return false
+		}
+	}, 100*time.Millisecond, 10*time.Millisecond, "not idle for long enough")
+	hours.Store(13)
+	require.Eventually(t, func() bool {
+		select {
+		case _, open := <-events:
+			return !open
+		default:
+			return false
+		}
+	}, 10*time.Second, 5*time.Millisecond)
 }
 
 func TestDisabledPerson403(t *testing.T) {

@@ -32,6 +32,7 @@ import (
 	"github.com/bzed/dayz-server-operator/internal/serve"
 	"github.com/bzed/dayz-server-operator/internal/servermods"
 	"github.com/bzed/dayz-server-operator/internal/site"
+	"github.com/bzed/dayz-server-operator/internal/units"
 )
 
 // newInstanceCmd wires the lifecycle operations internal/instance
@@ -45,7 +46,7 @@ func newInstanceCmd() *cobra.Command {
 		Use:   "instance",
 		Short: "Instance lifecycle: create, start, stop and restart, and the guard against restart loops",
 	}
-	cmd.AddCommand(newInstanceCreateCmd(), newInstanceApplyCmd(), newInstanceRemoveCmd(), newInstanceCloneCmd(), newInstanceUpgradeCmd(), newInstanceModsCmd(), newInstanceShowCmd(), newInstanceRenderCmd(), newInstanceStartCmd(), newInstanceStopCmd(), newInstanceRestartCmd(), newInstanceShutdownCmd(), newInstanceHookCmd(), newInstanceAckFailureCmd(), newInstanceSuperviseCmd())
+	cmd.AddCommand(newInstanceCreateCmd(), newInstanceApplyCmd(), newInstanceRemoveCmd(), newInstanceCloneCmd(), newInstanceUpgradeCmd(), newInstanceModsCmd(), newInstanceShowCmd(), newInstanceRenderCmd(), newInstanceStartCmd(), newInstanceStopCmd(), newInstanceRestartCmd(), newInstanceShutdownCmd(), newInstanceHookCmd(), newInstanceAckFailureCmd(), newInstanceSuperviseCmd(), newInstanceJobCmd())
 	return cmd
 }
 
@@ -85,6 +86,7 @@ func newInstanceShowCmd() *cobra.Command {
 func newInstanceRenderCmd() *cobra.Command {
 	var configPath string
 	var dryRun, updatePristine bool
+	var generations string
 	cmd := &cobra.Command{
 		Use:   "render <name>",
 		Short: "Update the live mission from the pristine one, in place (--dry-run: only print the plan)",
@@ -94,12 +96,24 @@ func newInstanceRenderCmd() *cobra.Command {
 			if err != nil {
 				return startFailure(cmd, "render", args[0], err)
 			}
-			return startFailure(cmd, "render", args[0], renderInstance(cmd, cfg, inst, dryRun, updatePristine))
+			var starts units.Gens
+			if generations != "" {
+				if starts, err = resolve.ParseGens(generations); err != nil {
+					return startFailure(cmd, "render", args[0], err)
+				}
+			}
+			err = renderInstance(cmd, cfg, inst, dryRun, updatePristine)
+			if err == nil && generations != "" && !dryRun { // last: a failed render starts nothing
+				err = units.RecordRunning(inst, starts)
+			}
+			return startFailure(cmd, "render", args[0], err)
 		},
 	}
 	configFlag(cmd, &configPath)
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "print the apply plan and write nothing to the live mission")
 	cmd.Flags().BoolVar(&updatePristine, "update-pristine", false, "fetch the pristine mission again from git or the installed build before rendering, and print the change report")
+	cmd.Flags().StringVar(&generations, "generations", "", "the unit gives this: the build and the mods of the server that starts now, to record them")
+	_ = cmd.Flags().MarkHidden("generations") // it fails only for an unknown flag
 	return cmd
 }
 
@@ -188,8 +202,9 @@ func renderInstance(cmd *cobra.Command, cfg *config.Config, inst *resolve.Instan
 		// Every render rotates the mod's token (§C13). The mod reads its config once, at
 		// start: rotating it under a running server cuts the server off (HTTP 401 until the
 		// next restart), and a changed config would not apply anyway. The render that starts
-		// the unit (ExecStartPre) runs while the unit is "activating", not "active".
-		if active, _ := (instance.Lifecycle{UserMode: true}).IsActive(cmd.Context(), inst.Name); active {
+		// the unit (ExecStartPre) runs while the unit is "activating": so only "active" keeps
+		// the config, not IsRunning. Without an answer (no user manager) it is written too.
+		if state, _ := (instance.Lifecycle{UserMode: true}).State(cmd.Context(), inst.Name); state == "active" {
 			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "dzo-admin config kept (the server is running; it is written at the next start)")
 		} else {
 			if err := serve.WriteModConfig(cfg, inst); err != nil {
@@ -381,29 +396,47 @@ func lifecycleFlags(cmd *cobra.Command, lc *instance.Lifecycle) {
 }
 
 func newInstanceStartCmd() *cobra.Command {
+	var configPath string
 	var lc instance.Lifecycle
 	cmd := &cobra.Command{
 		Use:   "start <name>",
 		Short: "systemctl start dzo-<name>.service",
-		Args:  cobra.ExactArgs(1),
+		Long: "Starts the unit as it is, without the mod updates that wait (dzo start installs them), and ends the " +
+			"maintenance of the server. It is refused while a job of the server runs.",
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			l := directLauncher(cmd, configPath)
+			if err := refuseWhileBusy(cmd.Context(), l, args[0]); err != nil {
+				return err
+			}
+			if err := endMaintenance(cmd, l, args[0]); err != nil {
+				return err
+			}
 			return lc.Start(cmd.Context(), args[0])
 		},
 	}
+	configFlag(cmd, &configPath)
 	lifecycleFlags(cmd, &lc)
 	return cmd
 }
 
 func newInstanceStopCmd() *cobra.Command {
+	var configPath string
 	var lc instance.Lifecycle
 	cmd := &cobra.Command{
 		Use:   "stop <name>",
 		Short: "systemctl stop dzo-<name>.service",
-		Args:  cobra.ExactArgs(1),
+		Long: "Stops the unit. The server is not in maintenance afterwards, so its next scheduled restart starts it " +
+			"(dzo stop keeps it stopped). It is refused while a job of the server runs.",
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := refuseWhileBusy(cmd.Context(), directLauncher(cmd, configPath), args[0]); err != nil {
+				return err
+			}
 			return lc.Stop(cmd.Context(), args[0])
 		},
 	}
+	configFlag(cmd, &configPath)
 	lifecycleFlags(cmd, &lc)
 	return cmd
 }
@@ -411,19 +444,28 @@ func newInstanceStopCmd() *cobra.Command {
 func newInstanceRestartCmd() *cobra.Command {
 	var lc instance.Lifecycle
 	var graceful bool
-	var rconAddr, rconPassword, reason string
+	var configPath, rconAddr, rconPassword, reason string
 	var delay, rconTimeout time.Duration
 	var kickPasses int
 	cmd := &cobra.Command{
 		Use:   "restart <name>",
 		Short: "Restart an instance, plainly or via the lock/kick/#kick sequence (--graceful)",
-		Args:  cobra.ExactArgs(1),
+		Long: "Restarts the unit as it is, without the mod updates that wait (dzo restart installs them), and ends the " +
+			"maintenance of the server. It is refused while a job of the server runs.",
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if graceful && rconAddr == "" {
+				return fmt.Errorf("--rcon-addr is required with --graceful")
+			}
+			l := directLauncher(cmd, configPath)
+			if err := refuseWhileBusy(cmd.Context(), l, args[0]); err != nil {
+				return err
+			}
+			if err := endMaintenance(cmd, l, args[0]); err != nil {
+				return err
+			}
 			if !graceful {
 				return lc.Restart(cmd.Context(), args[0])
-			}
-			if rconAddr == "" {
-				return fmt.Errorf("--rcon-addr is required with --graceful")
 			}
 			client, err := battleye.Dial(rconAddr, rconPassword, battleye.WithLoginTimeout(rconTimeout))
 			if err != nil {
@@ -438,6 +480,7 @@ func newInstanceRestartCmd() *cobra.Command {
 			})
 		},
 	}
+	configFlag(cmd, &configPath)
 	lifecycleFlags(cmd, &lc)
 	cmd.Flags().BoolVar(&graceful, "graceful", false, "lock, kick players, then restart instead of an immediate restart")
 	cmd.Flags().StringVar(&rconAddr, "rcon-addr", "", "RCon host:port (required with --graceful)")
@@ -472,14 +515,8 @@ func newInstanceShutdownCmd() *cobra.Command {
 				logf("%v", err)
 				return nil
 			}
-			running := func(ctx context.Context) (bool, error) {
-				b, err := exec.CommandContext(ctx, "podman", "inspect", "-f", "{{.State.Running}}", "dzo-"+inst.Name).Output() //nolint:gosec // our container's name
-				if err != nil {
-					return false, nil // no such container: nothing runs
-				}
-				return strings.TrimSpace(string(b)) == "true", nil
-			}
-			client, err := battleye.Dial(inst.RConAddr(), pw, battleye.WithLoginTimeout(5*time.Second))
+			running := func(ctx context.Context) (bool, error) { return containerRuns(ctx, "dzo-"+inst.Name) }
+			client, err := battleye.Dial(inst.RConAddr(), pw, battleye.WithLoginTimeout(instance.ShutdownRCon))
 			if err != nil {
 				logf("RCon unreachable (%v), leaving it to the hard stop", err)
 				return nil
@@ -492,6 +529,18 @@ func newInstanceShutdownCmd() *cobra.Command {
 	configFlag(cmd, &configPath)
 	cmd.Flags().DurationVar(&timeout, "timeout", 30*time.Second, "how long to wait for the server to exit before the hard stop")
 	return cmd
+}
+
+// containerRuns reports whether a container of ours runs. Without an answer in time that is not known.
+func containerRuns(ctx context.Context, name string) (bool, error) {
+	b, err := exec.CommandContext(ctx, "podman", "inspect", "-f", "{{.State.Running}}", name).Output() //nolint:gosec // our container's name
+	switch {
+	case ctx.Err() != nil:
+		return false, ctx.Err()
+	case err != nil:
+		return false, nil // no such container: nothing runs
+	}
+	return strings.TrimSpace(string(b)) == "true", nil
 }
 
 func newInstanceAckFailureCmd() *cobra.Command {

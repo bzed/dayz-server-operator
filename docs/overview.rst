@@ -76,10 +76,15 @@ What runs on the host
      - one game server (container)
    * - ``dzo-restart-<name>.timer``
      - scheduled graceful restarts
+   * - ``dzo-<name>.service.d/``
+     - keeps systemd from starting a server in :ref:`maintenance <maintenance>`
+   * - ``dzo-watchdog.timer``
+     - finishes or undoes what a dead restart job left behind, and ends the :ref:`maintenance <maintenance>` after a
+       reboot of the host (``dzo watchdog``), every minute. See :ref:`watchdog`
    * - ``dzo-backup-<name>.timer``
      - scheduled snapshots of an instance (``backup.schedule``)
    * - ``dzo-update-check.timer``
-     - check for mod updates and new server builds (hourly, or ``updates.check_interval``)
+     - check for mod updates and new server builds (at least hourly; ``updates.check_interval`` limits how often it asks Steam)
    * - ``dzo-backup-prune.timer``
      - daily snapshot retention
    * - ``dzo-logs.timer``

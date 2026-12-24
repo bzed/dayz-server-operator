@@ -80,6 +80,10 @@ func newWebCmd() *cobra.Command {
 			"It reaches the installation through web.api, or this host's API with the web token. " +
 			"SIGHUP (systemctl reload) re-reads the certificate files.",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			reload, stopReload := reloadOnSIGHUP(ctx)
+			defer stopReload()
 			cfg, err := config.Load(configPath)
 			if err != nil {
 				return err
@@ -103,8 +107,6 @@ func newWebCmd() *cobra.Command {
 				return err
 			}
 			hs := &http.Server{Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
-			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
-			defer stop()
 			scheme, reloads := "http", []func(){reloadAPI}
 			if t := cfg.Web.TLS; t.CertFile != "" {
 				pair, err := tlsfiles.NewPair(t.CertFile, t.KeyFile, logf)
@@ -124,8 +126,6 @@ func newWebCmd() *cobra.Command {
 				hs.TLSConfig = tlsfiles.ServerConfig(pair, pool)
 				ln, scheme = tls.NewListener(ln, hs.TLSConfig), "https"
 			}
-			reload, stopReload := reloadOnSIGHUP(ctx)
-			defer stopReload()
 			go func() {
 				for {
 					select {

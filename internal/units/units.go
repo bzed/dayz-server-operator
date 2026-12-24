@@ -6,26 +6,30 @@
 // run restarts, backups, update checks and the exporter, and removes the ones
 // that no longer apply. Every generated file starts with a header, and only
 // files with that header are ever removed. It also records which generations
-// an instance's unit was written with, which is how a pending update is
-// recognised: the cache has a newer generation than the running unit.
+// an instance's unit was written with, and which ones its server was started
+// with (running.go). The first tells which unit is held back, the second
+// which updates wait for the next start.
 package units
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/bzed/dayz-server-operator/internal/api"
-	"github.com/bzed/dayz-server-operator/internal/backup"
 	"github.com/bzed/dayz-server-operator/internal/config"
 	"github.com/bzed/dayz-server-operator/internal/instance"
+	"github.com/bzed/dayz-server-operator/internal/jobs"
 	"github.com/bzed/dayz-server-operator/internal/quadlet"
 	"github.com/bzed/dayz-server-operator/internal/resolve"
 	"github.com/bzed/dayz-server-operator/internal/serve"
@@ -55,6 +59,8 @@ type File struct {
 	Enable  string // unit to enable and start with it ("" for none)
 	Install bool   // also enable this unit, without starting it (a supervised instance unit)
 	Hold    bool   // keep the file that is there: an update is pending (see Options.Deploy)
+
+	instance string // whose unit it is, "" for the other files, also those of a server (see Options.owners)
 }
 
 // Options say where and how units are generated.
@@ -70,6 +76,17 @@ type Options struct {
 	// updates pending keeps the unit it has, so that a crash restart or a
 	// reboot never picks up a half-announced update. "*" deploys all.
 	Deploy []string
+	// Only, if set, is the one server whose units are written, removed and recorded. Everything else stays as it is,
+	// also what an earlier sync left open. Other servers that are broken are a warning then.
+	Only string
+	// Reload makes Sync tell systemd to read the units in any case, and a failure is an error: the caller
+	// starts a server next. Without it a failure is in Result.Failed, and there is a reload only if there is
+	// something new to read.
+	Reload bool
+	// Check, if set, is asked below the lock, after the instances are resolved and before anything is
+	// written. Its error ends the sync. A caller that did something for what was installed, before it
+	// could wait for the lock, looks here again.
+	Check func() error
 }
 
 func (o Options) deploys(name string) bool {
@@ -119,50 +136,64 @@ func Calendar(d time.Duration) string {
 }
 
 // Gens are the generations an instance's unit was written with.
-type Gens struct {
-	Build string            `json:"build"`
-	Mods  map[string]string `json:"mods"`
-}
+type Gens = resolve.Gens
 
 // GensOf returns the generations the resolved instance would be deployed with.
-func GensOf(inst *resolve.Instance) Gens {
-	g := Gens{Build: inst.Product.Build, Mods: map[string]string{}}
-	for _, m := range inst.Mods {
-		g.Mods[m.Name] = m.Generation
-	}
-	return g
-}
+func GensOf(inst *resolve.Instance) Gens { return inst.Gens() }
 
 func gensFile(runtimeDir string) string { return filepath.Join(runtimeDir, "generations.json") }
 
 // Applied returns the generations the instance's unit was last written with.
 func Applied(inst *resolve.Instance) (Gens, bool) {
-	b, err := os.ReadFile(gensFile(inst.Paths.Runtime)) //nolint:gosec // dzo's own runtime dir
+	g, ok, _ := readGens(gensFile(inst.Paths.Runtime))
+	return g, ok
+}
+
+// readGens reads a record. ok is false without one, and with an error for one that cannot be read.
+func readGens(file string) (g Gens, ok bool, err error) {
+	b, err := os.ReadFile(file) //nolint:gosec // dzo's own runtime dir
+	if errors.Is(err, fs.ErrNotExist) {
+		return Gens{}, false, nil
+	}
 	if err != nil {
-		return Gens{}, false
+		return Gens{}, false, fmt.Errorf("units: %w", err)
 	}
-	var g Gens
-	if json.Unmarshal(b, &g) != nil {
-		return Gens{}, false
+	if err := json.Unmarshal(b, &g); err != nil {
+		return Gens{}, false, fmt.Errorf("units: %s: %w", file, err)
 	}
-	return g, true
+	return g, true, nil
+}
+
+func writeGens(file string, g Gens) error {
+	b, err := json.MarshalIndent(g, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeAtomic(file, append(b, '\n'), 0o640)
 }
 
 // Pending lists what changed in the cache since the unit was written: the
-// server build (as "build") and the mods (by name), sorted.
+// server build (as "build") and the mods (by name), sorted. It says which
+// unit is held back; what a restart brings to the server is Waiting.
 func Pending(inst *resolve.Instance) []string {
 	applied, ok := Applied(inst)
 	if !ok {
 		return nil // never deployed: nothing is "pending", the first start uses what is current
 	}
-	now := GensOf(inst)
 	var out []string
 	// A server build is pinned per instance: a newer installed build waits for `dzo instance upgrade`.
 	if inst.Product.Latest != "" && inst.Product.Latest != inst.Product.Build {
 		out = append(out, "build")
 	}
+	out = append(out, changedMods(applied, GensOf(inst))...)
+	sort.Strings(out)
+	return out
+}
+
+// changedMods lists the mods of both that have another generation in now than in old, sorted.
+func changedMods(old, now Gens) (out []string) {
 	for name, gen := range now.Mods {
-		if old, had := applied.Mods[name]; had && old != gen {
+		if g, had := old.Mods[name]; had && g != gen {
 			out = append(out, name)
 		}
 	}
@@ -172,19 +203,10 @@ func Pending(inst *resolve.Instance) []string {
 
 // Record writes the generations of the instance's current unit.
 func Record(inst *resolve.Instance) error {
-	b, err := json.MarshalIndent(GensOf(inst), "", "  ")
-	if err != nil {
+	if err := ensureRuntime(inst.Paths.Root, inst.Paths.Runtime); err != nil {
 		return err
 	}
-	// The instance directory may not exist yet (units are written before the first render): create
-	// it as the subvolume a backup needs, not as the plain directory MkdirAll would leave.
-	if _, err := backup.EnsureInstanceDir(inst.Paths.Root); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(inst.Paths.Runtime, 0o750); err != nil {
-		return err
-	}
-	if err := writeAtomic(gensFile(inst.Paths.Runtime), append(b, '\n'), 0o640); err != nil {
+	if err := writeGens(gensFile(inst.Paths.Runtime), GensOf(inst)); err != nil {
 		return err
 	}
 	// Pin the build the unit runs, so that a later `dzo product update` does not move the instance.
@@ -196,8 +218,15 @@ func Record(inst *resolve.Instance) error {
 
 func generated(content string) string { return Header + content }
 
+// accurate is the AccuracySec of the timers that a time of day matters for.
+const accurate = "1s"
+
 func timer(o Options, name, desc, exec string, calendar []string, persistent bool) []File {
-	t := instance.TimerUnit{Name: name, Description: desc, ExecStart: exec, OnCalendar: calendar, Persistent: persistent}
+	return timerFiles(instance.TimerUnit{Name: name, Description: desc, ExecStart: exec, OnCalendar: calendar, Persistent: persistent})
+}
+
+func timerFiles(t instance.TimerUnit) []File {
+	name := t.Name
 	tm, _ := t.RenderTimer()
 	sv, _ := t.RenderService()
 	return []File{
@@ -206,11 +235,15 @@ func timer(o Options, name, desc, exec string, calendar []string, persistent boo
 	}
 }
 
+// serviceRest ends the [Service] section of the services that a HUP reloads. systemd takes the death by a HUP that
+// comes before the handler is there for a clean exit, which Restart=on-failure leaves as it is.
+const serviceRest = "\nExecReload=/bin/kill -HUP $MAINPID\nRestart=on-failure\nRestartSec=5\nRestartForceExitStatus=SIGHUP\n\n"
+
 // ExporterUnit is the long-running exporter service.
 func exporterUnit(o Options) File {
 	return File{Dir: Systemd, Name: "dzo-exporter.service", Enable: "dzo-exporter.service", Content: generated(
 		"[Unit]\nDescription=dzo exporter (/metrics and /status)\nAfter=network.target\n\n" +
-			"[Service]\nEnvironment=" + instance.ServicePathEnv + "\nExecStart=" + o.cmd("exporter") + "\nExecReload=/bin/kill -HUP $MAINPID\nRestart=on-failure\nRestartSec=5\n\n" +
+			"[Service]\nEnvironment=" + instance.ServicePathEnv + "\nExecStart=" + o.cmd("exporter") + serviceRest +
 			"[Install]\nWantedBy=default.target\n")}
 }
 
@@ -227,95 +260,141 @@ func webConfigured(cfg *config.Config) bool {
 func serveUnit(o Options) File {
 	return File{Dir: Systemd, Name: "dzo-serve.service", Enable: "dzo-serve.service", Content: generated(
 		"[Unit]\nDescription=dzo serve (the API and the endpoint of the dzo-admin mods)\nAfter=network.target\n\n" +
-			"[Service]\nEnvironment=" + instance.ServicePathEnv + "\nExecStart=" + o.cmd("serve") + "\nExecReload=/bin/kill -HUP $MAINPID\nRestart=on-failure\nRestartSec=5\n\n" +
+			"[Service]\nEnvironment=" + instance.ServicePathEnv + "\nExecStart=" + o.cmd("serve") + serviceRest +
 			"[Install]\nWantedBy=default.target\n")}
 }
 
 func webUnit(o Options) File {
 	return File{Dir: Systemd, Name: "dzo-web.service", Enable: "dzo-web.service", Content: generated(
 		"[Unit]\nDescription=dzo web interface\nAfter=network.target\n\n" +
-			"[Service]\nEnvironment=" + instance.ServicePathEnv + "\nExecStart=" + o.cmd("web") + "\nExecReload=/bin/kill -HUP $MAINPID\nRestart=on-failure\nRestartSec=5\n\n" +
+			"[Service]\nEnvironment=" + instance.ServicePathEnv + "\nExecStart=" + o.cmd("web") + serviceRest +
 			"[Install]\nWantedBy=default.target\n")}
 }
 
-// Desired returns the unit files of the whole installation, and warnings
-// about instances that cannot be deployed yet.
+// instanceFile is the unit of an instance. Local mode: a quadlet, the host's podman generates the
+// unit. Remote mode (the container appliance): a plain unit whose supervisor drives podman through
+// CONTAINER_HOST.
+func instanceFile(o Options, inst *resolve.Instance) (File, error) {
+	f := File{Dir: Quadlet, Name: inst.Quadlet.Name + ".container"}
+	var unit string
+	var err error
+	if o.Cfg.Remote() {
+		f = File{Dir: Systemd, Name: inst.Quadlet.Name + ".service", Install: true}
+		unit, err = quadlet.RenderSupervised(inst.Quadlet, o.cmd("instance", "supervise", inst.Name))
+	} else {
+		unit, err = quadlet.RenderContainer(inst.Quadlet)
+	}
+	if err != nil {
+		return File{}, fmt.Errorf("instance %s: %w", inst.Name, err)
+	}
+	f.Content, f.instance = generated(unit), inst.Name
+	return f, nil
+}
+
+// about says in an error of the units which instance it is about, "" for none or several: the job of another
+// server must not name that instance.
+func about(instance string, err error) error {
+	return &site.ScopeError{Instance: instance, Err: err}
+}
+
+// desiredOf returns the unit files of one server, and warnings if it cannot be deployed yet. An error is a
+// *site.ScopeError.
+func desiredOf(o Options, tree *site.Tree, name string) (inst *resolve.Instance, files []File, warnings []string, err error) {
+	fail := func(err error) (*resolve.Instance, []File, []string, error) { return nil, nil, nil, about(name, err) }
+	inst, err = resolve.Resolve(o.Cfg, tree, name)
+	if err != nil {
+		return fail(err)
+	}
+	if len(inst.Missing) == 0 {
+		f, err := instanceFile(o, inst)
+		if err != nil {
+			return fail(err)
+		}
+		p := Pending(inst)
+		if g, ok := unitGens(o, name); ok && len(p) == 0 {
+			p = changedMods(g, GensOf(inst)) // the record is not that of the unit: its write failed
+		}
+		if len(p) > 0 && !o.deploys(name) {
+			// Hold what exists: a running server keeps its unit until it is
+			// restarted. After a mode switch the unit of the other mode is what
+			// is there, which is nothing to hold: then the new one is written.
+			if _, err := os.Stat(filepath.Join(o.dir(f.Dir), f.Name)); err == nil {
+				f.Hold = true
+				warnings = append(warnings, fmt.Sprintf("instance %s: %s pending, its unit keeps the generations it runs until it is restarted", name, strings.Join(p, ", ")))
+			}
+		}
+		files = append(files, f)
+	} else {
+		warnings = append(warnings, fmt.Sprintf("instance %s is not deployed: %s", name, strings.Join(inst.Missing, "; ")))
+	}
+	if f, ok := maintenanceDropIn(o, name); ok {
+		files = append(files, f)
+	}
+	if len(inst.Restarts.Schedule) > 0 {
+		t, err := restartTimer(o, inst)
+		if err != nil {
+			return fail(err)
+		}
+		files = append(files, timerFiles(t)...)
+	}
+	if len(inst.Backup.Schedule) > 0 {
+		var cal []string
+		for _, s := range inst.Backup.Schedule {
+			bt, err := site.ParseBackupTime(s)
+			if err != nil {
+				return fail(fmt.Errorf("instance %s: %w", name, err))
+			}
+			cal = append(cal, bt.OnCalendar(0))
+		}
+		files = append(files, timer(o, "dzo-backup-"+name, "Scheduled snapshot of "+name, o.cmd("backup", "create", name, "--reason", "scheduled"), cal, true)...)
+	}
+	return inst, files, warnings, nil
+}
+
+// desiredOnly returns the unit files of the server o.Only. What is wrong with the others is a warning.
+func desiredOnly(o Options, tree *site.Tree) (files []File, warnings []string, err error) {
+	_, files, warnings, err = desiredOf(o, tree, o.Only)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, name := range tree.InstanceNames() {
+		if name == o.Only {
+			continue
+		}
+		if _, _, _, err := desiredOf(o, tree, name); err != nil {
+			warnings = append(warnings, fmt.Sprintf("instance %s has an error, which is left to dzo units sync: %v", name, err))
+		}
+	}
+	return files, warnings, nil
+}
+
+// Desired returns the unit files of the whole installation, or with Options.Only those of one server, and
+// warnings about instances that cannot be deployed yet. An error is a *site.ScopeError.
 func Desired(o Options, tree *site.Tree) (files []File, warnings []string, err error) {
-	minCheck := time.Duration(0)
+	if o.Only != "" {
+		return desiredOnly(o, tree)
+	}
+	// The update check runs at least hourly: it decides about restarts on every run, and a run a day
+	// could fall into quiet_hours every time. check_interval limits how often it asks Steam.
+	minCheck := time.Hour
 	var slots []string // the minutes at which update restarts must be started
 	adminMod := false  // an instance runs the dzo-admin mod, which calls dzo serve
 	for _, name := range tree.InstanceNames() {
-		inst, err := resolve.Resolve(o.Cfg, tree, name)
+		inst, f, w, err := desiredOf(o, tree, name)
 		if err != nil {
 			return nil, nil, err
 		}
+		files, warnings = append(files, f...), append(warnings, w...)
 		adminMod = adminMod || inst.AdminEnabled()
-		if len(inst.Missing) == 0 {
-			// Local mode: a quadlet, the host's podman generates the unit. Remote
-			// mode (the container appliance): a plain unit whose supervisor drives
-			// podman through CONTAINER_HOST.
-			var f File
-			if o.Cfg.Remote() {
-				unit, err := quadlet.RenderSupervised(inst.Quadlet, o.cmd("instance", "supervise", name))
-				if err != nil {
-					return nil, nil, fmt.Errorf("instance %s: %w", name, err)
-				}
-				f = File{Dir: Systemd, Name: inst.Quadlet.Name + ".service", Content: generated(unit), Install: true}
-			} else {
-				unit, err := quadlet.RenderContainer(inst.Quadlet)
-				if err != nil {
-					return nil, nil, fmt.Errorf("instance %s: %w", name, err)
-				}
-				f = File{Dir: Quadlet, Name: inst.Quadlet.Name + ".container", Content: generated(unit)}
-			}
-			if p := Pending(inst); len(p) > 0 && !o.deploys(name) {
-				// Hold what exists: a running server keeps its unit until it is
-				// restarted. After a mode switch the unit of the other mode is what
-				// is there, which is nothing to hold: then the new one is written.
-				if _, err := os.Stat(filepath.Join(o.dir(f.Dir), f.Name)); err == nil {
-					f.Hold = true
-					warnings = append(warnings, fmt.Sprintf("instance %s: %s pending, its unit keeps the generations it runs until it is restarted", name, strings.Join(p, ", ")))
-				}
-			}
-			files = append(files, f)
-		} else {
-			warnings = append(warnings, fmt.Sprintf("instance %s is not deployed: %s", name, strings.Join(inst.Missing, "; ")))
-		}
-		if len(inst.Restarts.Schedule) > 0 {
-			// The schedule holds the restart times; the countdown starts announce.minutes earlier.
-			var cal []string
-			for _, s := range inst.Restarts.Schedule {
-				rt, err := site.ParseRestartTime(s)
-				if err != nil {
-					return nil, nil, fmt.Errorf("instance %s: %w", name, err)
-				}
-				cal = append(cal, rt.OnCalendar(time.Duration(inst.Restarts.Announce.Minutes)*time.Minute))
-			}
-			files = append(files, timer(o, "dzo-restart-"+name, "Scheduled restart of "+name, o.cmd("restart", name), cal, false)...)
-		}
-		if len(inst.Backup.Schedule) > 0 {
-			var cal []string
-			for _, s := range inst.Backup.Schedule {
-				bt, err := site.ParseBackupTime(s)
-				if err != nil {
-					return nil, nil, fmt.Errorf("instance %s: %w", name, err)
-				}
-				cal = append(cal, bt.OnCalendar(0))
-			}
-			files = append(files, timer(o, "dzo-backup-"+name, "Scheduled snapshot of "+name, o.cmd("backup", "create", name, "--reason", "scheduled"), cal, true)...)
-		}
 		if m := inst.Updates.RestartMinute; m != nil {
 			start := ((*m-inst.Updates.RestartAnnounce.Minutes)%60 + 60) % 60
 			if c := fmt.Sprintf("*:%02d:00", start); !slices.Contains(slots, c) {
 				slots = append(slots, c)
 			}
 		}
-		if iv := inst.Updates.CheckInterval.Std(); iv > 0 && (minCheck == 0 || iv < minCheck) {
+		if iv := inst.Updates.CheckInterval.Std(); iv > 0 && iv < minCheck {
 			minCheck = iv
 		}
-	}
-	if minCheck == 0 {
-		minCheck = time.Hour
 	}
 	files = append(files, timer(o, "dzo-update-check", "Check for mod updates and apply them as the policies allow", o.cmd("update", "check", "--apply"), append([]string{Calendar(minCheck)}, slots...), true)...)
 	files = append(files, timer(o, "dzo-backup-prune", "Prune old snapshots", o.cmd("backup", "prune"), []string{"daily"}, true)...)
@@ -325,6 +404,10 @@ func Desired(o Options, tree *site.Tree) (files []File, warnings []string, err e
 		status = "/run/dzo/status"
 	}
 	files = append(files, timer(o, "dzo-status", "Write the local status snapshot", o.cmd("status", "--write", status), []string{"minutely"}, false)...)
+	files = append(files, timerFiles(instance.TimerUnit{
+		Name: "dzo-watchdog", Description: "Look after restart jobs that lost their service", ExecStart: o.cmd("watchdog"),
+		OnCalendar: []string{"minutely"}, Accuracy: accurate,
+	})...)
 	files = append(files, exporterUnit(o))
 	if o.Cfg.Serve.Enabled != nil && *o.Cfg.Serve.Enabled || o.Cfg.Serve.Enabled == nil && adminMod {
 		files = append(files, serveUnit(o))
@@ -335,11 +418,67 @@ func Desired(o Options, tree *site.Tree) (files []File, warnings []string, err e
 	return files, warnings, nil
 }
 
+// restartTimer is the timer of the restarts of an instance. The schedule holds the restart times; the
+// countdown starts announce.minutes earlier. The service says the whole countdown that the timer was
+// computed with, so that a later change of the site cannot move the restart. The text is not on its line.
+func restartTimer(o Options, inst *resolve.Instance) (instance.TimerUnit, error) {
+	a := inst.Restarts.Announce
+	line := jobs.Timeline{Minutes: a.Minutes, Lock: a.Lock, Kick: a.Kick}.Fitted(false, false)
+	var cal []string
+	for _, s := range inst.Restarts.Schedule {
+		rt, err := site.ParseRestartTime(s)
+		if err != nil {
+			return instance.TimerUnit{}, fmt.Errorf("instance %s: %w", inst.Name, err)
+		}
+		cal = append(cal, rt.OnCalendar(time.Duration(line.Minutes)*time.Minute))
+	}
+	return instance.TimerUnit{
+		Name: "dzo-restart-" + inst.Name, Description: "Scheduled restart of " + inst.Name,
+		ExecStart: o.cmd("restart", inst.Name, "--scheduled", "--minutes", strconv.Itoa(line.Minutes),
+			"--lock", strconv.Itoa(line.Lock), "--kick", strconv.Itoa(line.Kick)),
+		OnCalendar: cal, Accuracy: accurate,
+	}, nil
+}
+
 // Result is what a sync did.
 type Result struct {
 	Written, Removed []string
 	Unchanged        int
 	Warnings         []string
+	// Failed are the steps that systemd refused, after the files were written: they are right, and not in
+	// effect. Unapplied lists them until a later sync has done these steps.
+	Failed []error
+	// Servers tells of the files which are about one server of the site, and about which.
+	Servers map[string]string
+}
+
+func (o Options) quadletFile(name string) string {
+	return filepath.Join(o.dir(Quadlet), "dzo-"+name+".container")
+}
+
+func (o Options) serviceFile(name string) string {
+	return filepath.Join(o.dir(Systemd), "dzo-"+name+".service")
+}
+
+// owners tells which server of the site a unit file is about, by its path. It has those of the servers that can
+// have been written, also the ones that are not wanted now. A path that can be of two servers ("restart-x" and
+// "x") is of none.
+func (o Options) owners(names []string) map[string]string {
+	out := map[string]string{}
+	for _, name := range names {
+		for _, path := range []string{
+			o.quadletFile(name), o.serviceFile(name), MaintenanceDropIn(o.UnitDir, name),
+			filepath.Join(o.UnitDir, "dzo-restart-"+name+".timer"), filepath.Join(o.UnitDir, "dzo-restart-"+name+".service"),
+			filepath.Join(o.UnitDir, "dzo-backup-"+name+".timer"), filepath.Join(o.UnitDir, "dzo-backup-"+name+".service"),
+		} {
+			if _, taken := out[path]; taken {
+				out[path] = ""
+			} else {
+				out[path] = name
+			}
+		}
+	}
+	return out
 }
 
 func (o Options) dir(d Dir) string {
@@ -353,12 +492,29 @@ func (o Options) dir(d Dir) string {
 // desired, records the generations of the deployed instances, and tells
 // systemd (daemon-reload, then enable --now for timers and the exporter,
 // enable without starting for a supervised instance unit). Instances are
-// never started or stopped by it. With dryRun nothing is written.
+// never started or stopped by it. With dryRun nothing is written. With
+// Options.Only it does all this for the files of one server.
+//
+// It holds the lock of the units until systemd has read them. Do not call it, or PutBack, with that lock.
+// What systemd refuses is no error but in Result.Failed.
 func Sync(ctx context.Context, o Options, tree *site.Tree, lc instance.Lifecycle, dryRun bool) (Result, error) {
+	unlock := func() {}
+	if !dryRun {
+		var err error
+		if unlock, err = lock(ctx, o.Cfg); err != nil {
+			return Result{}, err
+		}
+	}
+	defer unlock()
 	files, warnings, err := Desired(o, tree)
 	res := Result{Warnings: warnings}
 	if err != nil {
 		return res, err
+	}
+	if o.Check != nil {
+		if err := o.Check(); err != nil {
+			return res, err
+		}
 	}
 	// Before any unit is written, and never in a dry run: a unit must not
 	// reference a binary that is not there.
@@ -367,79 +523,113 @@ func Sync(ctx context.Context, o Options, tree *site.Tree, lc instance.Lifecycle
 			return res, err
 		}
 	}
+	owner := o.owners(tree.InstanceNames())
+	res.Servers = owner
+	covers := func(path string) bool { return o.Only == "" || owner[path] == o.Only }
 	want := map[string]bool{}
 	for _, f := range files {
 		want[filepath.Join(o.dir(f.Dir), f.Name)] = true
 	}
+	enabled := map[string]string{} // the file of a unit to enable
 	var enable, install []string
 	held := map[string]bool{}
+	var write []File
 	for _, f := range files {
 		path := filepath.Join(o.dir(f.Dir), f.Name)
 		if f.Install {
 			install = append(install, f.Name)
+			enabled[f.Name] = path
 		}
 		if f.Hold {
 			res.Unchanged++
-			// Keyed by the instance, whatever the pending unit is: a quadlet of
-			// local mode or a supervised service of remote mode.
-			held[strings.TrimSuffix(strings.TrimSuffix(f.Name, ".container"), ".service")] = true
+			held[f.instance] = true
 			continue
+		}
+		if f.Enable != "" {
+			enable = append(enable, f.Enable)
+			enabled[f.Enable] = path
 		}
 		if old, err := os.ReadFile(path); err == nil && string(old) == f.Content { //nolint:gosec // dzo's own unit dir
 			res.Unchanged++
-			if f.Enable != "" {
-				enable = append(enable, f.Enable)
-			}
 			continue
 		}
-		res.Written = append(res.Written, path)
-		if f.Enable != "" {
-			enable = append(enable, f.Enable)
-		}
-		if dryRun {
-			continue
-		}
-		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
-			return res, err
-		}
-		if err := writeAtomic(path, []byte(f.Content), 0o644); err != nil { //nolint:gosec // unit files are read by systemd
-			return res, err
-		}
+		write = append(write, f)
 	}
-	instances := map[string]bool{} // an instance's own supervised unit must never be disabled
+	instances := map[string]string{} // by the file of the unit
 	for _, name := range tree.InstanceNames() {
-		instances["dzo-"+name+".service"] = true
+		instances[o.quadletFile(name)], instances[o.serviceFile(name)] = name, name
 	}
+	var remove []string
 	var gone []string // timers and services to disable
 	for _, d := range []Dir{Quadlet, Systemd} {
 		es, _ := os.ReadDir(o.dir(d))
 		for _, e := range es {
 			p := filepath.Join(o.dir(d), e.Name())
-			if !strings.HasPrefix(e.Name(), "dzo-") || want[p] || e.IsDir() {
+			if !strings.HasPrefix(e.Name(), "dzo-") || want[p] || e.IsDir() || !covers(p) {
 				continue
 			}
 			if b, err := os.ReadFile(p); err != nil || !strings.HasPrefix(string(b), Header) { //nolint:gosec // dzo's own unit dir
 				continue // not ours
 			}
-			res.Removed = append(res.Removed, p)
+			remove = append(remove, p)
 			switch {
 			case strings.HasSuffix(e.Name(), ".timer"):
 				gone = append(gone, e.Name())
-			case d == Systemd && strings.HasSuffix(e.Name(), ".service") && !instances[e.Name()]:
+			case d == Systemd && strings.HasSuffix(e.Name(), ".service") && instances[p] == "":
 				// A stale timer, exporter or serve unit: disable it. An instance's
 				// own unit is not: a switch back to local mode removes it, but
 				// disabling (--now) would stop a running server.
 				gone = append(gone, e.Name())
 			}
-			if !dryRun {
-				if err := os.Remove(p); err != nil {
-					return res, err
-				}
-			}
 		}
 	}
+	dropIns, err := removeDropIns(o, want, true)
+	if err != nil {
+		return res, about("", err)
+	}
+	var changes []string
+	for _, f := range write {
+		changes = append(changes, filepath.Join(o.dir(f.Dir), f.Name))
+	}
 	if dryRun {
+		res.Written, res.Removed = changes, slices.Concat(remove, dropIns)
 		return res, nil
+	}
+
+	mark, left, err := takeNote(o, slices.Concat(changes, remove, dropIns), gone, want, instances, covers)
+	if err != nil {
+		return res, about("", err)
+	}
+	for i, f := range write {
+		path := changes[i]
+		res.Written = append(res.Written, path)
+		if f.instance != "" {
+			if err := markUnread(o, f.instance); err != nil {
+				return res, about(f.instance, err)
+			}
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+			return res, about(owner[path], err)
+		}
+		if err := writeAtomic(path, []byte(f.Content), 0o644); err != nil { //nolint:gosec // unit files are read by systemd
+			return res, about(owner[path], err)
+		}
+	}
+	for _, p := range remove {
+		res.Removed = append(res.Removed, p)
+		if name := instances[p]; name != "" {
+			if err := markUnread(o, name); err != nil {
+				return res, about(name, err)
+			}
+		}
+		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return res, about(owner[p], err)
+		}
+	}
+	dropIns, err = removeDropIns(o, want, false)
+	res.Removed = append(res.Removed, dropIns...)
+	if err != nil {
+		return res, about("", err)
 	}
 	if want[filepath.Join(o.dir(Systemd), "dzo-serve.service")] {
 		made, err := ensureAnnounceToken(o.Cfg)
@@ -450,35 +640,53 @@ func Sync(ctx context.Context, o Options, tree *site.Tree, lc instance.Lifecycle
 		}
 	}
 	for _, name := range tree.InstanceNames() {
+		if o.Only != "" && name != o.Only {
+			continue // its unit was not written
+		}
 		inst, err := resolve.Resolve(o.Cfg, tree, name)
-		if err == nil && len(inst.Missing) == 0 && !held["dzo-"+name] {
+		if err == nil && len(inst.Missing) == 0 && !held[name] {
 			if err := Record(inst); err != nil {
-				return res, err
+				return res, about(name, err)
 			}
 		}
 	}
-	if len(res.Written) > 0 || len(res.Removed) > 0 {
-		if err := lc.DaemonReload(ctx); err != nil {
-			res.Warnings = append(res.Warnings, "daemon-reload: "+err.Error())
+	// A mark or a note is left of a sync that was cut off, or that systemd refused a step.
+	if o.Reload || left || len(res.Written) > 0 || len(res.Removed) > 0 || len(unread(o)) > 0 {
+		reload := lc.DaemonReload
+		if o.Reload {
+			reload = func(ctx context.Context) error { return reloadTwice(ctx, lc) }
+		}
+		if err := reload(ctx); err != nil { // the note stays
+			if o.Reload {
+				return res, err
+			}
+			res.Failed = append(res.Failed, fmt.Errorf("daemon-reload: %w", err))
 			return res, nil
 		}
+		res.Warnings = append(res.Warnings, clearUnread(o)...)
 	}
-	if len(install) > 0 {
-		// Enable, never start: the unit comes up with the user manager after a
-		// reboot; a running server is left alone.
-		if err := lc.Enable(ctx, install...); err != nil {
-			res.Warnings = append(res.Warnings, "enable: "+err.Error())
+	unlock()
+	var refused []string // the files of the units that systemd did not enable
+	step := func(what string, units []string, do func(context.Context, ...string) error) {
+		if len(units) == 0 {
+			return
+		}
+		if err := do(ctx, units...); err != nil {
+			res.Failed = append(res.Failed, fmt.Errorf("%s: %w", what, err))
+			for _, u := range units { // it does not say which
+				if path := enabled[u]; path != "" {
+					refused = append(refused, path)
+				}
+			}
 		}
 	}
-	if len(gone) > 0 {
-		if err := lc.Disable(ctx, gone...); err != nil {
-			res.Warnings = append(res.Warnings, "disable: "+err.Error())
-		}
-	}
-	if len(enable) > 0 {
-		if err := lc.EnableNow(ctx, enable...); err != nil {
-			res.Warnings = append(res.Warnings, "enable: "+err.Error())
-		}
+	// Enable, never start: the unit comes up with the user manager after a
+	// reboot; a running server is left alone.
+	step("enable", install, lc.Enable)
+	step("disable", mark.Disable, lc.Disable)
+	step("enable", enable, lc.EnableNow)
+	if err := closeNote(ctx, o, mark, len(res.Failed) == 0, refused); err != nil {
+		res.Failed = append(res.Failed, fmt.Errorf("the note of what is applied: %w", err))
 	}
 	return res, nil
 }

@@ -17,6 +17,7 @@ import (
 
 	"github.com/bzed/dayz-server-operator/internal/config"
 	"github.com/bzed/dayz-server-operator/internal/instance"
+	"github.com/bzed/dayz-server-operator/internal/jobs"
 	"github.com/bzed/dayz-server-operator/internal/quadlet"
 	"github.com/bzed/dayz-server-operator/internal/resolve"
 )
@@ -101,25 +102,29 @@ func TestUpgradeFuncPinsTheBuildAndRevertsOnFailure(t *testing.T) {
 	conf := loadCfg(t, cfg)
 
 	good := instance.Lifecycle{Command: writeFakeSystemctlCmd(t, 0), UserMode: true}
+	upgrade := func(c *cobra.Command, wipe bool) error {
+		var p progress
+		_, err := p.run(t.Context(), upgradeFunc(c, conf, cfg, "x", good), jobs.Record{Request: jobs.Request{Build: "2", PrevBuild: "1", Wipe: wipe}})
+		return err
+	}
 	c, out := testCmd()
-	require.NoError(t, upgradeFunc(c, conf, cfg, inst, "2", false, good)(t.Context()), "upgrade: %s", out)
+	require.NoError(t, upgrade(c, false), "upgrade: %s", out)
 	b, _ := os.ReadFile(resolve.BuildPinFile(inst.Paths.Runtime)) //nolint:gosec // test fixture
 	assert.Equal(t, "2", strings.TrimSpace(string(b)), "pin")
 	assert.Contains(t, out.String(), "now runs build 2")
 	assert.Contains(t, out.String(), "no snapshot")
 
-	// A unit that cannot be written (the site no longer loads) puts the pin back.
+	// No wipe without a snapshot (the test directory is not btrfs).
 	require.NoError(t, resolve.PinBuild(inst.Paths.Runtime, "1"))
+	c, _ = testCmd()
+	require.ErrorContains(t, upgrade(c, true), "snapshot", "wipe without snapshot")
+
+	// A unit that cannot be written (the site no longer loads) leaves the pin alone.
 	writeFile(t, filepath.Join(data, "site", "instances", "x", "instance.yaml"), "name: x\nbogus: [\n")
 	c, _ = testCmd()
-	require.Error(t, upgradeFunc(c, conf, cfg, inst, "2", false, good)(t.Context()), "a site that does not load must fail the upgrade")
+	require.Error(t, upgrade(c, false), "a site that does not load must fail the upgrade")
 	b, _ = os.ReadFile(resolve.BuildPinFile(inst.Paths.Runtime)) //nolint:gosec // test fixture
 	assert.Equal(t, "1", strings.TrimSpace(string(b)), "the pin must be back at 1")
-
-	// No wipe without a snapshot (the test directory is not btrfs).
-	c, _ = testCmd()
-	err = upgradeFunc(c, conf, cfg, inst, "2", true, good)(t.Context())
-	assert.ErrorContains(t, err, "snapshot", "wipe without snapshot")
 }
 
 func TestInstanceModsAndModRemove(t *testing.T) {
@@ -153,6 +158,7 @@ func TestInstanceModsAndModRemove(t *testing.T) {
 }
 
 func TestMissionUpdateInitRollbackReinit(t *testing.T) {
+	pathSystemctl(t, showState("inactive"))
 	cfg, root, repo := renderSetup(t)
 	live := filepath.Join(root, "mpmissions", "empty.m")
 
@@ -197,6 +203,7 @@ func TestMissionUpdateInitRollbackReinit(t *testing.T) {
 }
 
 func TestWipe(t *testing.T) {
+	pathSystemctl(t, showState("inactive"))
 	cfg, root, _ := renderSetup(t)
 	storage := filepath.Join(root, "storage", "empty.m")
 	writeFile(t, filepath.Join(storage, "storage_1", "data.bin"), "world")
@@ -276,6 +283,7 @@ network: host
 }
 
 func TestInstanceCloneAndRemove(t *testing.T) {
+	pathSystemctl(t, showState("inactive"))
 	isolatedHome(t)
 	data := t.TempDir()
 	cfg, root, repo := renderSetupIn(t, data)
@@ -308,12 +316,14 @@ func TestInstanceCloneAndRemove(t *testing.T) {
 	q, u := userDirs()
 	writeFile(t, filepath.Join(q, "dzo-y.container"), "x")
 	writeFile(t, filepath.Join(u, "dzo-restart-y.timer"), "x")
+	dropIn := filepath.Join(u, "dzo-y.service.d", "10-dzo-maintenance.conf")
+	writeFile(t, dropIn, "x")
 	writeFile(t, filepath.Join(data, "snapshots", "y", "s1", "f"), "x")
 	out, err = runCmd(t, "instance", "remove", "y", "--yes", "--config", cfg)
 	require.NoError(t, err, "remove: %s", out)
-	require.Contains(t, out, "and 2 unit file", "remove")
+	require.Contains(t, out, "and 3 unit file", "remove")
 	require.Contains(t, out, "removed 1 snapshot(s)", "remove")
-	for _, p := range []string{y, filepath.Join(q, "dzo-y.container"), filepath.Join(data, "snapshots", "y")} {
+	for _, p := range []string{y, filepath.Join(q, "dzo-y.container"), filepath.Dir(dropIn), filepath.Join(data, "snapshots", "y")} {
 		_, err := os.Lstat(p)
 		require.Error(t, err, "%s is still there", p)
 	}

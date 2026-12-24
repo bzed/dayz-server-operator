@@ -487,15 +487,10 @@ func TestSyncMarksMotorbikeKindsFromConfig(t *testing.T) {
 	assert.Equal(t, map[string]string{"1": "bicycle", "2": "motorbike"}, got)
 }
 
-func TestStatusCarriesTheNextRestartAndAnnouncesChanges(t *testing.T) {
+func TestStatusAnnouncesAChangedPlayerCount(t *testing.T) {
 	h := NewHub("x")
-	next := time.Date(2026, 10, 16, 5, 0, 0, 0, time.UTC)
-	h.NextRestart = func(time.Time) time.Time { return next }
 	h.Sync(SyncRequest{Hello: true, World: "w"})
 	ch := h.Subscribe(t.Context())
-	s := h.Status()
-	require.NotNil(t, s.NextRestart)
-	require.True(t, s.NextRestart.Equal(next))
 	h.Sync(SyncRequest{Has: []string{"players"}, Players: []Player{{SteamID: "1"}}})
 	select {
 	case ev := <-ch:
@@ -507,8 +502,6 @@ func TestStatusCarriesTheNextRestartAndAnnouncesChanges(t *testing.T) {
 	case <-time.After(time.Second):
 		require.FailNow(t, "no status event when the player count changed")
 	}
-	h2 := NewHub("y")
-	assert.Nil(t, h2.Status().NextRestart)
 }
 
 func TestStatusCarriesTheGameTime(t *testing.T) {

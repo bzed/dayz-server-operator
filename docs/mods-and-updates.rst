@@ -20,7 +20,7 @@ Adding and removing mods
 ``dzo mod add`` installs the mod first, and only then adds it to the instance's
 ``instance.yaml`` in the site repository. The file's comments are kept. The
 change stays uncommitted, so you can commit it. The change takes effect at the
-next restart.
+next restart :ref:`job <jobs>` or start job, for example ``dzo restart``.
 
 .. _debug-client-mods:
 
@@ -85,14 +85,14 @@ from macros). Report a mod whose ``config.bin`` it cannot read.
 Automatic mod updates
 ---------------------
 
-``dzo-update-check.timer`` runs every hour. For each instance whose
+``dzo-update-check.timer`` runs at least every hour. For each instance whose
 ``check_interval`` is due, dzo asks Steam which mods changed. It downloads
-them into new generations while the servers keep running, and then acts on the
-instance's ``updates.policy``:
+them into new generations while the servers keep running. On every run it then
+acts on each instance's ``updates.policy``:
 
 ``auto``
-   graceful restart with the ``restart_announce`` countdown, a snapshot, the
-   switch to the new mod generations and a start.
+   dzo starts a restart :ref:`job <jobs>` if the rules below allow it: the ``restart_announce``
+   countdown, a snapshot, the switch to the new mod generations and a start.
 ``notify``
    record and notify only.
 ``manual``
@@ -104,13 +104,13 @@ To avoid a restart for every single mod push, updates can be batched:
 
    updates:
      policy: auto                            # default; auto | notify | manual
-     check_interval: 1h                      # default; how often the check runs for this instance
+     check_interval: 1h                      # default; how often dzo asks Steam for this instance
      window: ["06:00-10:00", "14:00-16:00"]   # only restart in these windows
-     quiet_hours: ["18:00-24:00"]            # never restart for updates here
-     min_restart_interval: 4h
+     quiet_hours: ["20:00-23:00"]            # no update restart here, also not after max_delay
+     min_restart_interval: 4h                # after the last restart in the restart history
      batch_delay: 20m                        # wait for more updates after the first
-     apply_with_scheduled_restart: true      # use a maintenance restart if one is near
-     max_delay: 12h                          # apply after this long, whatever window and quiet_hours say
+     apply_with_scheduled_restart: true      # wait for the next scheduled restart
+     max_delay: 12h                          # after this long, ignore every limit but quiet_hours
      restart_minute: 0                       # restart at this minute of the hour, see below
      restart_announce: {minutes: 12, lock: 5, kick: 2, text: "MOD UPDATE! Restart"}   # the countdown, plus ways:
 
@@ -118,7 +118,10 @@ Every key is optional and unset by default except ``policy`` and ``check_interva
 set in ``instance.yaml`` or under ``defaults:`` in ``site.yaml``; a key the instance sets replaces the
 site's. All keys are explained in :doc:`configuration`.
 
-All pending mod updates of an instance are applied in one restart.
+All pending mod updates of an instance are applied in one restart. Every restart :ref:`job <jobs>` installs them, and
+so does ``dzo start``: a scheduled restart, a restart by hand and a server upgrade, with every ``policy`` and at every
+time of day. The keys above only say when dzo restarts a server because of an update. A restart by systemd after a
+crash does not install them; :ref:`jobs` lists all such starts.
 
 Check by hand:
 
@@ -194,7 +197,7 @@ incomplete or damaged, or when Steam's own cache serves a bad copy:
 It deletes steamcmd's cached state for the mod, and downloads it again even if
 Steam reports no change. It checks the result (``meta.cpp`` present, every PBO
 readable) and stores it as a new generation. Servers switch to it at their next
-restart. You must pass ``--force`` to make it clear that this
+restart :ref:`job <jobs>`. You must pass ``--force`` to make it clear that this
 downloads regardless of Steam's version. The web interface has no such action.
 
 Server upgrades (manual only)
@@ -241,6 +244,11 @@ When a new build is out:
    ``dzo update status`` lists ``build`` as pending for an instance that runs
    an older build than the newest installed one.
 
+   The upgrade is a :ref:`job <jobs>`, like a restart. The command prints its log, and Ctrl-C ends only the
+   printing. ``dzo restart <name> --cancel`` ends the countdown, and the instance stays on its old build. The
+   upgrade also installs the mod updates that wait. It starts a server that is down too, and it ends the
+   :ref:`maintenance <maintenance>`.
+
 ``dzo product update <product> --force`` validates and re-copies the current
 build, the server-side equivalent of ``dzo mod refresh``.
 
@@ -263,26 +271,64 @@ noticed before an update needs it.
 The update engine
 -----------------
 
-``dzo-update-check.timer`` runs ``dzo update check --apply`` hourly. For every
-instance whose ``check_interval`` is due it refreshes the mods, then compares
-what the running unit uses with the cache. A difference is a pending update.
+``dzo-update-check.timer`` runs ``dzo update check --apply`` at least every hour. For every
+instance whose ``check_interval`` is due it refreshes the mods. On every run it then
+compares what each server runs with the cache. A difference is a pending update. dzo records
+what the server runs at every start.
 
-* ``auto``: inside the update window (and outside ``quiet_hours``), after
-  ``batch_delay`` and respecting ``min_restart_interval``, the instance is
-  restarted in one announced cycle: countdown, lock, kick, stop, snapshot,
-  new unit, start. ``max_delay`` forces the update. A scheduled restart that is
-  due soon is used instead if ``apply_with_scheduled_restart`` is set.
+* ``auto``: the check only decides. If the rules allow it, it starts a restart :ref:`job <jobs>` and goes
+  on to the next server, so several servers can count down at once. The job does the countdown, lock, kick,
+  stop, snapshot, new unit and start, and sends the notifications. The check reports ``launched``.
 * ``notify``: the admins are told once per set of pending updates.
 * ``manual``: the update is only recorded (``dzo update status``).
 
+The check starts an update restart for a server with ``policy: auto`` only if all of this is true:
+
+* The server is not in :ref:`maintenance <maintenance>`. Downloads still run for it.
+* The server has no hold. A cancelled countdown, or an update restart that failed, holds the server. A restart job
+  that is done ends the hold: the next scheduled restart, or ``dzo restart <name>``. A start job of a server that was
+  stopped ends it too. ``dzo start`` of a server that runs does nothing, so it does not end the hold. A crash, a reboot
+  of the host, the start after a reboot, a stop and ``max_delay`` do not end it. A countdown that a shutdown of the host cancelled does not count. A server
+  without a schedule waits until someone restarts it.
+* Now, and the end of the countdown, are outside ``quiet_hours``.
+* The update is older than ``max_delay``, or all of this is true: now is inside ``window``,
+  ``min_restart_interval`` has passed since the last restart in the history, ``batch_delay`` has passed,
+  ``restart_minute`` fits, and no scheduled restart comes (``apply_with_scheduled_restart``).
+* No job runs for the server. If one runs, the check reports ``waiting``. This is not an error.
+
+``dzo update status`` shows why the updates of a server wait. If dzo cannot start the job, the check reports
+the server as ``failed``, exits with an error and tries again on the next run. There is no job that could send
+an alert, so the check sends the Discord alert that a job failed. It sends it once, and again only if the
+error changes.
+
 A running instance keeps its unit until it is restarted, so ``dzo units sync``
 never changes a server under players; ``--deploy <name>`` writes the new
-generations at once. A new server build is only reported, never applied
-automatically. While Steam wants a login nothing is downloaded or restarted.
+generations at once. The update stays pending until the server starts with it. The
+restart that brings it takes the snapshot and runs the update hooks. A new server
+build is only reported, never applied automatically. While Steam wants a login
+nothing is downloaded or restarted.
+
+If a ``pre_update`` hook or the snapshot fails, the server starts again without the
+update. When ``dzo instance apply`` has already written the update to the unit, dzo
+writes the generations that the server ran to the unit again. Changes of the mod list
+that you applied stay: an added mod is loaded, and a removed mod is not loaded. The
+server stays down only if a start would still install the update, for example because
+an old generation is not installed any more or systemd does not read the unit. The
+error names the reason. Correct the problem, then run ``dzo restart <name>``.
+
+Only one dzo process at a time writes the units. ``dzo units sync``, ``dzo instance apply``
+and a restart wait for each other for 30 seconds at most. After that, the command stops
+with an error that names the lock file ``units.lock`` in ``paths.db``, and it writes no
+unit. Run it again when the other process has ended. If systemd did not read a new unit,
+the command exits with an error, and the next ``dzo units sync`` tells systemd to read it again.
 
 ``dzo restart <name>`` does the same cycle by hand; ``--cancel`` ends a running
-countdown and unlocks the server. ``dzo update gc`` removes generations nobody
-uses any more.
+countdown, also that of an update, and unlocks the server. The updates then still wait, and the check does
+not restart the server for them (see above). ``dzo update gc`` removes generations nobody
+uses any more. It keeps what a server runs, also after ``dzo instance apply`` wrote a
+newer generation to the unit. It also keeps the build that an instance is pinned to.
+While an instance does not resolve, or dzo cannot read its record of the generations
+in ``runtime/``, it removes nothing.
 
 Mods and the experimental server
 --------------------------------
