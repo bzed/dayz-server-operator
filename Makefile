@@ -98,7 +98,7 @@ e2e:
 ## screenshots: make docs/images, the screenshots of README.md and docs/, from an invented installation. Needs
 ## Chrome/Chromium; DZO_SCREENSHOT_TILES is the maptiles directory with the imagery (docs/development.rst).
 screenshots:
-	DZO_SCREENSHOT_DIR=$(CURDIR)/docs/images $(GO) test -tags "e2e screenshots" -count=1 -run '^TestScreenshots$$' ./internal/web/
+	DZO_SCREENSHOT_DIR="$(CURDIR)/docs/images" $(GO) test -tags "e2e screenshots" -count=1 -run '^TestScreenshots$$' ./internal/web/
 
 ## e2e-container: make e2e (or DZO_E2E_TARGET) inside a debian:trixie podman container, for machines
 ## that are not Debian trixie: the same Chromium the CI job uses (images/e2e/Containerfile,

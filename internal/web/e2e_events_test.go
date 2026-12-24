@@ -64,18 +64,22 @@ func TestE2EEventsNewButtonShowsOnlyWhenScrolledUp(t *testing.T) {
 		e.hub.AddFeed(admin.FeedEvent{Kind: admin.FeedChat, Name: "Bob", Text: fmt.Sprint("line ", i)})
 	}
 	b := newBrowser(t)
-	shown := func() bool {
-		var s bool
-		_ = chromedp.Run(b.ctx, chromedp.Evaluate(`document.getElementById('evnew').offsetParent !== null`, &s))
+	// state is "shown", "hidden" or the error of the look, which is neither: it also runs in the goroutine of
+	// Eventually, which must not fail the test itself.
+	state := func() string {
+		var s string
+		if err := chromedp.Run(b.ctx, chromedp.Evaluate(`document.getElementById('evnew').offsetParent !== null ? 'shown' : 'hidden'`, &s)); err != nil {
+			return err.Error()
+		}
 		return s
 	}
 	b.run(t, chromedp.Navigate(e.url("/b/main/i/alpha/events")), chromedp.WaitVisible(`#evlog li`))
-	require.False(t, shown(), "nothing new at the end of the log")
+	require.Equal(t, "hidden", state(), "nothing new at the end of the log")
 	b.run(t, chromedp.Evaluate(`document.getElementById('evlog').scrollTop = 0`, nil))
 	e.hub.AddFeed(admin.FeedEvent{Kind: admin.FeedChat, Name: "Bob", Text: "new"})
-	require.Eventually(t, shown, 10*time.Second, 50*time.Millisecond, "a new event while scrolled up shows the button")
+	require.Eventually(t, func() bool { return state() == "shown" }, 10*time.Second, 50*time.Millisecond, "a new event while scrolled up shows the button")
 	b.run(t, chromedp.Click(`#evnew`))
-	require.Eventually(t, func() bool { return !shown() }, 5*time.Second, 50*time.Millisecond, "the button goes away at the end")
+	require.Eventually(t, func() bool { return state() == "hidden" }, 5*time.Second, 50*time.Millisecond, "the button goes away at the end")
 }
 
 func TestE2EEventsFilterHidesAGroup(t *testing.T) {

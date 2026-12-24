@@ -72,7 +72,8 @@ License: LicenseRef-BohemiaInteractive
  The map background is the satellite imagery of the DayZ map Chernarus, the
  artwork and property of Bohemia Interactive a.s. The screenshots show it scaled
  down, to illustrate the web interface of dzo. The licence of dzo does not cover
- the imagery and grants no rights to it.
+ the imagery and grants no rights to it. See
+ LICENSES/LicenseRef-BohemiaInteractive.txt of the source package.
 
 License: public-domain
  No copyright is claimed on the flags. Each SVG states the Creative Commons
