@@ -352,6 +352,36 @@ func TestStopTakesOverARunningJob(t *testing.T) {
 	}
 }
 
+func TestALaunchTellsWhatItWaitsFor(t *testing.T) {
+	f := newSystemd(t, newStore(t))
+	running := f.running(jobs.KindRestart, jobs.PhaseLocked)
+	var told []string
+	f.l.Waiting = func(r jobs.Record) { told = append(told, r.ID+" "+string(r.Phase)) }
+	f.sleep = []func(){nil, func() {
+		c, ok := f.store.PeekControl("x", running.ID)
+		require.True(t, ok)
+		f.became(*c.Stop, jobs.PhaseAnnouncing)
+	}}
+	_, err := f.l.Launch(t.Context(), ask(jobs.KindStop))
+	require.NoError(t, err)
+	want := running.ID + " locked"
+	assert.Equal(t, []string{want, want}, told)
+}
+
+func TestAnInvalidRequestIsNamedSo(t *testing.T) {
+	f := newSystemd(t, newStore(t))
+	var invalid *jobs.InvalidError
+	r := ask(jobs.KindStop)
+	r.Minutes, r.Lock = 5, 9
+	_, err := f.l.Launch(t.Context(), r)
+	require.ErrorAs(t, err, &invalid)
+	require.ErrorContains(t, err, "lock 9")
+	f.put("fail", "no bus")
+	_, err = f.l.Launch(t.Context(), ask(jobs.KindStop))
+	require.ErrorContains(t, err, "no bus")
+	assert.NotErrorAs(t, err, &invalid, "the same request may work later")
+}
+
 func TestStopWhenTheJobEndsMeanwhile(t *testing.T) {
 	f := newSystemd(t, newStore(t))
 	f.running(jobs.KindRestart, jobs.PhaseStarting)

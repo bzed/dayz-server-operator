@@ -24,7 +24,6 @@ import (
 
 	"github.com/bzed/dayz-server-operator/internal/config"
 	"github.com/bzed/dayz-server-operator/internal/jobs"
-	"github.com/bzed/dayz-server-operator/internal/site"
 )
 
 const (
@@ -34,22 +33,21 @@ const (
 	unitPolls = 8
 	// followPatience is how long a command goes on that gets no answer from systemd or from the record.
 	followPatience = time.Minute
-	// cancelPatience is how long a job may take to follow a cancel. A hanging RCon holds up the notice to
-	// the players and the unlock.
-	cancelPatience = 2 * time.Minute
 	// endWait is how long a command waits for the unit of a job that has ended.
 	endWait = 5 * time.Second
 
 	exitInterrupted = 130 // as of a program that SIGINT ended
 
-	maxActor        = 64       // bytes
-	maxAnnounceText = 400      // bytes, see jobs.Timeline
-	maxLogLine      = 64 << 10 // a longer one is printed in pieces
+	maxActor   = 64       // bytes
+	maxLogLine = 64 << 10 // a longer one is printed in pieces
 )
 
 // launcherOf builds the launcher of the jobs from the flags of a command, see lifecycleOf.
 func launcherOf(cmd *cobra.Command, cfg *config.Config, configPath string) jobs.Launcher {
-	l := jobs.Launcher{Store: jobs.Store{Dir: cfg.Paths.DB}, LC: lifecycleOf(cmd), Bin: cfg.Binary, ConfigPath: configPath}
+	l := jobs.Launcher{
+		Store: jobs.Store{Dir: cfg.Paths.DB}, LC: lifecycleOf(cmd), Bin: cfg.Binary, ConfigPath: configPath,
+		Now: time.Now, Sleep: pause,
+	}
 	if s, err := cmd.Flags().GetString("systemd-run"); err == nil {
 		l.SystemdRun = s
 	}
@@ -59,65 +57,6 @@ func launcherOf(cmd *cobra.Command, cfg *config.Config, configPath string) jobs.
 func systemdRunFlag(cmd *cobra.Command) {
 	cmd.Flags().String("systemd-run", "", "systemd-run binary to run")
 	_ = cmd.Flags().MarkHidden("systemd-run") // it fails only for an unknown flag
-}
-
-// countdownFlags are the flags of a countdown. What is not given comes from the configuration.
-type countdownFlags struct {
-	minutes, lock, kick int
-	text                string
-}
-
-// add adds the flags; what names the end of the countdown.
-func (f *countdownFlags) add(cmd *cobra.Command, what, defaultText string) {
-	cmd.Flags().IntVar(&f.minutes, "minutes", 0, "start the countdown this many minutes before the "+what+" (default: restarts.announce.minutes)")
-	cmd.Flags().IntVar(&f.lock, "lock", 0, "lock the server this many minutes before the "+what+" (default: restarts.announce.lock, lowered to fit)")
-	cmd.Flags().IntVar(&f.kick, "kick", 0, "kick the players this many minutes before the "+what+" (default: restarts.announce.kick, lowered to fit)")
-	cmd.Flags().StringVar(&f.text, "text", "", "announcement text (default: "+defaultText+")")
-}
-
-// given reports whether any of the flags was used.
-func (f *countdownFlags) given(cmd *cobra.Command) bool {
-	return slices.ContainsFunc([]string{"minutes", "lock", "kick"}, cmd.Flags().Changed) || f.text != ""
-}
-
-// timeline is the countdown of a job: a, with the given numbers in place of its own, and with text unless
-// another one was given.
-func (f *countdownFlags) timeline(cmd *cobra.Command, a site.Announce, text string) jobs.Timeline {
-	minutes, lock, kick := cmd.Flags().Changed("minutes"), cmd.Flags().Changed("lock"), cmd.Flags().Changed("kick")
-	t := configuredTimeline(a.Minutes, a.Lock, a.Kick, text)
-	if minutes {
-		t.Minutes = f.minutes
-	}
-	if lock {
-		t.Lock = f.lock
-	}
-	if kick {
-		t.Kick = f.kick
-	}
-	if f.text != "" {
-		t.Text = f.text
-	}
-	return fitted(t, lock, kick)
-}
-
-// configuredTimeline is a countdown of the configuration, in the form that a job takes.
-func configuredTimeline(minutes, lock, kick int, text string) jobs.Timeline {
-	return fitted(jobs.Timeline{Minutes: minutes, Lock: lock, Kick: kick, Text: oneLine(text, maxAnnounceText)}, false, false)
-}
-
-// fitted lowers the lock and the kick to the other numbers, unless they were given. The lock is never
-// later than the kick, which locks the server too.
-func fitted(t jobs.Timeline, lockGiven, kickGiven bool) jobs.Timeline {
-	if !kickGiven {
-		t.Kick = min(t.Kick, t.Minutes)
-		if lockGiven {
-			t.Kick = min(t.Kick, t.Lock)
-		}
-	}
-	if !lockGiven {
-		t.Lock = max(min(t.Lock, t.Minutes), t.Kick)
-	}
-	return t
 }
 
 // oneLine is a text without control characters, cut to limit bytes. White space becomes one space.
@@ -176,12 +115,40 @@ func withHint(err error) error {
 	return err
 }
 
-func cancelCommand(r jobs.Record) string {
-	verb := "restart"
-	if r.Kind == jobs.KindStop {
-		verb = "stop"
+// launchByHand is launchJob for a command that a person waits for. A stop does not depend on the job: if that
+// cannot be launched, the server is stopped without one, and there is no id.
+func launchByHand(ctx context.Context, cmd *cobra.Command, cfg *config.Config, l jobs.Launcher, r jobs.Request) (string, error) {
+	told := false
+	l.Waiting = func(running jobs.Record) {
+		switch {
+		case told:
+			return
+		case running.Phase == "" || running.Final():
+			say(cmd.ErrOrStderr(), r.Instance, "waiting for another job, which is just beginning or ending")
+		default:
+			say(cmd.ErrOrStderr(), r.Instance, "waiting until %s hands over to the stop", describe(running))
+		}
+		told = true
 	}
-	return "dzo " + verb + " " + r.Instance + " --cancel"
+	id, err := launchJob(ctx, cfg, l, r)
+	var (
+		busy    *jobs.BusyError
+		invalid *jobs.InvalidError
+	)
+	switch {
+	case err == nil:
+		return id, nil
+	case ctx.Err() != nil:
+		text := "the " + string(r.Kind) + " was withdrawn"
+		if r.Kind == jobs.KindStop {
+			text += " and has not stopped the server"
+		}
+		say(cmd.ErrOrStderr(), r.Instance, "%s", text)
+		return "", &exitCodeErr{code: exitInterrupted}
+	case r.Kind != jobs.KindStop || errors.As(err, &busy) || errors.As(err, &invalid):
+		return "", err
+	}
+	return "", stopPlainly(ctx, cmd, r.Instance, r.Minutes, err)
 }
 
 // interruptible is the context of a command that follows a job: an interrupt ends the following, and the
@@ -202,9 +169,9 @@ func launchAndFollow(cmd *cobra.Command, cfg *config.Config, configPath string, 
 	ctx, stop := interruptible(cmd)
 	defer stop()
 	l := launcherOf(cmd, cfg, configPath)
-	id, err := launchJob(ctx, cfg, l, r)
-	if err != nil {
-		return err
+	id, err := launchByHand(ctx, cmd, cfg, l, r)
+	if err != nil || id == "" {
+		return silent(cmd, err)
 	}
 	return silent(cmd, followJob(ctx, cmd, l, r.Instance, id))
 }
@@ -219,11 +186,16 @@ func launchEvery(cmd *cobra.Command, cfg *config.Config, configPath string, name
 	launch := func(i int) error {
 		r, err := request(names[i])
 		if err == nil {
-			ids[i], err = launchJob(ctx, cfg, l, r)
+			ids[i], err = launchByHand(ctx, cmd, cfg, l, r)
 		}
 		return err
 	}
-	return everyServer(ctx, cmd, names, atOnce, launch, func(i int) error { return followJob(ctx, cmd, l, names[i], ids[i]) })
+	return everyServer(ctx, cmd, names, atOnce, launch, func(i int) error {
+		if ids[i] == "" {
+			return nil // stopped without a job
+		}
+		return followJob(ctx, cmd, l, names[i], ids[i])
+	})
 }
 
 // everyServer does first, and then beside each other the rest, for each server. The error of one is
@@ -346,12 +318,12 @@ func watchJob(ctx context.Context, l jobs.Launcher, name, id string, see func(jo
 		case err == nil:
 			silence = time.Time{}
 		case silence.IsZero():
-			silence = time.Now()
-		case time.Since(silence) >= followPatience:
+			silence = l.Now()
+		case l.Now().Sub(silence) >= followPatience:
 			return last, fmt.Errorf("it is not known whether the job of %s goes on: %w", name, err)
 		}
-		if err := pause(ctx, followPoll); err != nil {
-			return last, err
+		if l.Sleep(ctx, followPoll); ctx.Err() != nil {
+			return last, ctx.Err()
 		}
 	}
 }
@@ -512,77 +484,20 @@ func (t *logTail) print(text string) {
 	}
 }
 
-// pause waits for d, and returns the error of ctx if that ends.
-func pause(ctx context.Context, d time.Duration) error {
+// pause waits for d or until ctx ends.
+func pause(ctx context.Context, d time.Duration) {
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {
 	case <-t.C:
 	case <-ctx.Done():
 	}
-	return ctx.Err()
-}
-
-var errNoCountdown = errors.New("no countdown is running")
-
-// cancelCountdown ends the countdown of a server, however it was started, and waits until the server is
-// unlocked.
-func cancelCountdown(ctx context.Context, cmd *cobra.Command, l jobs.Launcher, name string) error {
-	r, err := l.Cancel(ctx, name, "", actor())
-	switch {
-	case errors.Is(err, jobs.ErrNoJob):
-		return fmt.Errorf("%w for %s", errNoCountdown, name)
-	case errors.Is(err, jobs.ErrTooLate):
-		return tooLate(name)
-	case err != nil:
-		return err
-	}
-	since := time.Now()
-	rec, err := watchJob(ctx, l, name, r.ID, func(r jobs.Record) error {
-		switch {
-		case !r.Final() && !r.CountingDown():
-			return tooLate(name)
-		case time.Since(since) > cancelPatience:
-			return fmt.Errorf("the %s of %s has not followed the cancel yet, see %s", r.Kind, name, l.Store.LogPath(name))
-		}
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	if rec.Phase == jobs.PhaseDone {
-		return tooLate(name)
-	}
-	return reportJob(cmd, rec)
-}
-
-func tooLate(name string) error {
-	return fmt.Errorf("it is too late to cancel, the countdown of %s is over", name)
-}
-
-// cancelEvery ends every countdown. A server without one is no failure, unless no server has one.
-func cancelEvery(cmd *cobra.Command, l jobs.Launcher, names []string) error {
-	ctx, stop := interruptible(cmd)
-	defer stop()
-	without := make([]bool, len(names))
-	err := everyServer(ctx, cmd, names, true, func(i int) error {
-		err := cancelCountdown(ctx, cmd, l, names[i])
-		if without[i] = errors.Is(err, errNoCountdown); without[i] {
-			say(cmd.OutOrStdout(), names[i], "%v", errNoCountdown)
-			return nil
-		}
-		return err
-	}, func(int) error { return nil })
-	if err == nil && len(names) > 0 && !slices.Contains(without, false) {
-		return errNoCountdown
-	}
-	return err
 }
 
 // refuseWhileBusy is the error of a command that starts or stops a server itself while a job does. The
 // unit of a job that has ended is there for another moment, which it waits for.
 func refuseWhileBusy(ctx context.Context, l jobs.Launcher, name string) error {
-	for since := time.Now(); ; {
+	for since := l.Now(); ; {
 		busy, err := l.Busy(ctx, name)
 		if err != nil {
 			return err
@@ -590,11 +505,11 @@ func refuseWhileBusy(ctx context.Context, l jobs.Launcher, name string) error {
 		if busy == nil {
 			return nil
 		}
-		if !busy.Record.Final() || time.Since(since) >= endWait {
+		if !busy.Record.Final() || l.Now().Sub(since) >= endWait {
 			return withHint(busy)
 		}
-		if err := pause(ctx, followPoll); err != nil {
-			return err
+		if l.Sleep(ctx, followPoll); ctx.Err() != nil {
+			return ctx.Err()
 		}
 	}
 }

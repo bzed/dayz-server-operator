@@ -404,7 +404,7 @@ func newUpdateGCCmd() *cobra.Command {
 func newRestartCmd() *cobra.Command {
 	var configPath string
 	var countdown countdownFlags
-	var now, cancel, scheduled bool
+	var cancel, scheduled bool
 	cmd := &cobra.Command{
 		Use:   "restart <instance> [--minutes N --lock N --kick N --text T] [--now] [--cancel]",
 		Short: "Restart an instance gracefully: announce, lock, kick, stop, deploy pending updates, start",
@@ -425,7 +425,7 @@ func newRestartCmd() *cobra.Command {
 			if cancel {
 				ctx, stop := interruptible(cmd)
 				defer stop()
-				return cancelCountdown(ctx, cmd, l, name)
+				return silent(cmd, cancelCountdown(ctx, cmd, l, name))
 			}
 			if scheduled {
 				switch _, marked, err := l.Store.Mark(name); {
@@ -436,14 +436,12 @@ func newRestartCmd() *cobra.Command {
 					return nil
 				}
 			}
-			_, inst, err := loadInstance(configPath, name)
+			inst, err := siteInstance(cfg, name)
 			if err != nil {
 				return err
 			}
 			r := byHand(name, jobs.KindRestart)
-			if !now {
-				r.Timeline = countdown.timeline(cmd, inst.Restarts.Announce, inst.Restarts.Announce.Text)
-			}
+			r.Timeline = countdown.timeline(cmd, inst.Restarts.Announce, inst.Restarts.Announce.Text)
 			if !scheduled {
 				return launchAndFollow(cmd, cfg, configPath, r)
 			}
@@ -460,7 +458,7 @@ func newRestartCmd() *cobra.Command {
 	configFlag(cmd, &configPath)
 	systemdRunFlag(cmd)
 	countdown.add(cmd, "restart", "restarts.announce.text")
-	cmd.Flags().BoolVar(&now, "now", false, "no countdown: lock, kick and restart at once")
+	cmd.Flags().BoolVar(&countdown.now, "now", false, "no countdown: lock, kick and restart at once")
 	cmd.Flags().BoolVar(&cancel, "cancel", false, "cancel a restart (or stop) that is counting down, and unlock the server")
 	cmd.Flags().BoolVar(&scheduled, "scheduled", false, "the restart timer gives this: skip a server in maintenance or with a job, and do not follow")
 	_ = cmd.Flags().MarkHidden("scheduled") // it fails only for an unknown flag

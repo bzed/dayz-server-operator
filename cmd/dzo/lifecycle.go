@@ -154,7 +154,7 @@ func newInstanceApplyCmd() *cobra.Command {
 
 func newInstanceUpgradeCmd() *cobra.Command {
 	var configPath, build string
-	var dry, wipe, yes, now bool
+	var dry, wipe, yes bool
 	var countdown countdownFlags
 	c := &cobra.Command{
 		Use:   "upgrade <name> --build <buildid> [--wipe] [--dry-run]",
@@ -194,9 +194,7 @@ func newInstanceUpgradeCmd() *cobra.Command {
 			}
 			r := byHand(inst.Name, jobs.KindRestart)
 			r.Reason, r.Build, r.PrevBuild, r.Wipe = jobs.ReasonUpgrade, build, inst.Product.Build, wipe
-			if !now {
-				r.Timeline = countdown.timeline(cmd, inst.Restarts.Announce, inst.Restarts.Announce.Text)
-			}
+			r.Timeline = countdown.timeline(cmd, inst.Restarts.Announce, inst.Restarts.Announce.Text)
 			return launchAndFollow(cmd, cfg, configPath, r)
 		},
 	}
@@ -205,7 +203,7 @@ func newInstanceUpgradeCmd() *cobra.Command {
 	c.Flags().BoolVar(&dry, "dry-run", false, "show the render plan for the new build, change nothing")
 	c.Flags().BoolVar(&wipe, "wipe", false, "also delete the world (persistence) after a destructive snapshot")
 	c.Flags().BoolVar(&yes, "yes", false, "do not ask for confirmation (with --wipe)")
-	c.Flags().BoolVar(&now, "now", false, "no countdown: lock, kick and switch at once")
+	c.Flags().BoolVar(&countdown.now, "now", false, "no countdown: lock, kick and switch at once")
 	countdown.add(c, "restart", "restarts.announce.text")
 	systemdRunFlag(c)
 	_ = c.MarkFlagRequired("build")

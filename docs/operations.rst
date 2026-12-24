@@ -64,12 +64,14 @@ while a job runs.
 
 **A stop is always possible.** ``dzo stop`` replaces a restart or a start that runs. During the countdown of
 a restart, the times of the stop apply from then on. Later, the job ends and does not start the
-server. If RCon does not answer, it can take up to 45 seconds until the stop takes over.
+server. If RCon does not answer, it can take up to 45 seconds until the stop takes over. The command says
+that it waits. If you press Ctrl-C during this time, dzo withdraws the stop, and the other job goes on.
 
 **Cancel.** ``dzo restart <name> --cancel`` and ``dzo stop <name> --cancel`` do the same: they end the countdown
 of the server, however it was started. dzo tells the players, unlocks the server and keeps it running. The command
-waits until this is done. If there is no countdown, the command says so and exits with an error. It
-is too late to cancel when the players are kicked. If dzo cannot unlock the server, the
+waits until this is done. If there is no countdown, the command says so and exits with an error. You
+can cancel until dzo stops the server, also after the kick. Then it is too late. If you press Ctrl-C after dzo sent the
+cancel, the cancel still applies. If dzo cannot unlock the server, the
 command prints a warning with the RCon command that does it.
 
 **After a crash of the job,** systemd starts it again. The job goes on with the time that is left, and does not take
@@ -134,8 +136,9 @@ A graceful restart runs on a timeline. Every number is minutes before the restar
 
 The numbers and the text that you leave out come from ``restarts.announce``. If such a number does not fit those that
 you give, dzo lowers it: with ``--minutes 5`` and a configured lock of 7, the lock is at 5 minutes. The numbers
-that you give must fit: at most 1440 minutes, the lock not before the start of the countdown, and the kick
-not before the lock. The text can have 400 bytes and no control characters. dzo refuses other values.
+that you give must fit: at most 1440 minutes (one day), the lock not before the start of the countdown, and the kick
+not before the lock. The text can have 400 bytes and no control characters. dzo refuses other values. ``--now``
+ignores the numbers. The text is then the reason that the kicked players see.
 
 The countdown: the first message when it starts, then at 20 and 15 minutes
 left over RCon (``say``). From 10 minutes left on, a message comes once a minute
@@ -259,9 +262,15 @@ A server that ``dzo stop`` stopped is in maintenance. dzo writes a mark for it,
 A server that is down after a crash or a failed render is not in maintenance. The next scheduled restart tries to
 start it.
 
-If ``config.yaml`` does not load, ``dzo stop <name>`` without a countdown stops the server
-through systemd and prints a warning. The server is not marked then, so a scheduled restart starts it again.
-Correct ``config.yaml`` and run ``dzo stop <name>`` again.
+In two cases ``dzo stop`` stops the server directly through systemd, without a job:
+
+* ``config.yaml`` does not load, and you gave no countdown option. With ``--all`` or a countdown option the command fails.
+* The job cannot start, for example because ``paths.db`` is not writable or ``systemd-run`` fails. This also applies
+  to each server of ``--all``.
+
+Then the server stops at once, also if you asked for a countdown. dzo prints a warning with the reason. The server is
+not marked as in maintenance, so a restart that runs or the next scheduled restart can start it again. Correct the
+problem and run ``dzo stop <name>`` again.
 
 Scheduled restarts
 ------------------

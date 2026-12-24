@@ -57,6 +57,12 @@ func (e *BusyError) Error() string {
 	return fmt.Sprintf("a %s of %s is running (%s, %s)", r.Kind, r.Instance, r.Phase, why)
 }
 
+// InvalidError says that a request can never be launched as it is.
+type InvalidError struct{ Err error }
+
+func (e *InvalidError) Error() string { return e.Err.Error() }
+func (e *InvalidError) Unwrap() error { return e.Err }
+
 // live reports whether this is the record of a job that is under way.
 func (r Record) live() bool { return r.Phase != "" && !r.Final() }
 
@@ -72,6 +78,9 @@ type Launcher struct {
 	Timeout time.Duration
 	Now     func() time.Time
 	Sleep   func(context.Context, time.Duration)
+	// Waiting is told, before each sleep of a launch, which job is in the way. Its record is like that of
+	// a BusyError.
+	Waiting func(Record)
 }
 
 // UnitName is the unit of the job of a server. There is one name per server, so that systemd refuses a
@@ -79,14 +88,15 @@ type Launcher struct {
 func UnitName(name string) string { return "dzo-job@" + name + ".service" }
 
 // Launch starts a job under a new id, which it returns. If a job runs already, that is a *BusyError,
-// but a stop takes the running job over unless the server is stopping for good already. No error means
+// but a stop takes the running job over unless the server is stopping for good already. A bad request is an
+// *InvalidError. No error means
 // that systemd started the process of the job, or that the running job became the stop.
 //
 // It takes the lock of the record; do not hold it.
 func (l Launcher) Launch(ctx context.Context, r Request) (id string, err error) {
 	r.ID, r.Created = NewID(), l.now()
 	if err := r.validate(r.Instance); err != nil {
-		return "", err
+		return "", &InvalidError{Err: err}
 	}
 	if err := l.Store.PutRequest(r); err != nil {
 		return "", err
@@ -269,6 +279,9 @@ func (l Launcher) await(ctx context.Context, r Request) (begun bool, err error) 
 			return false, nil // the last job may still send its notifications
 		default:
 			return false, &BusyError{Record: rec}
+		}
+		if l.Waiting != nil {
+			l.Waiting(rec)
 		}
 		l.sleep(ctx, takeOverPoll)
 		if err := ctx.Err(); err != nil {

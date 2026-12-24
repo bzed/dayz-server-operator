@@ -54,6 +54,21 @@ func TestRestartsConfigValidatesTheAnnouncement(t *testing.T) {
 	require.Error(t, err, "the lock cannot come before the countdown")
 }
 
+func TestACountdownLastsADayAtMost(t *testing.T) {
+	for name, countdown := range map[string]func(i *Instance) *Announce{
+		"restarts.announce":        func(i *Instance) *Announce { return &i.Restarts.Announce },
+		"updates.restart_announce": func(i *Instance) *Announce { return &i.Updates.RestartAnnounce },
+	} {
+		i := validInstance()
+		countdown(&i).Minutes = 1440
+		require.NoError(t, i.Validate(), name)
+		countdown(&i).Minutes = 1441
+		err := i.Validate()
+		require.ErrorContains(t, err, name)
+		require.ErrorContains(t, err, "1440")
+	}
+}
+
 func TestBackupConfigValidatesTheSchedule(t *testing.T) {
 	err := (BackupConfig{Schedule: []string{"00:00", "Sat 22:30"}}).Validate()
 	require.NoError(t, err, "valid schedule")

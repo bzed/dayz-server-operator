@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -216,5 +217,81 @@ func TestStopAllWithNoInstances(t *testing.T) {
 	for _, flag := range []string{"--graceful", "--cancel"} {
 		out, err := e.run("stop", "--all", flag)
 		require.NoError(t, err, "stop --all %s on an empty site: %s", flag, out)
+	}
+}
+
+// The stop of a server does not depend on the job.
+func TestStopWithoutAJob(t *testing.T) {
+	for name, tc := range map[string]struct {
+		breaks func(e *cliEnv)
+		why    string
+	}{
+		"systemd-run fails": {func(e *cliEnv) { e.put("fails-x", "") }, "no bus"},
+		"no request":        {func(e *cliEnv) { writeFile(e.t, filepath.Join(e.cfg.Paths.DB, "jobs"), "in the way") }, "not a directory"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newCLIEnv(t, announcingSite(t))
+			tc.breaks(e)
+			out, err := e.run("stop", "x")
+			require.NoError(t, err, out)
+			assert.Equal(t, "--user stop dzo-x.service", e.systemctl())
+			assert.Contains(t, out, tc.why)
+			assert.Contains(t, out, "without a countdown")
+			assert.Contains(t, out, "not marked as in maintenance")
+
+			out, err = e.run("stop", "x", "--minutes", "5")
+			require.NoError(t, err, out)
+			assert.Equal(t, 2, strings.Count(e.systemctl(), "stop dzo-x.service"))
+			assert.Contains(t, out, "without the countdown of 5 minutes")
+
+			_, err = e.run("restart", "x")
+			require.ErrorContains(t, err, tc.why, "only a stop does that")
+			assert.Equal(t, 2, strings.Count(e.systemctl(), " dzo-x.service"))
+		})
+	}
+	t.Run("all", func(t *testing.T) {
+		e := newCLIEnv(t, announcingSite(t))
+		e.put("fails-x", "")
+		out, err := e.run("stop", "--all", "--graceful")
+		require.NoError(t, err, out)
+		assert.Equal(t, "--user stop dzo-x.service", e.systemctl())
+		assert.Contains(t, out, "x stops at once, without the countdown of 30 minutes")
+		assert.Contains(t, out, "y: the stop is done")
+	})
+	t.Run("and systemctl fails too", func(t *testing.T) {
+		e := newCLIEnv(t, announcingSite(t))
+		e.put("fails-x", "")
+		e.put("systemctl", "#!/bin/sh\nexit 1\n")
+		_, err := e.run("stop", "x")
+		require.Error(t, err)
+	})
+	t.Run("not when a stop runs", func(t *testing.T) {
+		e := newCLIEnv(t, announcingSite(t))
+		e.running("x", jobs.KindStop, jobs.PhaseStopping)
+		_, err := e.run("stop", "x")
+		require.ErrorContains(t, err, "a stop of x is running")
+		assert.Empty(t, e.systemctl())
+	})
+	t.Run("not with a bad request", func(t *testing.T) {
+		e := newCLIEnv(t, announcingSite(t))
+		_, err := e.run("stop", "x", "--minutes", "5", "--lock", "9")
+		require.ErrorContains(t, err, "minutes")
+		assert.Empty(t, e.systemctl())
+	})
+}
+
+func TestInterruptedWhileAStopWaits(t *testing.T) {
+	for _, args := range [][]string{{"stop", "x"}, {"stop", "--all"}} {
+		e := newCLIEnv(t, announcingSite(t))
+		r := e.running("x", jobs.KindRestart, jobs.PhaseAnnouncing)
+		b := e.start(args...)
+		b.says("x: waiting until a restart (manual by bob) hands over to the stop")
+		require.NoError(t, syscall.Kill(os.Getpid(), syscall.SIGINT))
+		assert.Equal(t, 130, exitCode(b.wait()), "%v", args)
+		assert.Contains(t, b.out.String(), "x: the stop was withdrawn and has not stopped the server")
+		assert.NotContains(t, b.out.String(), "context canceled")
+		_, asked := e.store.PeekControl("x", r.ID)
+		assert.False(t, asked, "the restart goes on")
+		assert.Empty(t, e.systemctl(), "no stop without the job either")
 	}
 }

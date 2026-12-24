@@ -14,6 +14,7 @@ import (
 	"github.com/bzed/dayz-server-operator/internal/backup"
 	"github.com/bzed/dayz-server-operator/internal/config"
 	"github.com/bzed/dayz-server-operator/internal/instance"
+	"github.com/bzed/dayz-server-operator/internal/resolve"
 )
 
 // backupFor resolves an instance and checks that it can be backed up.
@@ -22,6 +23,10 @@ func backupFor(configPath, name string) (*backup.Manager, error) {
 	if err != nil {
 		return nil, err
 	}
+	return backupOf(cfg, inst)
+}
+
+func backupOf(cfg *config.Config, inst *resolve.Instance) (*backup.Manager, error) {
 	if err := backup.Check(cfg, inst); err != nil {
 		return nil, err
 	}
@@ -253,7 +258,7 @@ func newRestoreCmd() *cobra.Command {
 			"for example mpmissions/<map>/storage_1.",
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := config.Load(configPath)
+			cfg, inst, err := loadInstance(configPath, args[0])
 			if err != nil {
 				return err
 			}
@@ -261,7 +266,7 @@ func newRestoreCmd() *cobra.Command {
 			if err := refuseWhileBusy(cmd.Context(), l, args[0]); err != nil {
 				return err
 			}
-			m, err := backupFor(configPath, args[0])
+			m, err := backupOf(cfg, inst)
 			if err != nil {
 				return err
 			}

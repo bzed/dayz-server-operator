@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os/exec"
 	"strconv"
@@ -75,11 +76,15 @@ func lifecycleOf(cmd *cobra.Command) instance.Lifecycle {
 	return lc
 }
 
-// stopPlainly stops a server without a job, when the configuration does not load.
-func stopPlainly(cmd *cobra.Command, name string, why error) error {
-	_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %v\nwarning: %s is not marked as in maintenance, so a restart that is under way or "+
-		"scheduled can start it again\n", why, name)
-	return lifecycleOf(cmd).Stop(cmd.Context(), name)
+// stopPlainly stops a server without a job and without its countdown, when there can be no job.
+func stopPlainly(ctx context.Context, cmd *cobra.Command, name string, minutes int, why error) error {
+	countdown := "a countdown"
+	if minutes > 0 {
+		countdown = fmt.Sprintf("the countdown of %d minutes", minutes)
+	}
+	_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s stops at once, without %s: %v\nwarning: %s is not marked as in maintenance, so a restart "+
+		"that is under way or scheduled can start it again\n", name, countdown, why, name)
+	return lifecycleOf(cmd).Stop(ctx, name)
 }
 
 // known refuses a name that is no server: a job would mark it as in maintenance. A server that is not in
@@ -114,7 +119,8 @@ func newStopCmd() *cobra.Command {
 			"that are not given come from the instance's restarts.announce. A stopped server is in maintenance: scheduled " +
 			"restarts and the update check skip it until dzo start or dzo restart. After a reboot of the host it starts " +
 			"again, unless --no-start-after-reboot is given. The stop is a job of its own (a systemd unit): the command " +
-			"prints its log, and Ctrl-C ends only the printing. A stop replaces a restart that is counting down. --cancel " +
+			"prints its log, and Ctrl-C ends only the printing. A stop replaces a restart that is counting down. If the job " +
+			"cannot be launched, the server is stopped at once, without a countdown and without maintenance. --cancel " +
 			"ends a countdown and unlocks the server. --all takes every instance of the site: the stops run at the same " +
 			"time, so every server stops together, and each one counts down with its own restarts.announce values " +
 			"(the flags override them for every instance). An instance that fails does not stop the others; the " +
@@ -128,13 +134,13 @@ func newStopCmd() *cobra.Command {
 			cfg, err := config.Load(configPath)
 			switch {
 			case err != nil && !all && !counting && !cancel:
-				return stopPlainly(cmd, args[0], err) // a stop is always possible
+				return stopPlainly(cmd.Context(), cmd, args[0], 0, err) // a stop is always possible
 			case err != nil:
 				return err
 			case !all && cancel:
 				ctx, stop := interruptible(cmd)
 				defer stop()
-				return cancelCountdown(ctx, cmd, launcherOf(cmd, cfg, configPath), args[0])
+				return silent(cmd, cancelCountdown(ctx, cmd, launcherOf(cmd, cfg, configPath), args[0]))
 			}
 			if !all && !counting {
 				if err := known(cmd, cfg, args[0]); err != nil {

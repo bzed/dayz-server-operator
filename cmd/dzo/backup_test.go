@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/bzed/dayz-server-operator/internal/btrfs"
+	"github.com/bzed/dayz-server-operator/internal/jobs"
 )
 
 // btrfsData returns a data directory on btrfs (DZO_BTRFS_TESTDIR, or the
@@ -111,6 +112,31 @@ func TestBackupAndRestoreThroughTheCLI(t *testing.T) {
 	}
 	_, err = runCmd(t, "backup", "create", "x", "--reason", "bogus", "--config", cfg)
 	assert.Error(t, err, "an unknown reason must fail")
+}
+
+func TestRestoreEndsTheMaintenance(t *testing.T) {
+	cfg, root, _ := renderSetupIn(t, btrfsData(t))
+	out, err := runCmd(t, "instance", "render", "x", "--config", cfg)
+	require.NoError(t, err, out)
+	out, err = runCmd(t, "backup", "create", "x", "--config", cfg)
+	require.NoError(t, err, out)
+	id := strings.Fields(out)[0]
+	e := newCLIEnv(t, cfg)
+	restore := func(state string) (marked bool) {
+		e.put("state", state)
+		require.NoError(t, e.store.SetMark("x", jobs.Mark{By: "anna"}))
+		writeFile(t, filepath.Join(root, "marker"), "live")
+		out, err := e.run("restore", "x", id)
+		require.NoError(t, err, out)
+		assert.NoFileExists(t, filepath.Join(root, "marker"))
+		_, marked, err = e.store.Mark("x")
+		require.NoError(t, err)
+		return marked
+	}
+	assert.True(t, restore("inactive"), "it stays stopped")
+	assert.NotContains(t, e.systemctl(), "start")
+	assert.False(t, restore("active"), "systemd starts no server with a mark")
+	assert.Regexp(t, `start dzo-x\.service$`, e.systemctl())
 }
 
 func TestRenderTakesTheSnapshotsThePolicyAsks(t *testing.T) {

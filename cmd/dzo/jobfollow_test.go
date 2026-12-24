@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -163,6 +164,20 @@ func (e *cliEnv) log(name, text string) {
 	require.NoError(e.t, f.Close())
 }
 
+// fastLauncher is a launcher whose clock moves only while it waits, and a command for its output. waited is
+// how far it moved.
+func (e *cliEnv) fastLauncher() (cmd *cobra.Command, l jobs.Launcher, waited func() time.Duration) {
+	start := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	now := start
+	cmd = &cobra.Command{}
+	cmd.SetOut(&syncBuf{})
+	cmd.SetErr(&syncBuf{})
+	l = launcherOf(cmd, e.cfg, e.cfgPath)
+	l.Now = func() time.Time { return now }
+	l.Sleep = func(_ context.Context, d time.Duration) { now = now.Add(d) }
+	return cmd, l, func() time.Duration { return now.Sub(start) }
+}
+
 // background is a command that runs beside the test.
 type background struct {
 	t     *testing.T
@@ -258,48 +273,6 @@ func TestRestartLaunchesAndFollows(t *testing.T) {
 		require.Error(t, err)
 		assert.Empty(t, e.read("args"))
 	})
-}
-
-func TestCountdownNumbersFit(t *testing.T) {
-	for _, tc := range []struct {
-		flags string
-		want  jobs.Timeline
-		err   string
-	}{
-		{flags: "--minutes 5", want: jobs.Timeline{Minutes: 5, Lock: 5, Kick: 3}},
-		{flags: "--minutes 2", want: jobs.Timeline{Minutes: 2, Lock: 2, Kick: 2}},
-		{flags: "--lock 1", want: jobs.Timeline{Minutes: 30, Lock: 1, Kick: 1}},
-		{flags: "--kick 9", want: jobs.Timeline{Minutes: 30, Lock: 9, Kick: 9}},
-		{flags: "--minutes 10 --lock 4 --kick 2 --text Bye", want: jobs.Timeline{Minutes: 10, Lock: 4, Kick: 2, Text: "Bye"}},
-		{flags: "--minutes 5 --now", want: jobs.Timeline{}},
-		{flags: "--minutes 5 --lock 6", err: "minutes 5, lock 6"},
-		{flags: "--minutes -1", err: "minutes -1"},
-		{flags: "--minutes 1441", err: "minutes 1441"},
-	} {
-		t.Run(tc.flags, func(t *testing.T) {
-			e := newCLIEnv(t, announcingSite(t))
-			out, err := e.run(append([]string{"restart", "x"}, strings.Fields(tc.flags)...)...)
-			if tc.err != "" {
-				require.ErrorContains(t, err, tc.err)
-				return
-			}
-			require.NoError(t, err, out)
-			assert.Equal(t, tc.want, e.request("x").Timeline)
-		})
-	}
-}
-
-// A text of the configuration that a job refuses must not end every scheduled restart.
-func TestAConfiguredTextFits(t *testing.T) {
-	cfg := announcingSite(t)
-	yaml := filepath.Join(filepath.Dir(cfg), "site", "instances", "x", "instance.yaml")
-	b, err := os.ReadFile(yaml)
-	require.NoError(t, err)
-	writeFile(t, yaml, string(b)+"restarts:\n  announce:\n    minutes: 5\n    lock: 2\n    kick: 1\n    text: |\n      Back\n      soon "+strings.Repeat("\u00e4", 300)+"\n")
-	e := newCLIEnv(t, cfg)
-	out, err := e.run("restart", "x")
-	require.NoError(t, err, out)
-	assert.True(t, strings.HasPrefix(e.request("x").Text, "Back soon \u00e4\u00e4"), e.request("x").Text)
 }
 
 func TestActor(t *testing.T) {
@@ -424,66 +397,6 @@ func TestStartAllIsStaggered(t *testing.T) {
 	_, err = e.run("start", "x")
 	require.NoError(t, err)
 	assert.False(t, e.request("x").Stagger)
-}
-
-func TestCancelWithoutACountdown(t *testing.T) {
-	e := newCLIEnv(t, announcingSite(t))
-	for _, args := range [][]string{{"restart", "x"}, {"stop", "x"}, {"stop", "--all"}} {
-		_, err := e.run(append(args, "--cancel")...)
-		require.ErrorContains(t, err, "no countdown is running", "%v", args)
-	}
-	e.running("x", jobs.KindRestart, jobs.PhaseStarting)
-	_, err := e.run("restart", "x", "--cancel")
-	require.ErrorContains(t, err, "too late")
-}
-
-func TestCancelWaitsForTheEnd(t *testing.T) {
-	// The job sees the cancel and ends.
-	obey := func(e *cliEnv, name string, id string, change func(r *jobs.Record)) {
-		require.Eventually(e.t, func() bool {
-			c, ok := e.store.PeekControl(name, id)
-			return ok && c.Cancel && c.By == "anna"
-		}, 10*time.Second, 5*time.Millisecond)
-		e.end(name, change)
-	}
-	cancelled := func(r *jobs.Record) { r.Phase, r.EndedBy = jobs.PhaseCancelled, "anna" }
-	t.Run("cancelled", func(t *testing.T) {
-		e := newCLIEnv(t, announcingSite(t))
-		r := e.running("x", jobs.KindRestart, jobs.PhaseLocked)
-		b := e.start("stop", "x", "--cancel")
-		obey(e, "x", r.ID, cancelled)
-		require.NoError(t, b.wait())
-		assert.Contains(t, b.out.String(), "x: the restart was cancelled by anna")
-	})
-	t.Run("still locked", func(t *testing.T) {
-		e := newCLIEnv(t, announcingSite(t))
-		r := e.running("x", jobs.KindStop, jobs.PhaseLocked)
-		b := e.start("restart", "x", "--cancel")
-		obey(e, "x", r.ID, func(r *jobs.Record) {
-			cancelled(r)
-			r.Error = "the unlock failed, the server may still be locked"
-		})
-		require.NoError(t, b.wait())
-		assert.Contains(t, b.out.String(), "warning: the unlock failed, the server may still be locked")
-	})
-	t.Run("too late after all", func(t *testing.T) {
-		e := newCLIEnv(t, announcingSite(t))
-		r := e.running("x", jobs.KindRestart, jobs.PhaseKicked)
-		b := e.start("restart", "x", "--cancel")
-		require.Eventually(t, func() bool { _, ok := e.store.PeekControl("x", r.ID); return ok }, 10*time.Second, 5*time.Millisecond)
-		r.Phase = jobs.PhaseStopping
-		e.save(r)
-		require.ErrorContains(t, b.wait(), "too late")
-	})
-	t.Run("all", func(t *testing.T) {
-		e := newCLIEnv(t, announcingSite(t))
-		r := e.running("y", jobs.KindStop, jobs.PhaseAnnouncing)
-		b := e.start("stop", "--all", "--cancel")
-		obey(e, "y", r.ID, cancelled)
-		require.NoError(t, b.wait(), "x has no countdown, which is no failure")
-		assert.Contains(t, b.out.String(), "y: the stop was cancelled")
-		assert.Contains(t, b.out.String(), "x: no countdown is running")
-	})
 }
 
 func TestOldCancelFileIsRemoved(t *testing.T) {
@@ -729,6 +642,41 @@ func TestFollowAJobThatDied(t *testing.T) {
 		_, err := e.run("restart", "x")
 		require.ErrorContains(t, err, "dzo-job@x.service")
 	})
+}
+
+func TestFollowWithoutAnAnswerFromSystemd(t *testing.T) {
+	e := newCLIEnv(t, announcingSite(t))
+	r := e.running("x", jobs.KindRestart, jobs.PhaseAnnouncing)
+	e.put("systemctl", "#!/bin/sh\necho no bus >&2\nexit 1\n")
+	cmd, l, waited := e.fastLauncher()
+	err := followJob(t.Context(), cmd, l, "x", r.ID)
+	require.ErrorContains(t, err, "it is not known whether the job of x goes on")
+	require.ErrorContains(t, err, "no bus")
+	assert.InDelta(t, time.Minute, waited(), float64(3*time.Second))
+}
+
+func TestFollowForgetsAShortSilenceOfSystemd(t *testing.T) {
+	e := newCLIEnv(t, announcingSite(t))
+	r := e.running("x", jobs.KindRestart, jobs.PhaseAnnouncing)
+	answers := e.read("systemctl")
+	cmd, l, waited := e.fastLauncher()
+	sleep, broken := l.Sleep, false
+	l.Sleep = func(ctx context.Context, d time.Duration) { // 40 of 60 seconds without an answer
+		sleep(ctx, d)
+		if now := waited() % time.Minute; now < 40*time.Second != broken {
+			broken = !broken
+			text := answers
+			if broken {
+				text = "#!/bin/sh\nexit 1\n"
+			}
+			e.put("systemctl", text)
+		}
+		if waited() == 5*time.Minute {
+			e.end("x", func(r *jobs.Record) { r.Phase = jobs.PhaseDone })
+		}
+	}
+	require.NoError(t, followJob(t.Context(), cmd, l, "x", r.ID))
+	assert.Equal(t, 5*time.Minute, waited())
 }
 
 func TestUpgradeIsAJob(t *testing.T) {

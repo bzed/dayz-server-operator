@@ -134,7 +134,18 @@ func (c BackupConfig) Validate() error {
 	return nil
 }
 
-// Validate checks every schedule entry.
+// maxAnnounceMinutes is the longest countdown; a restart job (jobs.Timeline) takes no longer one.
+const maxAnnounceMinutes = 24 * 60
+
+// validateMinutes refuses a countdown that no job takes. key is the one of the announcement.
+func (a Announce) validateMinutes(key string) error {
+	if a.Minutes > maxAnnounceMinutes {
+		return fmt.Errorf("%s.minutes: at most %d (one day), got %d", key, maxAnnounceMinutes, a.Minutes)
+	}
+	return nil
+}
+
+// Validate checks every schedule entry and the announcement.
 func (c RestartsConfig) Validate() error {
 	for _, s := range c.Schedule {
 		if _, err := ParseRestartTime(s); err != nil {
@@ -144,6 +155,9 @@ func (c RestartsConfig) Validate() error {
 	a := c.Announce
 	if a.Minutes < 0 || a.Lock < 0 || a.Kick < 0 || (a.Minutes > 0 && (a.Kick > a.Lock || a.Lock > a.Minutes)) {
 		return fmt.Errorf("restarts.announce: want minutes >= lock >= kick >= 0 (minutes before the restart), got %d, %d, %d", a.Minutes, a.Lock, a.Kick)
+	}
+	if err := a.validateMinutes("restarts.announce"); err != nil {
+		return err
 	}
 	return a.validateWays("restarts.announce.ways")
 }

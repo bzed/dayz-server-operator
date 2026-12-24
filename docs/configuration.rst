@@ -557,7 +557,7 @@ replaces the site's (see :ref:`site-yaml` for the rules). The notes below say
      max_delay: 12h                # default: none
      restart_minute: 0             # default: unset
      restart_announce:             # default: none (no countdown fields set)
-       minutes: 12
+       minutes: 12                 # default: 0 (no countdown); at most 1440
        lock: 5
        kick: 2
        text: "MOD UPDATE! Restart" # default: none
@@ -566,7 +566,7 @@ replaces the site's (see :ref:`site-yaml` for the rules). The notes below say
    restarts:
      schedule: ["04:00", "Sat 16:00"]   # default: none (no maintenance restart)
      announce:                     # how it reaches the players, see operations
-       minutes: 30
+       minutes: 30                 # default: 0 (no countdown); at most 1440
        lock: 7
        kick: 3
        text: "Restart"
@@ -858,7 +858,7 @@ Keys:
    ``restart_minute``
       See below.
    ``restart_announce``
-      The countdown of an update restart, the keys of ``restarts.announce``.
+      The countdown of an update restart, the keys and the limit of ``restarts.announce``.
 
 ``welcome``
    The message every player gets when joining. The default is ``Welcome to #name!``. Set your
@@ -920,7 +920,10 @@ Keys:
       The times of day as ``HH:MM`` or ``Mon,Thu HH:MM``, see :doc:`operations`. Default: none.
    ``announce``
       The countdown before the restart: ``minutes``, ``lock`` and ``kick`` (minutes before the
-      restart, ``minutes`` >= ``lock`` >= ``kick``). ``text`` is the message. ``ways`` sets how
+      restart, ``minutes`` >= ``lock`` >= ``kick``). The default is 0, no countdown. ``minutes`` can be 1440
+      (one day) at most, because no restart takes a longer countdown. With a larger value the instance is not valid:
+      ``dzo site validate`` and every command that uses the instance name the key and the limit. After a change, run ``dzo
+      instance apply <name>``: the timer starts ``minutes`` before the restart. ``text`` is the message. ``ways`` sets how
       and when it reaches the players, with ``within``, ``way``, ``type``, ``every``, ``at`` and
       ``now``. The explanation is in :doc:`operations`.
 
