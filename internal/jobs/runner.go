@@ -12,6 +12,7 @@ import (
 
 	"github.com/bzed/dayz-server-operator/internal/instance"
 	"github.com/bzed/dayz-server-operator/internal/notify"
+	"github.com/bzed/dayz-server-operator/internal/safefs"
 )
 
 const (
@@ -188,8 +189,8 @@ func (j *job) begin(ctx context.Context, req Request, last Record) error {
 	marked, merr := j.leftAlone(req)
 	switch {
 	case merr != nil:
-		next, rec.Error = PhaseFailed, fmt.Sprintf("the maintenance mark cannot be read, nothing was done: %v", merr)
-		j.log("%s", rec.Error)
+		next, rec.Error = PhaseFailed, "the maintenance mark cannot be read, nothing was done: "+safefs.HostText(merr, merr.Error())
+		j.log("the maintenance mark cannot be read, nothing was done: %v", merr)
 	case marked:
 		next, rec.Note = PhaseCancelled, noteMaintenance
 		j.log("%s", noteMaintenance)

@@ -126,7 +126,9 @@ If the text is ``the host has an error``, for example ``no space left on device`
 the site are correct. Correct the disk or the permissions. The log names the path.
 
 #. Look at the log of the job on the host: ``<paths.db>/jobs/<name>.log``. It has the full error. If the text
-   names the log of ``dzo-watchdog``, use ``journalctl --user -u dzo-watchdog``.
+   names the log of ``dzo-watchdog``, use ``journalctl --user -u dzo-watchdog``. If there was no job, because the web or
+   the API could not start it, use ``journalctl --user -u dzo-serve``. For a scheduled restart, use
+   ``journalctl --user -u dzo-restart-<name>``.
 #. Correct the file, and check the site with ``dzo site validate``.
 #. Run the command again.
 

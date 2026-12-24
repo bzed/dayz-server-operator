@@ -567,10 +567,11 @@ var randomID = regexp.MustCompile(`[0-9a-f]{16}`)
 // launchFailed tells that there is no job, once per error: without one nobody else can, and the
 // check tries again every hour.
 func (e *Engine) launchFailed(ctx context.Context, is *InstanceState, inst *resolve.Instance, err error) {
-	if randomID.ReplaceAllString(is.LastError, "") != randomID.ReplaceAllString(err.Error(), "") {
-		e.notify(ctx, notify.Event{Kind: notify.KindJobFailed, Instance: inst.Name, Data: map[string]any{"Job": "mod update of " + inst.Name, "Error": err.Error()}}, inst)
+	text := jobs.LaunchText(err)
+	if randomID.ReplaceAllString(is.LastError, "") != randomID.ReplaceAllString(text, "") {
+		e.notify(ctx, notify.Event{Kind: notify.KindJobFailed, Instance: inst.Name, Data: map[string]any{"Job": "mod update of " + inst.Name, "Error": text}}, inst)
 	}
-	is.LastError = err.Error()
+	is.LastError = text
 }
 
 // genStore is what GC needs of a cache store.

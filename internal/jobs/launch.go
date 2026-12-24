@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/bzed/dayz-server-operator/internal/instance"
+	"github.com/bzed/dayz-server-operator/internal/safefs"
 )
 
 const (
@@ -82,6 +83,20 @@ func (e *UnknownError) Outcome() string {
 
 // Unwrap returns both errors.
 func (e *UnknownError) Unwrap() []error { return []error{e.Err, e.Why} }
+
+// LaunchText is the text of an error of Launch for a client, a history or an alert. An error of the host is in it
+// without the paths, so the caller logs err.
+func LaunchText(err error) string {
+	text := safefs.HostText(err, "")
+	var unknown *UnknownError
+	switch {
+	case text == "":
+		return err.Error()
+	case errors.As(err, &unknown):
+		return text + "; " + unknown.Outcome()
+	}
+	return text
+}
 
 // live reports whether this is the record of a job that is under way.
 func (r Record) live() bool { return r.Phase != "" && !r.Final() }

@@ -223,6 +223,26 @@ func TestStopThatCannotWriteTheMarkSaysSo(t *testing.T) {
 	assert.Len(t, b.sent(notify.KindJobFailed), 1, "once")
 }
 
+// The log has the path. The record and the alert do not: people without access to the host read them.
+func TestTheMarkIsNotWrittenBecauseOfTheHost(t *testing.T) {
+	b := newBench(t)
+	dir := filepath.Join(b.store.Dir, "maintenance")
+	require.NoError(t, os.MkdirAll(dir, 0o750))
+	require.NoError(t, os.Chmod(dir, 0o500))                          //nolint:gosec // a directory
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })                    //nolint:gosec // as above
+	if f, err := os.Create(filepath.Join(dir, "probe")); err == nil { //nolint:gosec // below t.TempDir
+		_ = f.Close()
+		t.Skip("root may write everywhere")
+	}
+	r := b.run(b.ask(jobs.KindStop, nil))
+	const want = "the server is not marked as in maintenance: the host has an error: permission denied"
+	assert.Equal(t, want, r.Note)
+	alerts := b.sent(notify.KindJobFailed)
+	require.Len(t, alerts, 1)
+	assert.Equal(t, want, alerts[0].Data["Error"])
+	assert.Contains(t, strings.Join(b.logged, "\n"), "maintenance/.tmp-")
+}
+
 func TestStartInstallsUpdatesAndClearsTheMark(t *testing.T) { // F16
 	b := newBench(t)
 	b.setState("inactive")

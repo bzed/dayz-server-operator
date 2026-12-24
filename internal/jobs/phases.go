@@ -13,6 +13,7 @@ import (
 
 	"github.com/bzed/dayz-server-operator/internal/instance"
 	"github.com/bzed/dayz-server-operator/internal/notify"
+	"github.com/bzed/dayz-server-operator/internal/safefs"
 )
 
 const (
@@ -223,7 +224,7 @@ func (j *job) stop(ctx context.Context) (Phase, error) {
 		return j.move(PhaseDone, func(r *Record) {
 			if merr != nil {
 				r.Unmarked = true
-				r.Note = also(r.Note, what+": "+merr.Error())
+				r.Note = also(r.Note, what+": "+safefs.HostText(merr, merr.Error()))
 			}
 		}), nil
 	case err == nil:
@@ -387,7 +388,7 @@ func (j *job) start(ctx context.Context) (Phase, error) {
 		// systemd skips the start of a server that has a mark, and reports success.
 		err = fmt.Errorf("the server is %s after the start", state)
 		if merr != nil {
-			err = fmt.Errorf("%w: %w", err, merr)
+			err = fmt.Errorf("%w: %s", err, safefs.HostText(merr, merr.Error()))
 		}
 	}
 	if err != nil {

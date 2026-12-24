@@ -357,24 +357,31 @@ func TestALaunchThatKeepsFailingIsToldOnce(t *testing.T) {
 	ev.mod("g2")
 	store := jobs.Store{Dir: filepath.Join(t.TempDir(), "db")}
 	requests := filepath.Join(store.Dir, "jobs", "requests")
+	var says string // "" is the text of the error
 	fails := func() string {
 		ev.events = nil
 		// The temporary file has another name each time.
 		ev.launchErr = store.PutRequest(jobs.Request{ID: jobs.NewID(), Instance: "x"})
 		require.Error(t, ev.launchErr)
 		require.Equal(t, "failed", ev.outcome(ev.check(true)).Action)
-		assert.Equal(t, ev.launchErr.Error(), mustState(t, ev).Instances["x"].LastError)
+		if says == "" {
+			says = ev.launchErr.Error()
+		}
+		assert.Equal(t, says, mustState(t, ev).Instances["x"].LastError)
 		ev.advance(time.Hour)
 		return ev.kinds()
 	}
 	require.NoError(t, os.MkdirAll(filepath.Dir(requests), 0o750))
 	require.NoError(t, os.Mkdir(requests, 0o500))
+	says = "the host has an error: permission denied"
 	assert.Equal(t, "job_failed", fails())
+	assert.Equal(t, says, ev.events[0].Data["Error"], "without the path")
 	first := ev.launchErr.Error()
 	assert.Empty(t, fails(), "the same error, an hour later")
 	assert.NotEqual(t, first, ev.launchErr.Error(), "its text is another one")
 	require.NoError(t, os.Remove(requests))
 	write(t, requests, "")
+	says = ""
 	assert.Equal(t, "job_failed", fails(), "another error")
 }
 

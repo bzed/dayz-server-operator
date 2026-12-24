@@ -25,6 +25,7 @@ import (
 	"github.com/bzed/dayz-server-operator/internal/jobs"
 	"github.com/bzed/dayz-server-operator/internal/notify"
 	"github.com/bzed/dayz-server-operator/internal/resolve"
+	"github.com/bzed/dayz-server-operator/internal/safefs"
 	"github.com/bzed/dayz-server-operator/internal/site"
 	"github.com/bzed/dayz-server-operator/internal/steam"
 	"github.com/bzed/dayz-server-operator/internal/units"
@@ -427,7 +428,7 @@ func scheduledRestart(cmd *cobra.Command, cfg *config.Config, l jobs.Launcher, n
 	r.Reason, r.Actor = jobs.ReasonScheduled, ""
 	switch _, marked, err := l.Store.Mark(name); {
 	case err != nil:
-		return notBegun(cmd, cfg, r, nil, fmt.Errorf("the maintenance mark cannot be read, the server was not restarted: %w", err))
+		return notBegun(cmd, cfg, r, nil, "the maintenance mark cannot be read, the server was not restarted: ", err)
 	case marked:
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s is in maintenance, skipped\n", name)
 		return nil
@@ -438,7 +439,7 @@ func scheduledRestart(cmd *cobra.Command, cfg *config.Config, l jobs.Launcher, n
 		r.Timeline = countdown.timeline(cmd, inst.Restarts.Announce, inst.Restarts.Announce.Text)
 	case !cmd.Flags().Changed("minutes"):
 		// If the site loads again when the job looks at it, that would be a restart without a countdown.
-		return notBegun(cmd, cfg, r, nil, err)
+		return notBegun(cmd, cfg, r, nil, "", err)
 	default:
 		// The timer gives the numbers. The job checks the site before it tells the players anything, and fails.
 		say(cmd.ErrOrStderr(), name, "warning: the configuration does not load, the job looks at it again: %v", err)
@@ -451,16 +452,20 @@ func scheduledRestart(cmd *cobra.Command, cfg *config.Config, l jobs.Launcher, n
 		say(cmd.ErrOrStderr(), name, "the scheduled restart is skipped: %v", busy)
 		return nil
 	case err != nil && cmd.Context().Err() == nil:
-		return notBegun(cmd, cfg, r, inst, err)
+		return notBegun(cmd, cfg, r, inst, "", err)
 	}
 	return err
 }
 
 // notBegun does for a job that never was what a job does when it fails: the entry in the history and the alert. It
-// returns err. inst is nil if it is not known.
-func notBegun(cmd *cobra.Command, cfg *config.Config, r jobs.Request, inst *resolve.Instance, err error) error {
+// returns err, with what before its text. inst is nil if it is not known.
+func notBegun(cmd *cobra.Command, cfg *config.Config, r jobs.Request, inst *resolve.Instance, what string, err error) error {
 	logf := func(f string, a ...any) { say(cmd.ErrOrStderr(), r.Instance, f, a...) }
 	text := recordError(cfg, r.Instance, "the journal of dzo-restart-"+r.Instance, logf)(err).Error()
+	if safefs.HostText(err, "") != "" {
+		text = jobs.LaunchText(err)
+	}
+	text = what + text
 	if herr := (jobs.Store{Dir: cfg.Paths.DB}).Append(r.Instance, jobs.Entry{
 		Time: time.Now(), Kind: r.Kind, Reason: r.Reason, Actor: r.Actor, Source: r.Source, Result: jobs.PhaseFailed, Error: text,
 	}); herr != nil {
@@ -475,7 +480,7 @@ func notBegun(cmd *cobra.Command, cfg *config.Config, r jobs.Request, inst *reso
 			logf("notification failed: %v", nerr)
 		}
 	}
-	return err
+	return fmt.Errorf("%s%w", what, err)
 }
 
 func newUnitsCmd() *cobra.Command {

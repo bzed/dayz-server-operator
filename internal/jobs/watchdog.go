@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/bzed/dayz-server-operator/internal/instance"
+	"github.com/bzed/dayz-server-operator/internal/safefs"
 )
 
 const (
@@ -201,7 +202,9 @@ func (w Watchdog) waits(j *job, f *found) bool {
 // gives back the lock.
 func (w Watchdog) unsaved(ctx context.Context, j *job, f *found, err error) error {
 	r := f.rec
-	err = fmt.Errorf("the job died in the phase %s, and its record cannot be saved: %w", r.Phase, err)
+	died := fmt.Sprintf("the job died in the phase %s, and its record cannot be saved: ", r.Phase)
+	what := errors.New(died + safefs.HostText(err, err.Error())) // the alert
+	err = fmt.Errorf("%s%w", died, err)
 	age := j.now().Sub(r.Updated)
 	if age < 0 || age > unsavedLimit {
 		f.unlock()
@@ -212,15 +215,17 @@ func (w Watchdog) unsaved(ctx context.Context, j *job, f *found, err error) erro
 		f.unlock()
 	case w.mayBeLocked(f):
 		f.unlock()
-		err = errors.Join(err, w.unlock(ctx, j.name))
+		uerr := w.unlock(ctx, j.name)
+		err, what = errors.Join(err, uerr), errors.Join(what, uerr)
 	case r.Kind != KindStop && !r.CountingDown() && instance.Down(f.state):
-		err = errors.Join(err, w.start(ctx, j, r))
+		serr := w.start(ctx, j, r)
+		err, what = errors.Join(err, serr), errors.Join(what, serr)
 		f.unlock()
 	default:
 		f.unlock()
 	}
 	if age > unsavedLimit-unsavedAlert {
-		w.alert(ctx, j.name, r.Kind, err.Error())
+		w.alert(ctx, j.name, r.Kind, what.Error())
 	}
 	return err
 }
@@ -287,7 +292,12 @@ func (w Watchdog) settle(ctx context.Context, j *job, f *found, locked error) (w
 	case r.Kind == KindStop && w.stopIsVoid(r):
 		return end(PhaseInterrupted, "the host was restarted, the server runs", j.clearMark())
 	case r.Kind == KindStop && down:
-		return end(PhaseFailed, "the server is down and in maintenance", w.Store.SetMark(j.name, w.Store.stopMark(r, j.now(), w.BootID)))
+		err := w.Store.SetMark(j.name, w.Store.stopMark(r, j.now(), w.BootID))
+		if err != nil {
+			j.log("%v", err)
+			err = errors.New(safefs.HostText(err, err.Error()))
+		}
+		return end(PhaseFailed, "the server is down and in maintenance", err)
 	case r.Kind == KindStop:
 		return end(PhaseFailed, "the job was started again before, the server was not stopped")
 	case !down:
@@ -319,7 +329,7 @@ func (w Watchdog) relaunch(ctx context.Context, j *job, r Record) (what string, 
 		}
 		// It is this one: systemd-run failed after it had started the unit.
 	case err != nil:
-		return fmt.Sprintf("%s and could not be started again: %v", died, err), err
+		return fmt.Sprintf("%s and could not be started again: %s", died, LaunchText(err)), err
 	}
 	j.log("%s, it was started again", died)
 	return died + ", it was started again and goes on", nil

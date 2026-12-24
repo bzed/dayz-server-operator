@@ -4,10 +4,10 @@
 package site
 
 import (
-	"errors"
 	"slices"
 	"strings"
-	"syscall"
+
+	"github.com/bzed/dayz-server-operator/internal/safefs"
 )
 
 // ScopeError says whose error it is: that of the server Instance, or with "" that of the whole installation or
@@ -28,20 +28,10 @@ func TextFor(instance string, err error, other string) (text string, all bool) {
 	return text, text == err.Error()
 }
 
-// hidden is the text of an error that is not for the reader.
-func hidden(err error, other string) string {
-	for _, host := range []syscall.Errno{syscall.ENOSPC, syscall.EDQUOT, syscall.EROFS, syscall.EACCES, syscall.EIO} {
-		if errors.Is(err, host) {
-			return "the host has an error: " + host.Error()
-		}
-	}
-	return other
-}
-
 func textFor(instance string, err error, other string) string {
 	if s, ok := err.(*ScopeError); ok { //nolint:errorlint // the tree is walked here
 		if s.Instance != instance || instance == "" {
-			return hidden(s, other)
+			return safefs.HostText(s, other)
 		}
 		return textFor(instance, s.Err, other)
 	}
@@ -76,7 +66,7 @@ func textFor(instance string, err error, other string) string {
 	for i := range was {
 		before, after, found := strings.Cut(full, was[i])
 		if !found {
-			return hidden(err, other) // reworded, so nobody knows what it says
+			return safefs.HostText(err, other) // reworded, so nobody knows what it says
 		}
 		out.WriteString(before + now[i])
 		full = after

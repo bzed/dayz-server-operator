@@ -586,7 +586,8 @@ func TestWatchdogWithAFullDisk(t *testing.T) {
 			assert.Empty(t, f.lines("runs"), "a job that nobody could count would be started again for ever")
 			require.NotEmpty(t, f.alerts)
 			assert.LessOrEqual(t, len(f.alerts), 2, "not every minute")
-			assert.Contains(t, f.alerts[0], "cannot be saved")
+			assert.Contains(t, f.alerts[0], "cannot be saved: the host has an error: permission denied")
+			assert.NotContains(t, f.alerts[0], "safefs")
 		})
 	}
 	t.Run("the server takes its time to start", func(t *testing.T) {

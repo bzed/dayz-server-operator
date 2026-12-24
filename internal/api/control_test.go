@@ -8,10 +8,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -516,6 +518,29 @@ func TestLaunchErrors(t *testing.T) {
 		code, b := e.do("POST", alphaPath+"/stop", tok, "{}")
 		assert.Equal(t, want, code, string(b))
 		assert.NotContains(t, errorText(t, b), "\n")
+	}
+}
+
+// Who reads the answer cannot do anything with a path of the host. The log has it.
+func TestALaunchThatTheHostPrevents(t *testing.T) {
+	e, f := newControlEnv(t)
+	var logged []string
+	e.srv.Logf = func(format string, a ...any) { logged = append(logged, fmt.Sprintf(format, a...)) }
+	full := fmt.Errorf("safefs: write jobs/requests/1.json: %w", &fs.PathError{Op: "write", Path: "/srv/db/.tmp-1", Err: syscall.ENOSPC})
+	const (
+		host    = "the host has an error: no space left on device"
+		unknown = "it is not known whether the stop was taken back in time"
+	)
+	for want, err := range map[string]error{
+		host:                  full,
+		host + "; " + unknown: &jobs.UnknownError{Kind: jobs.KindStop, Err: full, Why: errors.New("jobs: locked")},
+	} {
+		logged = nil
+		f.launch = func(context.Context, jobs.Request) error { return err }
+		_, b := e.do("POST", alphaPath+"/stop", e.token(RoleOperator, nil, false), "{}")
+		assert.Equal(t, want, errorText(t, b))
+		assert.Equal(t, want, e.audited("alpha")[0].Result)
+		assert.Contains(t, strings.Join(logged, "\n"), "/srv/db/.tmp-1")
 	}
 }
 

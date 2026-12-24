@@ -14,6 +14,7 @@ import (
 
 	"github.com/bzed/dayz-server-operator/internal/admin"
 	"github.com/bzed/dayz-server-operator/internal/jobs"
+	"github.com/bzed/dayz-server-operator/internal/safefs"
 )
 
 const (
@@ -363,6 +364,9 @@ func (s *Server) logDeed(e admin.AuditEntry, id string, err error) {
 	case id != "":
 		e.Result = "job " + id
 	}
+	if err != nil && safefs.HostText(err, "") != "" { // the answer and the audit log do not have the path
+		s.logf("%s by %s failed: %v", what(e), e.Actor, err)
+	}
 	e.OK = err == nil
 	_ = s.Audit.Log(e) // it happened, or not, either way
 }
@@ -397,7 +401,7 @@ func controlError(err error, role Role) (code int, text string) {
 		if role.Rank() < RoleOperator.Rank() {
 			return http.StatusServiceUnavailable, unknown.Outcome()
 		}
-		return http.StatusServiceUnavailable, plain(unknown)
+		return http.StatusServiceUnavailable, plain(errors.New(jobs.LaunchText(unknown)))
 	case errors.As(err, &invalid):
 		return http.StatusBadRequest, plain(invalid)
 	case errors.As(err, &broken):
@@ -429,7 +433,7 @@ func controlError(err error, role Role) (code int, text string) {
 	if role.Rank() < RoleOperator.Rank() {
 		return code, "it failed"
 	}
-	return code, plain(err)
+	return code, plain(errors.New(jobs.LaunchText(err)))
 }
 
 // plain is the text of an error on one line, without the name of the package.

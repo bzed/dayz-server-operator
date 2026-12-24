@@ -83,6 +83,17 @@ func ReadFile(root *os.Root, name string, limit int64) ([]byte, error) {
 	return b, nil
 }
 
+// HostText is the text of an error of the host (no space, no permission, a broken disk), without the paths that are
+// in err. For any other error it is other.
+func HostText(err error, other string) string {
+	for _, host := range []syscall.Errno{syscall.ENOSPC, syscall.EDQUOT, syscall.EROFS, syscall.EACCES, syscall.EIO} {
+		if errors.Is(err, host) {
+			return "the host has an error: " + host.Error()
+		}
+	}
+	return other
+}
+
 // WriteFile writes data to name below root through a temporary file created
 // with O_EXCL in the same directory, then renames it over name. A symlink at
 // name is replaced, not followed. Missing parent directories get mode 0o750.

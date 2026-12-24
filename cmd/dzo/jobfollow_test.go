@@ -393,6 +393,32 @@ func TestScheduledRestartThatCannotBegin(t *testing.T) {
 		assert.Empty(t, e.read("args"))
 		failed(e, alerts, "maintenance")
 	})
+	t.Run("the host has an error", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root can read and write everything")
+		}
+		const host = "the host has an error: permission denied"
+		for text, breaks := range map[string]func(e *cliEnv){
+			host: func(e *cliEnv) {
+				require.NoError(t, os.MkdirAll(filepath.Join(e.store.Dir, "jobs"), 0o750))
+				require.NoError(t, os.Mkdir(filepath.Join(e.store.Dir, "jobs", "requests"), 0o500))
+			},
+			"the maintenance mark cannot be read, the server was not restarted: " + host: func(e *cliEnv) {
+				writeFile(t, e.store.MarkPath("x"), "{}")
+				require.NoError(t, os.Chmod(e.store.MarkPath("x"), 0))
+			},
+		} {
+			e, alerts := setup(t)
+			breaks(e)
+			_, err := e.run(scheduled...)
+			require.ErrorContains(t, err, "safefs: ", "the journal has all of it")
+			failed(e, alerts, text)
+			assert.NotContains(t, alerts(), "safefs: ")
+			h, err := e.store.History("x", 0)
+			require.NoError(t, err)
+			assert.Equal(t, text, h[0].Error)
+		}
+	})
 	t.Run("the history cannot be written", func(t *testing.T) {
 		e, alerts := setup(t)
 		e.put("fails-x", "")
