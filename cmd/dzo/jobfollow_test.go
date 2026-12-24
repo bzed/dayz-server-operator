@@ -59,9 +59,9 @@ case "$*" in
 	case $last in
 	dzo-job@*)
 		name=${last#dzo-job@} name=${name%.service}
-		[ -e unit-$name ] || { echo ActiveState=inactive; exit 0; }
+		id=$(cat unit-$name 2>/dev/null) || { echo ActiveState=inactive; exit 0; }
 		echo ActiveState=active
-		echo "ExecStart={ path=/usr/bin/dzo ; argv[]=/usr/bin/dzo instance job $name $(cat unit-$name) ; pid=0 }" ;;
+		echo "ExecStart={ path=/usr/bin/dzo ; argv[]=/usr/bin/dzo instance job $name $id ; pid=0 }" ;;
 	*) echo ActiveState=$(cat state) ;;
 	esac ;;
 esac

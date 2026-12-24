@@ -1297,8 +1297,16 @@ func TestAStartThatAShutdownEndsIsUnfinished(t *testing.T) {
 	b := newBench(t)
 	b.setState("inactive")
 	b.onStart = func(context.Context) error { return errBoom }
+	sleep := b.runner.Sleep
+	var waits []time.Duration
+	b.runner.Sleep = func(ctx context.Context, d time.Duration) { // the start itself sleeps too, as often as it gets its turn
+		if d > 2*time.Second {
+			waits = append(waits, d)
+		}
+		sleep(ctx, d)
+	}
 	b.run(b.ask(jobs.KindStart, nil))
-	assert.Equal(t, 5*time.Second, b.entered[jobs.PhaseFailed].Sub(b.entered[jobs.PhaseStarting]).Truncate(5*time.Second))
+	assert.Equal(t, []time.Duration{5 * time.Second}, waits)
 }
 
 // downAfterStart is a server that systemd stops right after its start.
