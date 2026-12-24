@@ -7,9 +7,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -198,18 +198,20 @@ func newUpdateCheckCmd() *cobra.Command {
 	var apply bool
 	cmd := &cobra.Command{
 		Use:   "check [--apply]",
-		Short: "Refresh the mods and find pending updates; with --apply, update the instances whose policy and window allow it now",
+		Short: "Refresh the mods and find pending updates; with --apply, start the update restarts that are allowed now",
 		Long: "Run hourly by dzo-update-check.timer. For every instance whose check_interval is due it brings the cache up to " +
-			"date (workshop mods and local servermods), then looks at what its server lags behind: policy auto updates " +
-			"it in one announced cycle (stop, snapshot, deploy, start) inside its update window; notify tells the admins once; " +
-			"manual only records. A new server build is only reported. While Steam wants a login nothing is downloaded and " +
-			"nothing is restarted.",
+			"date (workshop mods and local servermods). On every run it looks at what each server lags behind: with policy auto it " +
+			"starts a restart job (countdown, stop, snapshot, deploy, start) and does not wait for it, if the rules allow one " +
+			"now. No job starts in quiet_hours, for a server in maintenance, or after a cancelled countdown or a failed update " +
+			"restart. notify tells the admins once; manual only records. A new server build is only reported. While Steam wants " +
+			"a login nothing is downloaded and nothing is restarted for an update.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfg, err := config.Load(f.config)
 			if err != nil {
 				return err
 			}
+			store := jobs.Store{Dir: cfg.Paths.DB}
 			e := &updates.Engine{
 				Cfg: cfg, Load: func() (*site.Tree, error) { return site.LoadTree(cfg.Paths.Site) },
 				Notify: newNotifier(cfg),
@@ -224,7 +226,14 @@ func newUpdateCheckCmd() *cobra.Command {
 						_ = st.Save(steamStatusPath(cfg))
 					}
 				},
-				NextScheduledRestart: nextScheduledRestart,
+				NextScheduledRestart: func(ctx context.Context, inst *resolve.Instance) (instance.Schedule, error) {
+					return lifecycleOf(cmd).NextRestart(ctx, inst.Name)
+				},
+				History: func(name string) ([]jobs.Entry, error) { return store.History(name, 0) },
+				Marked: func(name string) bool {
+					_, err := os.Stat(store.MarkPath(name))
+					return !errors.Is(err, fs.ErrNotExist) // in doubt the server is left alone
+				},
 			}
 			e.Refresh = func(ctx context.Context, names []string) error {
 				tree, err := site.LoadTree(cfg.Paths.Site)
@@ -241,26 +250,12 @@ func newUpdateCheckCmd() *cobra.Command {
 				}
 				return installMods(cmd, &f, cfg, tree, set, false)
 			}
-			e.Apply = func(ctx context.Context, inst *resolve.Instance, a instance.Announcement) error {
-				l := launcherOf(cmd, cfg, f.config)
-				id, err := launchJob(ctx, cfg, l, jobs.Request{
-					Instance: inst.Name, Kind: jobs.KindRestart, Reason: jobs.ReasonUpdate, Mods: units.Waiting(inst), Source: "cli",
+			e.Launch = func(ctx context.Context, inst *resolve.Instance, mods []string, a site.Announce) error {
+				_, err := launchJob(ctx, cfg, launcherOf(cmd, cfg, f.config), jobs.Request{
+					Instance: inst.Name, Kind: jobs.KindRestart, Reason: jobs.ReasonUpdate, Mods: mods, Source: "cli",
 					Timeline: configuredTimeline(a.Minutes, a.Lock, a.Kick, a.Text),
 				})
-				if err != nil {
-					return err
-				}
-				rec, err := awaitJob(ctx, cmd, l, inst.Name, id)
-				if err != nil {
-					return err
-				}
-				if err := reportJob(cmd, rec); err != nil {
-					return err
-				}
-				if rec.Phase == jobs.PhaseCancelled {
-					return instance.ErrCancelled // the updates still wait
-				}
-				return nil
+				return err
 			}
 			rep, err := e.Check(cmd.Context(), apply)
 			if err != nil {
@@ -292,40 +287,8 @@ func newUpdateCheckCmd() *cobra.Command {
 		},
 	}
 	f.add(cmd)
-	cmd.Flags().BoolVar(&apply, "apply", false, "also update the instances that are due by their policy")
+	cmd.Flags().BoolVar(&apply, "apply", false, "also start the update restarts that are allowed now")
 	return cmd
-}
-
-// nextScheduledRestart returns the next maintenance restart of an instance by
-// asking systemd to evaluate its calendar expressions.
-func nextScheduledRestart(inst *resolve.Instance) time.Time {
-	var next time.Time
-	for _, entry := range inst.Restarts.Schedule {
-		rt, err := site.ParseRestartTime(entry)
-		if err != nil {
-			continue
-		}
-		expr := rt.OnCalendar(0)
-		out, err := exec.Command("systemd-analyze", "calendar", "--iterations=1", expr).Output() //nolint:gosec // an expression from the site config, as one argument
-		if err != nil {
-			continue
-		}
-		for _, l := range strings.Split(string(out), "\n") {
-			l = strings.TrimSpace(l)
-			rest, ok := strings.CutPrefix(l, "Next elapse:")
-			if !ok {
-				continue
-			}
-			// "Fri 2026-10-02 16:00:00 UTC"
-			f := strings.Fields(rest)
-			if len(f) >= 3 {
-				if t, err := time.Parse("2006-01-02 15:04:05", f[1]+" "+f[2]); err == nil && (next.IsZero() || t.Before(next)) {
-					next = t
-				}
-			}
-		}
-	}
-	return next
 }
 
 func newUpdateStatusCmd() *cobra.Command {

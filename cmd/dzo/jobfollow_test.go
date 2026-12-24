@@ -708,23 +708,47 @@ func TestUpdateCheckLaunchesAJob(t *testing.T) {
 		e.put("end-x", end)
 		return e, j
 	}
-	t.Run("done", func(t *testing.T) {
-		e, _ := setup(t, `"phase":"done"`)
+	t.Run("launched", func(t *testing.T) {
+		e, _ := setup(t, `"phase":"announcing"`)
+		e.put("stays-x", "") // the job goes on
 		out, err := e.run("update", "check", "--apply")
 		require.NoError(t, err, out)
+		assert.Contains(t, out, "x: launched [@tools]")
+		assert.NotContains(t, out, "a line of x", "the check does not follow the job")
 		r := e.request("x")
 		assert.Equal(t, jobs.KindRestart, r.Kind)
 		assert.Equal(t, jobs.ReasonUpdate, r.Reason)
 		assert.Equal(t, []string{"@tools"}, r.Mods)
 		assert.Empty(t, r.Actor)
+		assert.False(t, r.Check)
 		assert.Equal(t, 2, r.Lock, "lowered to fit")
 		assert.NotEmpty(t, r.Text)
 	})
-	t.Run("cancelled", func(t *testing.T) {
-		e, _ := setup(t, `"phase":"cancelled"`)
+	t.Run("a job runs", func(t *testing.T) {
+		e, _ := setup(t, "")
+		e.running("x", jobs.KindRestart, jobs.PhaseAnnouncing)
 		out, err := e.run("update", "check", "--apply")
-		require.Error(t, err, "the update is not applied: %s", out)
-		assert.Contains(t, out, "cancelled")
+		require.NoError(t, err, out)
+		assert.Contains(t, out, "x: waiting [@tools] (a restart of x is running")
+	})
+	t.Run("cancelled before", func(t *testing.T) {
+		e, _ := setup(t, "")
+		require.NoError(t, e.store.Append("x", jobs.Entry{Kind: jobs.KindRestart, Reason: jobs.ReasonUpdate, Result: jobs.PhaseCancelled}))
+		out, err := e.run("update", "check", "--apply")
+		require.NoError(t, err, out)
+		assert.Contains(t, out, "a restart was cancelled")
+		assert.Empty(t, e.read("args"))
+	})
+	t.Run("in maintenance", func(t *testing.T) {
+		e, _ := setup(t, "")
+		require.NoError(t, e.store.SetMark("x", jobs.Mark{}))
+		out, err := e.run("update", "check", "--apply")
+		require.NoError(t, err, out)
+		assert.Contains(t, out, "in maintenance")
+		assert.Empty(t, e.read("args"))
+		out, err = e.run("update", "status")
+		require.NoError(t, err, out)
+		assert.Contains(t, out, "(the server is in maintenance")
 	})
 }
 

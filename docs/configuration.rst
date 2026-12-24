@@ -436,13 +436,13 @@ explained there, see :ref:`instance-yaml`.
      params: {cpuCount: auto, limitFPS: 60, extra: ["-netlog"]}
      updates:
        policy: auto                      # default
-       check_interval: 1h                # default
+       check_interval: 1h                # default; due up to 5 minutes early
        window: ["06:00-10:00"]
-       quiet_hours: ["18:00-24:00"]
-       min_restart_interval: 4h
+       quiet_hours: ["20:00-23:00"]      # no update restart, also not after max_delay
+       min_restart_interval: 4h          # counts every restart
        batch_delay: 20m
        apply_with_scheduled_restart: true
-       max_delay: 12h
+       max_delay: 12h                    # not stronger than quiet_hours
        restart_minute: 0
        restart_announce: {minutes: 30, lock: 7, kick: 3, text: "MOD UPDATE! Restart", ways: []}
      restarts:
@@ -548,13 +548,13 @@ replaces the site's (see :ref:`site-yaml` for the rules). The notes below say
    overlays: [login-times, stamina]   # default: none
    updates:
      policy: auto                  # default; auto | notify | manual (mods only)
-     check_interval: 1h            # default
+     check_interval: 1h            # default; a check is due up to 5 minutes early
      window: ["06:00-10:00", "14:00-16:00"]   # default: none (any time)
-     quiet_hours: ["18:00-24:00"]  # default: none
-     min_restart_interval: 4h      # default: none
+     quiet_hours: ["20:00-23:00"]  # default: none; no update restart, also not after max_delay
+     min_restart_interval: 4h      # default: none; counts from the last restart of any reason
      batch_delay: 20m              # default: none
      apply_with_scheduled_restart: true   # default: false
-     max_delay: 12h                # default: none
+     max_delay: 12h                # default: none; ends every limit but quiet_hours
      restart_minute: 0             # default: unset
      restart_announce:             # default: none (no countdown fields set)
        minutes: 12                 # default: 0 (no countdown); at most 1440
@@ -841,21 +841,44 @@ Keys:
       gracefully within the update windows, ``notify`` only reports, and ``manual`` only
       records it.
    ``check_interval``
-      How often the update check runs. Default ``1h``.
+      How often dzo asks Steam and the local sources for new mod versions. Default ``1h``; an empty value,
+      ``0`` or a negative value also means ``1h``. A value that is not a duration is an error when dzo loads
+      the site. A check is due a little early, because the timer is not exact: at most 5 minutes, or a
+      quarter of the interval if that is less. With ``1h``, a run 59 minutes 30 seconds after the last one
+      is due, and a run 50 minutes after it is not. The key does not limit anything else: on every run
+      the check looks at the mod updates that wait, and applies the rules below. ``dzo-update-check.timer``
+      uses the shortest interval of all instances; run ``dzo instance apply`` to change the timer.
    ``window``
       Time ranges (``HH:MM-HH:MM``, a range can span midnight) in which an automatic update
       restart can happen. Default: any time.
    ``quiet_hours``
-      Time ranges in which it never happens.
+      Time ranges in which the update check starts no restart. Default: none. The form is that of
+      ``window``: local time of the host, the start included, the end excluded, so ``23:00`` is outside of
+      ``20:00-23:00``. The check looks at two times: now, and the time of the restart at the end of the
+      ``restart_announce`` countdown. Both must be outside. With ``20:00-23:00`` and a countdown of 30
+      minutes, a check starts a restart at 19:25, but not at 19:45 or 22:45. It can start one at 23:00.
+      ``max_delay`` does not override this key. Scheduled restarts and restarts by hand ignore it, and they
+      install the updates. A range that dzo cannot read makes the check report the server as failed
+      (``the update schedule is invalid``). The check reads the key on every run.
    ``min_restart_interval``
-      No automatic update restart less than this after the last restart.
+      No automatic update restart less than this after the last restart. Default: none. Every restart and
+      start counts, whatever its reason: scheduled, by hand, upgrade or update. dzo takes the time from the
+      restart history of the server. A server without a history uses the last update restart that an older
+      dzo recorded. A change applies at the next check.
    ``batch_delay``
       Wait this long after the first pending update for more, so they go in one restart.
    ``apply_with_scheduled_restart``
       ``true`` uses the next maintenance restart (``restarts.schedule``) for the update instead of
-      a restart of its own.
+      a restart of its own. dzo asks systemd for the time, so run ``dzo instance apply`` after a change of
+      the schedule. If the time is not known, the check decides as without a schedule and logs this.
    ``max_delay``
-      dzo applies an update pending this long whatever ``window`` and ``quiet_hours`` say.
+      The longest time an update waits for the other limits. Default: none. After this time, ``window``,
+      ``batch_delay``, ``min_restart_interval``, ``apply_with_scheduled_restart`` and ``restart_minute`` do
+      not hold the restart back. ``quiet_hours`` still does: with ``max_delay: 12h`` and quiet hours
+      ``20:00-23:00``, an update that is 13 hours old at 21:00 waits until 23:00. The time counts from
+      the check that found the update, and starts again after a restart. It does not end the hold after a
+      cancelled countdown or a failed update restart, see :doc:`mods-and-updates`. A change applies at the
+      next check.
    ``restart_minute``
       See below.
    ``restart_announce``
@@ -898,7 +921,7 @@ Keys:
    minutes, the update check starts ``0`` at XX:30 and ``30`` at XX:00. ``dzo instance apply``
    adds those minutes to ``dzo-update-check.timer``. A check that runs more than 10 minutes after
    the start of the slot waits for the next hour. Without it an update restart starts at the first
-   check that finds the update. Together with ``min_restart_interval: 1h`` dzo restarts a server
+   check that the other rules allow. Together with ``min_restart_interval: 1h`` dzo restarts a server
    for updates at most once an hour.
 
 ``stop``

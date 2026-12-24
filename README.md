@@ -383,7 +383,7 @@ The full design, with decisions, legacy analysis and the phased roadmap, is in
 | `internal/cache` | The immutable, generation-based download cache with atomic activation and safe garbage collection |
 | `internal/steam` | The steamcmd login state machine (pty-driven) and a non-interactive mode for scheduled jobs |
 | `internal/product` | Update scheduling, the Steam Web API freshness client, the steamcmd job runner and the install flow for server builds, workshop mods and local servermods |
-| `internal/updates` | The update engine (`dzo update check`, hourly): refreshes the mods, finds pending updates and applies them by each instance's policy |
+| `internal/updates` | The update engine (`dzo update check`, hourly): refreshes the mods, finds pending updates and starts the restarts by each instance's policy |
 | `internal/units` | `dzo units sync`: writes the quadlets, timers and services dzo generates and removes the ones that no longer apply |
 | `internal/supervise` | Runs an instance's game container through podman when the unit starts a supervisor (`podman.mode: remote`, the container appliance) |
 | `internal/integrate` | Turns the mod integrations and overlays of an instance into what the render merges |

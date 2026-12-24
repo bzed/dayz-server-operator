@@ -75,6 +75,9 @@ late to cancel. If you press Ctrl-C after dzo sent the
 cancel, the cancel still applies. If dzo cannot unlock the server, the
 command prints a warning with the RCon command that does it.
 
+After a cancelled countdown, the update check starts no restart for that server until a restart or a start
+through dzo has run. The same is true after an update restart that failed. See :doc:`mods-and-updates`.
+
 **After a crash of the job,** systemd starts it again. The job goes on with the time that is left, and does not take
 a finished snapshot again.
 
@@ -282,6 +285,7 @@ A server that ``dzo stop`` stopped is in maintenance. dzo writes a mark for it,
 
 * The scheduled restarts skip the server. The log of the restart service says ``<name> is in maintenance,
   skipped``.
+* The update check starts no restart for the server. Downloads of new mod versions go on.
 * systemd does not start the server while the mark is there, also not after a reboot of the host. For this,
   ``dzo units sync`` writes the file ``dzo-<name>.service.d/10-dzo-maintenance.conf`` for every server, with the
   line ``ConditionPathExists=!<mark>``. The file is in ``~/.config/systemd/user``, also for a quadlet unit. A

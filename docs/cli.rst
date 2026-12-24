@@ -54,9 +54,10 @@ Products and updates
    * - ``dzo product update <product> [--force]``
      - download a new server build (manual only)
    * - ``dzo update check [--apply]``
-     - check mods (and apply per policy); report new server builds
+     - check mods; with ``--apply``, start the update restarts that the rules allow now, and do not follow
+       them; report new server builds
    * - ``dzo update status``
-     - pending updates and what the update engine decided last
+     - pending updates and why they wait
    * - ``dzo update gc [--min-age <d>]``
      - remove generations of server builds and mods that no instance uses (default: older than 14 days).
        What a server runs always stays. While an instance does not resolve, or its record of the generations

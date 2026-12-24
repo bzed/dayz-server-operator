@@ -91,8 +91,8 @@ them into new generations while the servers keep running, and then acts on the
 instance's ``updates.policy``:
 
 ``auto``
-   graceful restart with the ``restart_announce`` countdown, a snapshot, the
-   switch to the new mod generations and a start.
+   dzo starts a restart :ref:`job <jobs>` if the rules below allow it: the ``restart_announce``
+   countdown, a snapshot, the switch to the new mod generations and a start.
 ``notify``
    record and notify only.
 ``manual``
@@ -106,11 +106,11 @@ To avoid a restart for every single mod push, updates can be batched:
      policy: auto                            # default; auto | notify | manual
      check_interval: 1h                      # default; how often the check runs for this instance
      window: ["06:00-10:00", "14:00-16:00"]   # only restart in these windows
-     quiet_hours: ["18:00-24:00"]            # never restart for updates here
-     min_restart_interval: 4h
+     quiet_hours: ["20:00-23:00"]            # no update restart here, also not after max_delay
+     min_restart_interval: 4h                # after the last restart of any reason
      batch_delay: 20m                        # wait for more updates after the first
-     apply_with_scheduled_restart: true      # use a maintenance restart if one is near
-     max_delay: 12h                          # apply after this long, whatever window and quiet_hours say
+     apply_with_scheduled_restart: true      # wait for the next scheduled restart
+     max_delay: 12h                          # after this long, ignore every limit but quiet_hours
      restart_minute: 0                       # restart at this minute of the hour, see below
      restart_announce: {minutes: 12, lock: 5, kick: 2, text: "MOD UPDATE! Restart"}   # the countdown, plus ways:
 
@@ -270,17 +270,32 @@ The update engine
 -----------------
 
 ``dzo-update-check.timer`` runs ``dzo update check --apply`` hourly. For every
-instance whose ``check_interval`` is due it refreshes the mods, then compares
-what the server runs with the cache. A difference is a pending update. dzo records
+instance whose ``check_interval`` is due it refreshes the mods. On every run it then
+compares what each server runs with the cache. A difference is a pending update. dzo records
 what the server runs at every start.
 
-* ``auto``: inside the update window (and outside ``quiet_hours``), after
-  ``batch_delay`` and respecting ``min_restart_interval``, the instance is
-  restarted in one announced cycle: countdown, lock, kick, stop, snapshot,
-  new unit, start. ``max_delay`` forces the update. A scheduled restart that is
-  due soon is used instead if ``apply_with_scheduled_restart`` is set.
+* ``auto``: the check only decides. If the rules allow it, it starts a restart :ref:`job <jobs>` and goes
+  on to the next server, so several servers can count down at once. The job does the countdown, lock, kick,
+  stop, snapshot, new unit and start, and sends the notifications. The check reports ``launched``.
 * ``notify``: the admins are told once per set of pending updates.
 * ``manual``: the update is only recorded (``dzo update status``).
+
+The check starts an update restart for a server with ``policy: auto`` only if all of this is true:
+
+* The server is not in :ref:`maintenance <maintenance>`. Downloads still run for it.
+* The server has no hold. A cancelled countdown, or an update restart that failed, holds the server until a
+  restart or a start through dzo has run. A crash, a reboot and a stop do not end the hold, and
+  ``max_delay`` does not end it. A countdown that a shutdown of the host cancelled does not count. A server
+  without a schedule waits until someone restarts it.
+* Now, and the end of the countdown, are outside ``quiet_hours``.
+* The update is older than ``max_delay``, or all of this is true: now is inside ``window``,
+  ``min_restart_interval`` has passed since the last restart of any reason, ``batch_delay`` has passed,
+  ``restart_minute`` fits, and no scheduled restart comes (``apply_with_scheduled_restart``).
+* No job runs for the server. If one runs, the check reports ``waiting``. This is not an error.
+
+``dzo update status`` shows why the updates of a server wait. If dzo cannot start the job, the check reports
+the server as ``failed``, exits with an error and tries again on the next run. No Discord alert goes out in
+this case, because the job sends the alerts.
 
 A running instance keeps its unit until it is restarted, so ``dzo units sync``
 never changes a server under players; ``--deploy <name>`` writes the new
@@ -304,7 +319,8 @@ unit. Run it again when the other process has ended. If systemd did not read a n
 the next ``dzo units sync`` tells systemd to read it again.
 
 ``dzo restart <name>`` does the same cycle by hand; ``--cancel`` ends a running
-countdown, also that of an update, and unlocks the server. The updates then still wait. ``dzo update gc`` removes generations nobody
+countdown, also that of an update, and unlocks the server. The updates then still wait, and the check does
+not restart the server for them (see above). ``dzo update gc`` removes generations nobody
 uses any more. It keeps what a server runs, also after ``dzo instance apply`` wrote a
 newer generation to the unit. It also keeps the build that an instance is pinned to.
 While an instance does not resolve, or dzo cannot read its record of the generations

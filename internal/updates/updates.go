@@ -3,12 +3,13 @@
 
 // Package updates is the update engine (§C7): `dzo update check [--apply]`,
 // run hourly by a timer. It refreshes the mods in the download cache, finds
-// the instances whose running unit is older than the cache (pending updates),
-// and acts on each by its policy: auto applies in one announced stop,
-// snapshot, deploy, start cycle inside the update window; notify tells the
-// admins once; manual only records. A new server build is only reported, never
-// applied (D7), and while Steam wants a login nothing is downloaded and no
-// server is restarted for an update.
+// the servers that run older generations than the cache has (pending updates),
+// and acts on each by its policy. auto only decides: it starts a restart job,
+// if the rules allow it now and no other restart brings the updates. The job
+// announces, stops, deploys and starts. notify tells the admins once; manual
+// only records. A new server build is only reported, never applied (D7), and
+// while Steam wants a login nothing is downloaded and no server is restarted
+// for an update.
 package updates
 
 import (
@@ -27,6 +28,7 @@ import (
 	"github.com/bzed/dayz-server-operator/internal/cache"
 	"github.com/bzed/dayz-server-operator/internal/config"
 	"github.com/bzed/dayz-server-operator/internal/instance"
+	"github.com/bzed/dayz-server-operator/internal/jobs"
 	"github.com/bzed/dayz-server-operator/internal/notify"
 	"github.com/bzed/dayz-server-operator/internal/product"
 	"github.com/bzed/dayz-server-operator/internal/resolve"
@@ -37,18 +39,24 @@ import (
 
 const (
 	defaultCheckInterval = time.Hour
-	steamReminder        = 6 * time.Hour
+	// maxTolerance is how much before check_interval a check is due already, for the jitter of the
+	// timer; a quarter of the interval if that is less.
+	maxTolerance  = 5 * time.Minute
+	steamReminder = 6 * time.Hour
 	// BuildKey is how a pending server build shows in a pending list.
 	BuildKey = "build"
 )
+
+// installAtRestart ends a reason why dzo does not restart a server itself.
+const installAtRestart = "; the updates install at the next restart"
 
 // InstanceState is what the engine remembers about one instance.
 type InstanceState struct {
 	LastCheck     time.Time `json:"last_check,omitzero"`
 	Pending       []string  `json:"pending,omitempty"`
 	PendingSince  time.Time `json:"pending_since,omitzero"`
-	LastRestartAt time.Time `json:"last_restart_at,omitzero"`
-	Notified      string    `json:"notified,omitempty"` // the pending set the admins were told about
+	LastRestartAt time.Time `json:"last_restart_at,omitzero"` // only read, for a server without a history
+	Notified      string    `json:"notified,omitempty"`       // the pending set the admins were told about
 	Decision      string    `json:"decision,omitempty"`
 	LastError     string    `json:"last_error,omitempty"`
 }
@@ -141,19 +149,23 @@ type Engine struct {
 	// (workshop updates, local sources). An error wrapping steam.ErrAuthRequired
 	// pauses the engine.
 	Refresh func(ctx context.Context, instances []string) error
-	// Apply updates one instance: announce, stop, snapshot, deploy, start. It
-	// returns an error if nothing was changed (for example the snapshot failed
-	// and the server was started again as it was).
-	Apply func(ctx context.Context, inst *resolve.Instance, a instance.Announcement) error
+	// Launch starts the update restart of one instance, with the countdown a, and does not wait for
+	// it. A *jobs.BusyError means that a job runs already.
+	Launch func(ctx context.Context, inst *resolve.Instance, mods []string, a site.Announce) error
 	// Notify delivers an event; its failure never fails the check.
 	Notify func(ctx context.Context, ev notify.Event) error
 	// SteamAuthRequired reports whether Steam wants a login; MarkAuthRequired
 	// records that it does.
 	SteamAuthRequired func() bool
 	MarkAuthRequired  func()
-	// NextScheduledRestart returns the next maintenance restart (zero if none).
-	NextScheduledRestart func(inst *resolve.Instance) time.Time
-	Log                  func(format string, a ...any)
+	// NextScheduledRestart returns the next maintenance restart. It is only asked for an instance
+	// with apply_with_scheduled_restart.
+	NextScheduledRestart func(ctx context.Context, inst *resolve.Instance) (instance.Schedule, error)
+	// History returns the history of the restarts, stops and starts of a server, newest first.
+	History func(name string) ([]jobs.Entry, error)
+	// Marked reports whether a server is in maintenance.
+	Marked func(name string) bool
+	Log    func(format string, a ...any)
 }
 
 func (e *Engine) now() time.Time {
@@ -185,7 +197,7 @@ func (e *Engine) notify(ctx context.Context, ev notify.Event, inst *resolve.Inst
 type Outcome struct {
 	Instance string
 	Pending  []string
-	Action   string // none, waiting, ready, notified, recorded, applied, failed
+	Action   string // none, waiting, ready, notified, recorded, launched, failed
 	Reason   string
 	Err      error
 }
@@ -211,17 +223,17 @@ func mods(pending []string) []string {
 // countdown appends " in N minutes".
 const DefaultAnnounceText = "MOD UPDATE! Restart"
 
-func announcement(inst *resolve.Instance) instance.Announcement {
+func announcement(inst *resolve.Instance) site.Announce {
 	a := inst.Updates.RestartAnnounce
 	if strings.TrimSpace(a.Text) == "" {
 		a.Text = DefaultAnnounceText
 	}
-	return resolve.AnnouncementOf(a, a.Text)
+	return a
 }
 
 // Check runs one update check. Without apply it only refreshes, records and
-// notifies; with apply it also updates the instances whose policy and window
-// allow it now.
+// notifies; with apply it also starts the update restarts that the policy and
+// the rules of an instance allow now. The state is saved after each instance.
 func (e *Engine) Check(ctx context.Context, apply bool) (Report, error) {
 	var rep Report
 	path := StatePath(e.Cfg)
@@ -234,22 +246,13 @@ func (e *Engine) Check(ctx context.Context, apply bool) (Report, error) {
 		return rep, err
 	}
 	now := e.now()
+	names := tree.InstanceNames()
+	insts, failed := e.resolveAll(tree, names)
 
 	if e.SteamAuthRequired != nil && e.SteamAuthRequired() {
 		rep.Paused = true
-		e.pause(ctx, &st, now, "the Steam login has expired")
+		e.pause(ctx, &st, insts, now, "the Steam login has expired")
 		return rep, st.Save(path)
-	}
-
-	names := tree.InstanceNames()
-	insts := map[string]*resolve.Instance{}
-	for _, n := range names {
-		inst, err := resolve.Resolve(e.Cfg, tree, n)
-		if err != nil {
-			rep.Outcomes = append(rep.Outcomes, Outcome{Instance: n, Action: "failed", Err: err})
-			continue
-		}
-		insts[n] = inst
 	}
 
 	var due []string
@@ -262,7 +265,7 @@ func (e *Engine) Check(ctx context.Context, apply bool) (Report, error) {
 		if iv <= 0 {
 			iv = defaultCheckInterval
 		}
-		if last := st.inst(n).LastCheck; last.IsZero() || now.Sub(last) >= iv {
+		if last := st.inst(n).LastCheck; last.IsZero() || now.Sub(last) >= iv-min(maxTolerance, iv/4) {
 			due = append(due, n)
 		}
 	}
@@ -273,7 +276,7 @@ func (e *Engine) Check(ctx context.Context, apply bool) (Report, error) {
 					e.MarkAuthRequired()
 				}
 				rep.Paused = true
-				e.pause(ctx, &st, now, err.Error())
+				e.pause(ctx, &st, insts, now, err.Error())
 				return rep, st.Save(path)
 			}
 			e.logf("refresh failed: %v", err)
@@ -281,37 +284,85 @@ func (e *Engine) Check(ctx context.Context, apply bool) (Report, error) {
 		} else {
 			rep.Refreshed = true
 		}
+		// An instance has the generations of the time it was resolved; also a failed refresh may
+		// have brought some.
+		insts, failed = e.resolveAll(tree, names)
 	}
 	for _, n := range due {
-		if insts[n] == nil {
-			continue
-		}
-		is := st.inst(n)
-		is.LastCheck = now
-		pending := pendingOf(insts[n])
-		switch {
-		case len(pending) == 0:
-			is.Pending, is.PendingSince, is.Notified = nil, time.Time{}, ""
-		default:
-			if is.PendingSince.IsZero() || len(mods(is.Pending)) == 0 {
-				is.PendingSince = now
-			}
-			is.Pending = pending
-		}
+		st.inst(n).LastCheck = now
 	}
 	st.LastCheck = now
+	// What waits is looked up on every run, whether a check is due or not: any restart installs it.
+	for _, n := range names {
+		if insts[n] != nil {
+			e.record(&st, insts[n], now)
+		}
+	}
 
 	for _, n := range names {
-		inst := insts[n]
-		if inst == nil {
-			continue
+		var out Outcome
+		if inst := insts[n]; inst != nil {
+			out = e.act(ctx, &st, inst, apply)
+		} else {
+			out = Outcome{Instance: n, Action: "failed", Err: failed[n]}
+			is := st.inst(n)
+			is.Decision = ""
+			if len(mods(is.Pending)) > 0 {
+				is.Decision = "the configuration of the server is not valid"
+			}
 		}
-		rep.Outcomes = append(rep.Outcomes, e.act(ctx, &st, inst, apply, now))
+		rep.Outcomes = append(rep.Outcomes, out)
+		if err := st.Save(path); err != nil {
+			return rep, err
+		}
 	}
 	return rep, st.Save(path)
 }
 
-func (e *Engine) pause(ctx context.Context, st *State, now time.Time, reason string) {
+// resolveAll resolves the instances; those that do not resolve are in failed.
+func (e *Engine) resolveAll(tree *site.Tree, names []string) (insts map[string]*resolve.Instance, failed map[string]error) {
+	insts, failed = map[string]*resolve.Instance{}, map[string]error{}
+	for _, n := range names {
+		inst, err := resolve.Resolve(e.Cfg, tree, n)
+		if err != nil {
+			failed[n] = err
+			continue
+		}
+		insts[n] = inst
+	}
+	return insts, failed
+}
+
+// record notes what waits for the next start of a server.
+func (e *Engine) record(st *State, inst *resolve.Instance, now time.Time) {
+	is := st.inst(inst.Name)
+	pending := pendingOf(inst)
+	if len(pending) == 0 {
+		is.Pending, is.PendingSince, is.Notified, is.LastError = nil, time.Time{}, "", ""
+		return
+	}
+	if is.PendingSince.IsZero() || len(mods(is.Pending)) == 0 {
+		is.PendingSince = now
+	} else if e.History != nil {
+		// What waited before a restart is installed, so what waits now is newer. act reports an
+		// error of the history.
+		if h, err := e.History(inst.Name); err == nil && jobs.LastRestart(h).After(is.PendingSince) {
+			is.PendingSince = now
+		}
+	}
+	is.Pending = pending
+}
+
+// pause tells that Steam wants a login, and notes for every server why its updates wait.
+func (e *Engine) pause(ctx context.Context, st *State, insts map[string]*resolve.Instance, now time.Time, reason string) {
+	for name, inst := range insts {
+		e.record(st, inst, now)
+		is := st.inst(name)
+		is.Decision = ""
+		if len(mods(is.Pending)) > 0 {
+			is.Decision = "update restarts are paused until `dzo steam login` succeeds"
+		}
+	}
 	if now.Sub(st.SteamNotified) >= steamReminder {
 		st.SteamNotified = now
 		e.notify(ctx, notify.Event{Kind: notify.KindSteamLoginRequired, Data: map[string]any{"Reason": reason}}, nil)
@@ -347,65 +398,106 @@ func fingerprint(inst *resolve.Instance, pending []string) string {
 	return strings.Join(out, ",")
 }
 
-// act applies the instance's update policy to what is pending.
-func (e *Engine) act(ctx context.Context, st *State, inst *resolve.Instance, apply bool, now time.Time) Outcome {
+// act applies the instance's update policy to what is pending. Decision in the state says why the
+// mod updates wait; it is shown after "N mod updates waiting:", and is empty if none does.
+func (e *Engine) act(ctx context.Context, st *State, inst *resolve.Instance, apply bool) Outcome {
 	is := st.inst(inst.Name)
 	out := Outcome{Instance: inst.Name, Pending: is.Pending}
 	modsPending := mods(is.Pending)
+	is.Decision = ""
 	if len(is.Pending) == 0 {
 		out.Action, out.Reason = "none", "up to date"
-		is.Decision = out.Reason
 		return out
 	}
 	if len(modsPending) == 0 {
 		// only a new server build: reported, never applied (D7)
 		out.Action, out.Reason = "recorded", "a new server build is installed; apply it with a restart when you are ready"
-		is.Decision = out.Reason
 		return out
 	}
 
 	switch inst.Updates.Policy {
 	case site.PolicyManual:
 		out.Action, out.Reason = "recorded", "policy manual: restart when you are ready"
+		is.Decision = out.Reason
 	case site.PolicyNotify:
 		out.Action, out.Reason = "recorded", "policy notify"
+		is.Decision = out.Reason + installAtRestart
 		if fp := fingerprint(inst, modsPending); is.Notified != fp {
 			is.Notified = fp
 			out.Action = "notified"
 			e.notify(ctx, notify.Event{Kind: notify.KindModUpdateDetected, Instance: inst.Name, Data: map[string]any{"Count": len(modsPending)}}, inst)
 		}
 	default: // auto, or unset
-		in := product.ScheduleInput{PendingSince: is.PendingSince, LastRestartAt: is.LastRestartAt, Now: now}
-		if e.NextScheduledRestart != nil {
-			in.NextScheduledRestart = e.NextScheduledRestart(inst)
-		}
-		d, err := product.EvaluateSchedule(inst.Updates, in)
-		if err != nil {
-			out.Action, out.Err, out.Reason = "failed", err, "the update schedule is invalid"
-			break
-		}
-		out.Reason = d.Reason
-		if !d.Apply {
-			out.Action = "waiting"
-			break
-		}
-		if !apply {
-			out.Action = "ready"
-			break
-		}
-		e.notify(ctx, notify.Event{Kind: notify.KindRestartStarted, Instance: inst.Name, Data: map[string]any{"Reason": "mod update"}}, inst)
-		if err := e.Apply(ctx, inst, announcement(inst)); err != nil {
-			out.Action, out.Err = "failed", err
-			is.LastError = err.Error()
-			e.notify(ctx, notify.Event{Kind: notify.KindJobFailed, Instance: inst.Name, Data: map[string]any{"Job": "mod update of " + inst.Name, "Error": err.Error()}}, inst)
-			break
-		}
-		out.Action = "applied"
-		is.LastError, is.Pending, is.PendingSince, is.Notified, is.LastRestartAt = "", nil, time.Time{}, "", now
-		e.notify(ctx, notify.Event{Kind: notify.KindModUpdateApplied, Instance: inst.Name, Data: map[string]any{"Count": len(modsPending)}}, inst)
+		e.restart(ctx, is, inst, modsPending, apply, &out)
 	}
-	is.Decision = out.Action + ": " + out.Reason
 	return out
+}
+
+// restart decides about the update restart of an instance with the policy auto, and starts it.
+func (e *Engine) restart(ctx context.Context, is *InstanceState, inst *resolve.Instance, modsPending []string, apply bool, out *Outcome) {
+	wait := func(why string) {
+		out.Action, out.Reason, is.Decision = "waiting", why, why
+	}
+	fail := func(err error, why string) {
+		out.Action, out.Reason, out.Err, is.Decision = "failed", why, err, why
+	}
+	if e.Marked != nil && e.Marked(inst.Name) {
+		wait("the server is in maintenance; the updates install at its next start")
+		return
+	}
+	var history []jobs.Entry
+	if e.History != nil {
+		var err error
+		if history, err = e.History(inst.Name); err != nil {
+			fail(err, "the restart history cannot be read")
+			return
+		}
+	}
+	if held, why := jobs.Held(history); held {
+		wait(why + installAtRestart)
+		return
+	}
+	a := announcement(inst)
+	in := product.ScheduleInput{
+		PendingSince: is.PendingSince, LastRestartAt: jobs.LastRestart(history), Now: e.now(),
+		Lead: time.Duration(a.Minutes) * time.Minute,
+	}
+	if len(history) == 0 {
+		in.LastRestartAt = is.LastRestartAt // of a dzo without a history
+	}
+	if inst.Updates.ApplyWithScheduledRestart && e.NextScheduledRestart != nil {
+		next, err := e.NextScheduledRestart(ctx, inst)
+		switch {
+		case err != nil:
+			e.logf("the next scheduled restart of %s is not known: %v", inst.Name, err)
+		case !next.Known:
+			e.logf("the next scheduled restart of %s is not known", inst.Name)
+		default:
+			in.NextScheduledRestart = next.Next
+		}
+	}
+	d, err := product.EvaluateSchedule(inst.Updates, in)
+	switch {
+	case err != nil:
+		fail(err, "the update schedule is invalid")
+	case !d.Apply:
+		wait(d.Reason)
+	case !apply:
+		out.Action, out.Reason, is.Decision = "ready", d.Reason, d.Reason
+	default:
+		err := e.Launch(ctx, inst, modsPending, a)
+		var busy *jobs.BusyError
+		switch {
+		case errors.As(err, &busy):
+			wait(busy.Error())
+		case err != nil:
+			is.LastError = err.Error()
+			fail(err, "the update restart could not be started")
+		default:
+			out.Action, out.Reason, is.Decision = "launched", d.Reason, "an update restart was started"
+			is.LastError = ""
+		}
+	}
 }
 
 // genStore is what GC needs of a cache store.
