@@ -90,7 +90,8 @@ either. See :doc:`mods-and-updates`.
 **After a crash of the job,** systemd starts it again. The job goes on with the time that is left, and does not take
 a finished snapshot again.
 
-**Alerts.** Discord gets an alert if a job fails. It also gets one if a cancelled job cannot unlock the server, and if
+**Alerts.** Discord gets an alert if a job fails. It also gets one if a cancelled job cannot unlock the server (but not if
+the host shuts down, because the server and its lock end too), and if
 a stop cannot write the :ref:`maintenance <maintenance>` mark: then the next scheduled restart starts the server.
 
 **Every restart job and every start job installs the mod updates that wait.** The reason, the time of

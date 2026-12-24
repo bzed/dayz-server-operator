@@ -819,6 +819,37 @@ func TestShutdownInTheCountdownUnlocks(t *testing.T) {
 	}
 }
 
+// The server goes down with the host, and after the boot nobody is locked out.
+func TestShutdownWhoseUnlockFails(t *testing.T) {
+	for name, tc := range map[string]struct {
+		state  string
+		err    error
+		alerts int
+	}{
+		"the server goes down too": {state: "deactivating"},
+		"the server is down":       {state: "inactive"},
+		"systemd does not say":     {state: "active", err: errBoom},
+		"only the job was stopped": {state: "active", alerts: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newBench(t)
+			b.cmdErr["#unlock"] = errBoom
+			ctx, cancel := context.WithCancel(t.Context())
+			b.at[jobs.PhaseLocked] = func() {
+				b.setState(tc.state)
+				b.stateErr = tc.err
+				cancel()
+			}
+			r, err := b.runner.Run(ctx, "x", b.ask(jobs.KindRestart, nil))
+			require.NoError(t, err)
+			assert.Equal(t, jobs.PhaseCancelled, r.Phase)
+			assert.Equal(t, jobs.EndedByShutdown, r.EndedBy)
+			assert.Contains(t, b.history()[0].Error, "may still be locked")
+			assert.Len(t, b.sent(notify.KindJobFailed), tc.alerts)
+		})
+	}
+}
+
 func TestShutdownWhileDownLeavesTheRecord(t *testing.T) {
 	for _, phase := range allPhases[4:] {
 		b := newBench(t)

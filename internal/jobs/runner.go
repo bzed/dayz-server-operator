@@ -416,6 +416,8 @@ func (j *job) conclude(ctx context.Context) {
 	j.sending.Wait() // one notification at a time
 	ctx = context.WithoutCancel(ctx)
 	switch {
+	case rec.Phase == PhaseCancelled && rec.Error != "" && rec.EndedBy == EndedByShutdown && !j.stillUp(ctx):
+		// It goes down with the host, and with it its lock.
 	case rec.Phase == PhaseFailed, rec.Phase == PhaseCancelled && rec.Error != "": // the server may still be locked
 		j.failed(ctx, rec)
 	case rec.Unmarked:
@@ -424,6 +426,13 @@ func (j *job) conclude(ctx context.Context) {
 	case rec.Phase == PhaseDone && rec.Kind != KindStop && len(rec.Installed) > 0:
 		j.event(ctx, notify.KindModUpdateApplied, map[string]any{"Count": len(rec.Installed)})
 	}
+}
+
+// stillUp reports whether the server runs although this job was told to end: then only the job was stopped, not the
+// host. Without an answer of systemd it is the host.
+func (j *job) stillUp(ctx context.Context) bool {
+	state, err := j.state(ctx)
+	return err == nil && isUp(state)
 }
 
 // didNothing reports whether the job was a start that found the server running or starting, or a restart that
