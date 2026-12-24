@@ -32,8 +32,12 @@ func maintenanceDropIn(o Options, name string) (f File, ok bool) {
 }
 
 // removeDropIns removes the generated files of the drop-in directories that are not wanted, and the
-// directories that are empty after that. It returns the files, also those of a dry run.
+// directories that are empty after that. It returns the files, also those of a dry run. With Options.Only there are
+// none: the one of a server of the site is always wanted.
 func removeDropIns(o Options, want map[string]bool, dryRun bool) (removed []string, err error) {
+	if o.Only != "" {
+		return nil, nil
+	}
 	dirs, _ := filepath.Glob(filepath.Join(o.UnitDir, "dzo-*.service.d")) // the pattern is fine
 	for _, dir := range dirs {
 		es, _ := os.ReadDir(dir) // not a directory: nothing in it

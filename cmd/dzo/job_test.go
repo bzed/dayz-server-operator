@@ -315,6 +315,9 @@ func TestDeployWithNothingWaiting(t *testing.T) {
 func TestDeployWithATimerThatIsNotEnabled(t *testing.T) {
 	e := newJobEnv(t, t.TempDir())
 	e.mod("g2")
+	b, err := os.ReadFile(e.yaml())
+	require.NoError(t, err)
+	writeFile(t, e.yaml(), string(b)+"restarts: {schedule: [\"04:00\"]}\n")
 	e.let("enable-fails", true)
 	c, errs := testCmd()
 	mods, err := new(progress).run(t.Context(), deployFunc(c, e.cfg, e.cfgPath, "x", instance.Lifecycle{UserMode: true}), jobs.Record{})
@@ -428,18 +431,17 @@ func TestDeployStopsBeforeItChangesAnything(t *testing.T) {
 	})
 }
 
-// upgradeEnv has build 2 installed, and a server y that a test can break: then no unit is synced.
+// upgradeEnv has build 2 installed, and a note of the units that a test can block: then no unit is synced.
 func upgradeEnv(t *testing.T, data string) (e *jobEnv, breakSync func(bool)) {
 	t.Helper()
 	e = newJobEnv(t, data)
 	installBuild(t, data, "2")
-	y := filepath.Join(data, "site", "instances", "y")
+	note := filepath.Join(e.cfg.Paths.DB, "units.unapplied.json")
 	return e, func(on bool) {
-		if !on {
-			require.NoError(t, os.RemoveAll(y))
-			return
+		require.NoError(t, os.RemoveAll(note))
+		if on {
+			writeFile(t, filepath.Join(note, "file"), "a file cannot replace a directory")
 		}
-		writeFile(t, filepath.Join(y, "instance.yaml"), "name: y\nproduct: nope\nmap: m\nmission_source: {git: g, ref: r, path: p}\nports: {game: 2402, rcon: 2406, query: 27116}\nnetwork: host\n")
 	}
 }
 
@@ -452,14 +454,14 @@ func TestUpgradeStepRestoresThePin(t *testing.T) {
 	breakSync(true)
 	var p progress
 	_, err := p.run(t.Context(), e.upgrade(), upgradeTo2())
-	require.ErrorContains(t, err, "nope")
+	require.ErrorContains(t, err, "units.unapplied.json")
 	assert.Equal(t, "1", e.pin())
 	assert.Equal(t, []string{"pre_update", "snapshot"}, p.steps())
 
 	t.Run("resumed", func(t *testing.T) { // the process died after it had set the pin
 		require.NoError(t, resolve.PinBuild(e.inst().Paths.Runtime, "2"))
 		_, err := p.run(t.Context(), e.upgrade(), upgradeTo2())
-		require.ErrorContains(t, err, "nope")
+		require.ErrorContains(t, err, "units.unapplied.json")
 		assert.Equal(t, "1", e.pin())
 	})
 	t.Run("resumed with a broken site", func(t *testing.T) {

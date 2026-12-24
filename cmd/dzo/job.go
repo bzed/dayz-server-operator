@@ -327,7 +327,7 @@ func newDowntime(cmd *cobra.Command, cfg *config.Config, configPath, name string
 		return nil, fmt.Errorf("%s: %w", unchanged(done), err)
 	}
 	o := unitOptions(cfg, configPath, "", "")
-	o.Deploy = []string{name}
+	o.Deploy, o.Only = []string{name}, name
 	d := &downtime{cmd: cmd, cfg: cfg, opts: o, lc: lc, tree: tree, noted: notedMods(r.Points), done: done, finish: finish}
 	return d, d.look(name)
 }

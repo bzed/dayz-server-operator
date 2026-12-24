@@ -115,7 +115,7 @@ while ``config.yaml`` does not load.
 **Symptom:** a restart, stop or start of a server fails with this text, but the configuration of that server is correct.
 
 A job loads the whole site. The error is in ``config.yaml``, in ``site.yaml``, in a shared integration, or in the
-configuration of another server. The API shows the error of a job also to people who may only see one server. For this
+``instance.yaml`` of another server that does not load. The API shows the error of a job also to people who may only see one server. For this
 reason the text does not name the file or the other server.
 
 #. Look at the log of the job on the host: ``<paths.db>/jobs/<name>.log``. It has the full error. If the text

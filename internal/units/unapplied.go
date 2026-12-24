@@ -59,33 +59,71 @@ func (n note) write(o Options) error {
 // all units that stay, and instances the servers of the site by the paths of their units: a server that is back
 // may run, whether or not its unit is written as it was. left says that an earlier sync did not finish. The
 // caller holds the lock.
-func takeNote(o Options, files, gone []string, wanted map[string]bool, instances map[string]string) (n note, left bool, err error) {
-	old, left, _ := readNote(o) // one that cannot be read only says that something is left
-	n = note{ID: jobs.NewID(), Files: slices.Concat(old.Files, files), Disable: slices.Clone(gone)}
-	for _, unit := range old.Disable {
-		path := filepath.Join(o.dir(Systemd), unit)
-		if !wanted[path] && instances[path] == "" && !slices.Contains(gone, unit) {
-			n.Disable = append(n.Disable, unit)
+//
+// covers tells which files the sync is for. mine is the part of the note about these. The rest, which a sync of one
+// server finds there, stays in the file, also with the ID: the sync that wrote it may be under way.
+func takeNote(o Options, files, gone []string, wanted map[string]bool, instances map[string]string, covers func(path string) bool) (mine note, left bool, err error) {
+	old, left, rerr := readNote(o) // one that cannot be read only says that something is left
+	mine = note{ID: jobs.NewID(), Files: slices.Clone(files), Disable: slices.Clone(gone)}
+	var rest note
+	if o.Only != "" {
+		if old.ID != "" {
+			mine.ID = old.ID
+		}
+		if rerr != nil {
+			rest.Files = append(rest.Files, notePath(o)) // it goes on saying so
 		}
 	}
-	return n, left, n.write(o)
+	for _, path := range old.Files {
+		if covers(path) {
+			mine.Files = append(mine.Files, path)
+		} else {
+			rest.Files = append(rest.Files, path)
+		}
+	}
+	for _, unit := range old.Disable {
+		path := filepath.Join(o.dir(Systemd), unit)
+		switch {
+		case !covers(path):
+			rest.Disable = append(rest.Disable, unit)
+		case !wanted[path] && instances[path] == "" && !slices.Contains(gone, unit):
+			mine.Disable = append(mine.Disable, unit)
+		}
+	}
+	return mine, left, note{
+		ID: mine.ID, Files: slices.Concat(rest.Files, mine.Files), Disable: slices.Concat(rest.Disable, mine.Disable),
+	}.write(o)
 }
 
-// closeNote ends the note of a sync: it goes, or it stays with the files that systemd did not take either. The
-// caller does not hold the lock.
-func closeNote(ctx context.Context, o Options, n note, done bool, files []string) error {
+// closeNote ends the part mine of the note: it goes, or it stays with the files that systemd did not take either.
+// The caller does not hold the lock.
+func closeNote(ctx context.Context, o Options, mine note, done bool, files []string) error {
 	unlock, err := lock(context.WithoutCancel(ctx), o.Cfg) // a sync that was ended has to say so, too
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	switch now, there, err := readNote(o); {
-	case err == nil && (!there || now.ID != n.ID): // a later sync decides
+	now, there, err := readNote(o)
+	if err == nil && (!there || now.ID != mine.ID) { // a later sync decides
 		return nil
-	case done:
+	}
+	n := note{ID: mine.ID}
+	if !done {
+		n.Files, n.Disable = slices.Concat(mine.Files, files), mine.Disable
+	}
+	for _, path := range now.Files {
+		if !slices.Contains(mine.Files, path) {
+			n.Files = append(n.Files, path)
+		}
+	}
+	for _, unit := range now.Disable {
+		if !slices.Contains(mine.Disable, unit) {
+			n.Disable = append(n.Disable, unit)
+		}
+	}
+	if len(n.Files)+len(n.Disable) == 0 {
 		return os.Remove(notePath(o))
 	}
-	n.Files = append(n.Files, files...)
 	return n.write(o)
 }
 

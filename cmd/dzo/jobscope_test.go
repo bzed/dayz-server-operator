@@ -63,7 +63,6 @@ func (e *jobEnv) job(kind jobs.Kind, check bool) {
 
 // An operator of x may see why its job failed, but not which other servers there are.
 func TestTheRecordDoesNotNameOtherServers(t *testing.T) {
-	overlay := func(e *jobEnv) { e.neighbour("overlays: [nope]\n") }
 	broken := func(e *jobEnv) { writeFile(e.t, e.beta(), brokenYAML) }
 	for name, c := range map[string]struct {
 		kind  jobs.Kind
@@ -71,9 +70,8 @@ func TestTheRecordDoesNotNameOtherServers(t *testing.T) {
 		wrong func(e *jobEnv)
 		log   string // what the log says
 	}{
-		"in the check":               {jobs.KindRestart, "active", broken, "beta/instance.yaml"},
-		"while the server is down":   {jobs.KindStart, "inactive", broken, "beta/instance.yaml"},
-		"in the switch of the units": {jobs.KindStart, "inactive", overlay, `instance "beta"`},
+		"in the check":             {jobs.KindRestart, "active", broken, "beta/instance.yaml"},
+		"while the server is down": {jobs.KindStart, "inactive", broken, "beta/instance.yaml"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newJobEnv(t, t.TempDir())
@@ -135,6 +133,28 @@ func TestTheRecordDoesNotNameOtherServers(t *testing.T) {
 		assert.Equal(t, jobs.PhaseDone, e.record().Phase, e.record().Error)
 		assert.NotContains(t, e.visible(), "beta")
 	})
+}
+
+// The players are kicked by then. The server gets its unit, and the log says what is wrong with the other one.
+func TestAJobBesideABrokenServer(t *testing.T) {
+	for _, kind := range []jobs.Kind{jobs.KindRestart, jobs.KindStart} {
+		e := newJobEnv(t, t.TempDir())
+		if kind == jobs.KindRestart {
+			e.setState("active")
+		}
+		e.neighbour("overlays: [nope]\n")
+		e.mod("g2")
+		e.job(kind, false)
+		assert.Equal(t, jobs.PhaseDone, e.record().Phase, e.record().Error)
+		assert.Equal(t, []string{"@tools"}, e.record().Installed)
+		assert.Contains(t, e.loaded(), "/tools/g2:")
+		assert.Contains(t, e.log(), `instance "beta"`)
+		assert.NotContains(t, e.visible(), "beta")
+
+		// The rest is for a sync, which goes on refusing the site.
+		_, err := runCmd(t, "units", "sync", "--config", e.cfgPath)
+		require.ErrorContains(t, err, "nope")
+	}
 }
 
 // The watchdog writes to the record of a dead job too.
