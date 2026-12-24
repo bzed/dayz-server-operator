@@ -68,10 +68,11 @@ func TestShutdownOfAServerThatDoesNotAnswer(t *testing.T) {
 		exits   time.Duration // 0 is never
 		want    time.Duration
 	}{
-		"it exits":              {silentCmd{}, 0, 0, 15 * time.Second, 15 * time.Second},
-		"it hangs":              {silentCmd{}, 0, 0, 0, 40 * time.Second},
-		"with stop.timeout":     {silentCmd{}, 10 * time.Minute, 0, 0, 10*time.Minute + 10*time.Second},
-		"podman is slow":        {silentCmd{}, time.Minute, 3 * time.Second, 0, 73 * time.Second}, // with the look before
+		"it exits":          {silentCmd{}, 0, 0, 15 * time.Second, 15 * time.Second},
+		"it hangs":          {silentCmd{}, 0, 0, 0, 40 * time.Second},
+		"with stop.timeout": {silentCmd{}, 10 * time.Minute, 0, 0, 10*time.Minute + 10*time.Second},
+		// With the look before. No look ends in the instant of the timeout, or the order of the two would be open.
+		"podman is slow":        {silentCmd{}, time.Minute, 3500 * time.Millisecond, 0, 73500 * time.Millisecond},
 		"the connection breaks": {&fakeCmd{err: fmt.Errorf("x: %w", battleye.ErrConnectionLost)}, 0, 0, 5 * time.Second, 5 * time.Second},
 	} {
 		t.Run(name, func(t *testing.T) {
