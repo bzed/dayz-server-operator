@@ -7,6 +7,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -73,6 +74,7 @@ func TestReloadedGivesEveryServerAState(t *testing.T) {
 		r := e.status(name).Restart
 		require.NotNil(t, r)
 		assert.True(t, r.NextUnknown)
+		assert.True(t, r.WaitingUnknown)
 		assert.Equal(t, 30, r.Announce.Minutes)
 	}
 	_, err := os.Stat(filepath.Join(e.dir, "calls"))
@@ -150,6 +152,55 @@ func TestWatchAsksAgainAfterAChange(t *testing.T) {
 	e.until("x", func(s jobs.State) bool { return s.Server == "deactivating" }, "the clock did not move")
 }
 
+// After a crash the unit is still going down when systemd is asked. A state on the way to another one is
+// asked for again soon, but not every second: a boot can take ten minutes.
+func TestWatchAsksAgainSoonForAStateThatPasses(t *testing.T) {
+	for _, state := range []string{"deactivating", "activating", "queued"} {
+		t.Run(state, func(t *testing.T) {
+			e := newEnv(t)
+			if state == "queued" {
+				e.units("inactive", "20:00")
+				e.write("units", strings.ReplaceAll(string(mustRead(t, filepath.Join(e.dir, "units"))), "Job=\n", "Job=77\n"))
+			} else {
+				e.units(state, "20:00")
+			}
+			e.watch()
+			e.until("x", func(s jobs.State) bool { return s.Server == state }, "the first answer")
+			asked := len(e.calls())
+			e.units("failed", "20:00")
+			for range 4 {
+				e.forward(time.Second)
+				e.round()
+			}
+			e.round() // the answer to a question of the round before would be there now or soon
+			assert.Len(t, e.calls(), asked, "not every second")
+			e.forward(time.Second)
+			e.until("x", func(s jobs.State) bool { return s.Server == "failed" }, "the state it came to")
+			asked = len(e.calls())
+			for range 10 {
+				e.forward(time.Second)
+				e.round()
+			}
+			assert.Len(t, e.calls(), asked, "failed stays")
+		})
+	}
+}
+
+// A countdown runs, and its record breaks: the hub must not go back to the schedule.
+func TestWatchSaysThatARecordCannotBeRead(t *testing.T) {
+	e := newEnv(t)
+	e.units("active", "20:00", jobUnit("x", "active"))
+	e.save(e.countdown("x"))
+	e.watch()
+	e.until("x", func(s jobs.State) bool { return known(s) && s.Job != nil }, "the first answer")
+	e.write("db/jobs/x.json", "{")
+	e.until("x", func(s jobs.State) bool { return s.Job == nil }, "broken")
+	assert.True(t, e.status("x").Restart.NextUnknown)
+	assert.Nil(t, e.status("x").NextRestart)
+	e.save(e.countdown("x"))
+	e.until("x", func(s jobs.State) bool { return s.Job != nil && known(s) }, "it is back")
+}
+
 func TestWatchGoesOnWhileSystemdHangs(t *testing.T) {
 	e := newEnv(t)
 	e.write("hang", "")
@@ -202,7 +253,11 @@ func TestWaitingIsLookedUpOnlyAfterAChange(t *testing.T) {
 	assert.Equal(t, []string{"@tools"}, e.state("x").Waiting)
 	assert.NotContains(t, e.logged(), "overlay")
 	e.mod("g3")
-	assert.Empty(t, e.state("x").Waiting, "not known")
+	s, err := e.c.State(t.Context(), "x")
+	require.ErrorContains(t, err, "overlay")
+	assert.Empty(t, s.Waiting)
+	assert.True(t, s.WaitingUnknown, "empty alone would say that nothing waits")
+	assert.Nil(t, s.WaitingAt)
 	assert.Contains(t, e.logged(), "overlay")
 }
 

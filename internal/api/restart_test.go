@@ -5,8 +5,11 @@ package api
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -181,5 +184,88 @@ func TestStreamOnlyFeedAndStatus(t *testing.T) {
 		code, b := e.do("GET", "/api/v1/instances/alpha/stream?only="+only, tok, "")
 		require.Equal(t, 400, code, only)
 		require.Contains(t, string(b), "only must be")
+	}
+}
+
+// slowWriter is a client that takes the first event and nothing more until ready.
+type slowWriter struct {
+	header http.Header
+	wrote  chan string
+	ready  chan struct{}
+	gone   <-chan struct{}
+}
+
+func (w *slowWriter) Header() http.Header { return w.header }
+func (w *slowWriter) WriteHeader(int)     {}
+func (w *slowWriter) Flush()              {}
+
+func (w *slowWriter) Write(b []byte) (int, error) {
+	select {
+	case w.wrote <- string(b):
+	case <-w.gone:
+		return 0, http.ErrHandlerTimeout
+	}
+	select {
+	case <-w.ready:
+	case <-w.gone:
+	}
+	return len(b), nil
+}
+
+// The queue of a client that reads slowly runs full, and the hub drops the rest. The last state may stay for
+// hours, so the stream sends it later.
+func TestStreamSendsTheStateThatASlowClientMissed(t *testing.T) {
+	e := newEnv(t)
+	e.srv.Beat = 10 * time.Millisecond
+	e.alpha.SetRestart(jobs.State{Server: "active"})
+	ctx, cancel := context.WithCancel(t.Context())
+	w := &slowWriter{header: http.Header{}, wrote: make(chan string), ready: make(chan struct{}), gone: ctx.Done()}
+	r := httptest.NewRequestWithContext(ctx, "GET", "/api/v1/instances/alpha/stream?only=status", nil)
+	r.Header.Set("Authorization", "Bearer "+e.token(RoleViewer, nil, false))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		e.srv.Handler().ServeHTTP(w, r)
+	}()
+	defer func() { cancel(); <-done }()
+	next := func() string {
+		select {
+		case s := <-w.wrote:
+			return s
+		case <-time.After(10 * time.Second):
+			require.FailNow(t, "the last state never came")
+		}
+		return ""
+	}
+	require.Contains(t, next(), "event: status")
+	for i := range 100 {
+		e.alpha.SetRestart(jobs.State{Server: fmt.Sprintf("state-%d.", i)})
+	}
+	close(w.ready)
+	deadline := time.Now().Add(10 * time.Second)
+	for !strings.Contains(next(), "state-99.") {
+		require.True(t, time.Now().Before(deadline), "the last state never came")
+	}
+}
+
+// A server that was removed from the site has a hub that nobody feeds any more.
+func TestStreamEndsWithItsServer(t *testing.T) {
+	for name, change := range map[string]func(e *env){
+		"removed":           func(e *env) { e.hubs.Retain([]string{"beta"}) },
+		"removed and added": func(e *env) { e.hubs.Retain([]string{"beta"}); e.hubs.Add(admin.NewHub("alpha")) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			e.srv.Recheck = 10 * time.Millisecond
+			_, events := openStream(t, e.ts.URL+"/api/v1/instances/alpha/stream?only=status", e.token(RoleViewer, nil, false))
+			nextEvent(t, events)
+			change(e)
+			select {
+			case _, open := <-events:
+				require.False(t, open, "no more events")
+			case <-time.After(10 * time.Second):
+				require.FailNow(t, "the stream stays open")
+			}
+		})
 	}
 }

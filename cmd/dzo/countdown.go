@@ -12,8 +12,6 @@ import (
 	"github.com/bzed/dayz-server-operator/internal/site"
 )
 
-const maxAnnounceText = 400 // bytes, see jobs.Timeline
-
 // countdownFlags are the flags of a countdown. What is not given comes from the configuration.
 type countdownFlags struct {
 	minutes, lock, kick int

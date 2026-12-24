@@ -25,6 +25,9 @@ import (
 // systemdWait is how long systemd has for an answer.
 const systemdWait = 10 * time.Second
 
+// decisionLasts is how long a decision of the update check is good for: the check runs at least every hour.
+const decisionLasts = 90 * time.Minute
+
 // Options are what a Control works with.
 type Options struct {
 	Cfg *config.Config
@@ -49,10 +52,11 @@ type Control struct {
 
 	// mu guards what the states are made of. It is held while they go to the hubs, so that an older state
 	// never replaces a newer one.
-	mu      sync.Mutex
-	servers map[string]*server
-	answer  answer
-	due     bool // something changed since systemd was asked last
+	mu       sync.Mutex
+	servers  map[string]*server
+	reloaded time.Time
+	answer   answer
+	due      bool // something changed since systemd was asked last
 
 	logMu  sync.Mutex
 	logged map[string]string
@@ -65,12 +69,17 @@ type server struct {
 	files    files
 }
 
-// files is the content of the files of the jobs of a server.
+// files is the content of the files of the jobs of a server. The errors are of those that cannot be read.
 type files struct {
-	rec  *jobs.Record
-	mark *jobs.Mark
-	last *jobs.Entry
+	rec     *jobs.Record
+	recErr  error
+	mark    *jobs.Mark // an empty one if it cannot be read
+	markErr error
+	last    *jobs.Entry
+	lastErr error
 }
+
+func (f files) err() error { return errors.Join(f.recErr, f.markErr, f.lastErr) }
 
 // answer is what is not in these files: what systemd, the installed mods and the update check said.
 type answer struct {
@@ -97,12 +106,12 @@ func (c *Control) Reloaded(tree *site.Tree) {
 	c.mods.reset(tree)
 	servers := map[string]*server{}
 	for _, name := range tree.InstanceNames() {
-		m, err := c.mods.of(name)
-		c.problem("server "+name, err)
+		m := c.mods.of(name)
+		c.problem("server "+name, m.err)
 		servers[name] = &server{announce: m.announce}
 	}
 	c.mu.Lock()
-	c.servers = servers
+	c.servers, c.reloaded = servers, c.now()
 	c.due = true
 	c.look()
 	c.mu.Unlock()
@@ -112,36 +121,46 @@ func (c *Control) Reloaded(tree *site.Tree) {
 	}
 }
 
-// State asks for the present state of a server. A file that cannot be read is an error, beside the state
-// without it. A systemd that does not answer is none: the state says so.
+// oldest is when the update check must have decided for its reason to be shown: with the present site, and
+// not too long ago. mu is held.
+func (c *Control) oldest() time.Time {
+	if t := c.now().Add(-decisionLasts); t.After(c.reloaded) {
+		return t
+	}
+	return c.reloaded
+}
+
+// State asks for the present state of a server. A file that cannot be read, or a server that the site does
+// not describe correctly, is an error, beside the state that says what is unknown. A systemd that does not answer is none: the state says so.
 func (c *Control) State(ctx context.Context, name string) (jobs.State, error) {
 	c.mu.Lock()
-	known := c.servers[name]
+	known, oldest := c.servers[name], c.oldest()
 	c.mu.Unlock()
 	if known == nil {
 		return jobs.State{}, fmt.Errorf("control: unknown server %q", name)
 	}
 	a := c.ask(ctx, []string{name})
-	f, err := c.read(name)
-	return compose(name, known.announce, f, a), err
+	f := c.read(name)
+	return compose(name, known.announce, f, a, oldest), errors.Join(f.err(), a.waiting[name].err)
 }
 
 // read reads the files of the jobs of a server.
-func (c *Control) read(name string) (f files, err error) {
-	rec, found, rerr := c.store.Load(name)
-	if found {
+func (c *Control) read(name string) (f files) {
+	var found bool
+	var rec jobs.Record
+	if rec, found, f.recErr = c.store.Load(name); found {
 		f.rec = &rec
 	}
-	mark, found, merr := c.store.Mark(name)
-	if found || merr != nil { // systemd does not start a server whose mark is there, whatever is in it
+	var mark jobs.Mark
+	if mark, found, f.markErr = c.store.Mark(name); found || f.markErr != nil { // systemd does not start a server whose mark is there, whatever is in it
 		mark.BootID = ""
 		f.mark = &mark
 	}
-	h, herr := c.store.History(name, 1)
-	if len(h) > 0 {
+	var h []jobs.Entry
+	if h, f.lastErr = c.store.History(name, 1); len(h) > 0 {
 		f.last = &h[0]
 	}
-	return f, errors.Join(rerr, merr, herr)
+	return f
 }
 
 // ask asks systemd, once for all the servers, and looks up which updates wait and why. It changes nothing.
@@ -164,8 +183,8 @@ func (c *Control) ask(ctx context.Context, names []string) answer {
 	check, err := updates.LoadState(updates.StatePath(c.o.Cfg))
 	c.problem("update check", err)
 	for _, name := range names {
-		m, err := c.mods.of(name)
-		c.problem("server "+name, err)
+		m := c.mods.of(name)
+		c.problem("server "+name, m.err)
 		w := waiting{modState: m}
 		if i := check.Instances[name]; i != nil {
 			w.why, w.decided = i.Decision, i.DecidedAt
@@ -175,18 +194,27 @@ func (c *Control) ask(ctx context.Context, names []string) answer {
 	return a
 }
 
-// compose makes the state of a server.
-func compose(name string, announce jobs.Timeline, f files, a answer) jobs.State {
-	s := jobs.State{Announce: announce, Last: f.last, Job: jobOf(name, f, a), Waiting: a.waiting[name].mods}
+// compose makes the state of a server. A decision of the update check that is not newer than oldest is left out.
+func compose(name string, announce jobs.Timeline, f files, a answer, oldest time.Time) jobs.State {
+	w, asked := a.waiting[name]
+	s := jobs.State{
+		Announce: announce, Job: jobOf(name, f, a), Last: f.last, LastUnknown: f.lastErr != nil,
+		Waiting: w.mods, WaitingUnknown: !asked || w.err != nil,
+	}
 	s.Server, _ = a.units.State(instance.ServerUnit(name))
+	badMark := false
 	switch s.Server {
 	case "active", "activating", "reloading": // a mark is void then, the watchdog removes it
+		badMark = f.markErr != nil // it cannot, and the scheduled restart fails
 	default:
 		s.Maintenance = f.mark
 	}
 	next := a.units.NextRestart(name)
 	switch {
-	case s.Maintenance != nil && s.Server != "": // the schedule skips it
+	case f.recErr != nil || badMark:
+		s.NextUnknown = true
+	case s.Job != nil && s.Job.Kind == jobs.KindStop && !s.Job.Final(), // it ends in maintenance
+		s.Maintenance != nil && s.Server != "": // the schedule skips it
 	case !next.Known:
 		s.NextUnknown = true
 	case !next.Next.IsZero():
@@ -194,7 +222,10 @@ func compose(name string, announce jobs.Timeline, f files, a answer) jobs.State 
 		s.Next = &at
 	}
 	if len(s.Waiting) > 0 {
-		s.WaitingAt, s.WaitingWhy = s.Next, why(f, a.waiting[name])
+		s.WaitingAt = s.Next
+		if w.decided.After(oldest) {
+			s.WaitingWhy = why(f, w)
+		}
 	}
 	return s
 }
@@ -223,7 +254,7 @@ func jobOf(name string, f files, a answer) *jobs.Record {
 // why is the reason of the update check, or "" if anything has happened to the server since: the check runs
 // once an hour, and may speak of a restart that is over.
 func why(f files, w waiting) string {
-	if f.rec != nil && (!f.rec.Final() || !w.decided.After(f.rec.Updated)) ||
+	if f.recErr != nil || f.lastErr != nil || f.rec != nil && (!f.rec.Final() || !w.decided.After(f.rec.Updated)) ||
 		f.last != nil && !w.decided.After(f.last.Time) || !w.decided.After(w.started) {
 		return ""
 	}

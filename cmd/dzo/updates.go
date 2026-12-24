@@ -251,7 +251,7 @@ func newUpdateCheckCmd() *cobra.Command {
 				return installMods(cmd, &f, cfg, tree, set, false)
 			}
 			e.Launch = func(ctx context.Context, inst *resolve.Instance, mods []string, t jobs.Timeline) error {
-				t.Text = oneLine(t.Text, maxAnnounceText)
+				t.Text = jobs.OneLine(t.Text, jobs.MaxText)
 				_, err := launchJob(ctx, cfg, launcherOf(cmd, cfg, f.config), jobs.Request{
 					Instance: inst.Name, Kind: jobs.KindRestart, Reason: jobs.ReasonUpdate, Mods: mods, Source: "cli",
 					Timeline: t,

@@ -9,6 +9,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/bzed/dayz-server-operator/internal/instance"
 )
 
 const (
@@ -16,6 +18,8 @@ const (
 	lookEvery = time.Second
 	// askEvery is how often it asks systemd and looks for waiting updates, if nothing changes.
 	askEvery = time.Minute
+	// askSoon is how often it asks while a server is on the way to another state.
+	askSoon = 5 * time.Second
 )
 
 // Watch keeps the state of every server in its hub up to date until ctx ends. Systemd is asked beside it, so
@@ -35,7 +39,7 @@ func (c *Control) Watch(ctx context.Context) {
 	for {
 		c.mu.Lock()
 		c.look()
-		if now := c.now(); !busy && (c.due || now.Sub(asked) >= askEvery) {
+		if now := c.now(); !busy && (c.due || now.Sub(asked) >= c.answer.lasts()) {
 			busy, c.due, asked = true, false, now
 			names := slices.Sorted(maps.Keys(c.servers))
 			asking.Go(func() { answers <- c.ask(ctx, names) })
@@ -58,13 +62,25 @@ func (c *Control) Watch(ctx context.Context) {
 	}
 }
 
+// lasts is how long an answer is good for if no file changes. After a crash systemd is asked while the unit is
+// still going down.
+func (a answer) lasts() time.Duration {
+	for name := range a.waiting {
+		switch state, _ := a.units.State(instance.ServerUnit(name)); state {
+		case "activating", "deactivating", instance.StateQueued:
+			return askSoon
+		}
+	}
+	return askEvery
+}
+
 // look reads the files that have changed, and gives every hub the state of its server. mu is held.
 func (c *Control) look() {
 	for name, s := range c.servers {
 		stamps := stampsOf(c.store.StateFiles(name)) // before the files are read, so that no change is lost
 		if !slices.Equal(stamps, s.stamps) {
-			var err error
-			s.files, err = c.read(name)
+			s.files = c.read(name)
+			err := s.files.err()
 			c.problem("jobs of "+name, err)
 			if s.stamps = stamps; err != nil {
 				s.stamps = nil // the next look tries it again
@@ -73,7 +89,7 @@ func (c *Control) look() {
 			}
 		}
 		if hub, ok := c.o.Hubs.Hub(name); ok {
-			hub.SetRestart(compose(name, s.announce, s.files, c.answer))
+			hub.SetRestart(compose(name, s.announce, s.files, c.answer, c.oldest()))
 		}
 	}
 }

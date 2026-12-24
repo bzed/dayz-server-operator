@@ -53,7 +53,8 @@ func TestNextRestartOfTheStatus(t *testing.T) {
 		"a restart runs":   {jobs.State{Next: &next, Job: &jobs.Record{Request: jobs.Request{Kind: jobs.KindRestart}, Phase: jobs.PhaseLocked, DownAt: down}}, &down},
 		"it is checked":    {jobs.State{Next: &next, Job: &jobs.Record{Request: jobs.Request{Kind: jobs.KindRestart}, Phase: jobs.PhaseChecking}}, &next},
 		"a restart failed": {jobs.State{Next: &next, Job: &jobs.Record{Request: jobs.Request{Kind: jobs.KindRestart}, Phase: jobs.PhaseFailed, DownAt: down}}, &next},
-		"a stop runs":      {jobs.State{Next: &next, Job: &jobs.Record{Request: jobs.Request{Kind: jobs.KindStop}, Phase: jobs.PhaseLocked, DownAt: down}}, &next},
+		"a stop runs":      {jobs.State{Next: &next, Job: &jobs.Record{Request: jobs.Request{Kind: jobs.KindStop}, Phase: jobs.PhaseLocked, DownAt: down}}, nil},
+		"a stop failed":    {jobs.State{Next: &next, Job: &jobs.Record{Request: jobs.Request{Kind: jobs.KindStop}, Phase: jobs.PhaseFailed, DownAt: down}}, &next},
 	} {
 		h := NewHub("x")
 		h.SetRestart(tc.state)

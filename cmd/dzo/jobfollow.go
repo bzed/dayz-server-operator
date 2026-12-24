@@ -18,7 +18,6 @@ import (
 	"sync"
 	"syscall"
 	"time"
-	"unicode"
 
 	"github.com/spf13/cobra"
 
@@ -59,33 +58,14 @@ func systemdRunFlag(cmd *cobra.Command) {
 	_ = cmd.Flags().MarkHidden("systemd-run") // it fails only for an unknown flag
 }
 
-// oneLine is a text without control characters, cut to limit bytes. White space becomes one space.
-func oneLine(s string, limit int) string {
-	s = printable(strings.Join(strings.Fields(s), " "))
-	if len(s) > limit {
-		s = strings.ToValidUTF8(s[:limit], "")
-	}
-	return s
-}
-
-// printable is a text that does nothing to a terminal but fill it. Tabs stay.
-func printable(s string) string {
-	return strings.Map(func(r rune) rune { // which also replaces invalid UTF-8
-		if r != '\t' && unicode.IsControl(r) {
-			return -1
-		}
-		return r
-	}, s)
-}
-
 // actor is the person who runs dzo, for the record of a job.
 func actor() string {
-	if name := oneLine(os.Getenv("USER"), maxActor); name != "" {
+	if name := jobs.OneLine(os.Getenv("USER"), maxActor); name != "" {
 		return name
 	}
 	uid := strconv.Itoa(os.Getuid())
-	if u, err := user.LookupId(uid); err == nil && oneLine(u.Username, maxActor) != "" {
-		return oneLine(u.Username, maxActor)
+	if u, err := user.LookupId(uid); err == nil && jobs.OneLine(u.Username, maxActor) != "" {
+		return jobs.OneLine(u.Username, maxActor)
 	}
 	return "uid " + uid
 }
@@ -371,7 +351,7 @@ func replacedBy(s jobs.Store, name, id string, by jobs.Record) error {
 	}
 	err := fmt.Errorf("the %s of %s was replaced by %s", kind, name, describe(by))
 	if by.Phase == jobs.PhaseFailed || by.Phase == jobs.PhaseInterrupted {
-		return fmt.Errorf("%w, which failed: %s", err, printable(by.Error))
+		return fmt.Errorf("%w, which failed: %s", err, jobs.Printable(by.Error))
 	}
 	return err
 }
@@ -380,7 +360,7 @@ func replacedBy(s jobs.Store, name, id string, by jobs.Record) error {
 func describe(r jobs.Record) string {
 	why := string(r.Reason)
 	if r.Actor != "" {
-		why += " by " + printable(r.Actor)
+		why += " by " + jobs.Printable(r.Actor)
 	}
 	return fmt.Sprintf("a %s (%s)", r.Kind, why)
 }
@@ -388,29 +368,29 @@ func describe(r jobs.Record) string {
 // reportJob says how a job ended. Only one that was done or cancelled is no error.
 func reportJob(cmd *cobra.Command, r jobs.Record) error {
 	if r.Note != "" {
-		say(cmd.OutOrStdout(), r.Instance, "note: %s", printable(r.Note))
+		say(cmd.OutOrStdout(), r.Instance, "note: %s", jobs.Printable(r.Note))
 	}
 	switch r.Phase {
 	case jobs.PhaseDone:
 		if len(r.Installed) > 0 {
-			say(cmd.OutOrStdout(), r.Instance, "installed %s", printable(strings.Join(r.Installed, ", ")))
+			say(cmd.OutOrStdout(), r.Instance, "installed %s", jobs.Printable(strings.Join(r.Installed, ", ")))
 		}
 		say(cmd.OutOrStdout(), r.Instance, "the %s is done", r.Kind)
 		return nil
 	case jobs.PhaseCancelled:
 		by := ""
 		if r.EndedBy != "" {
-			by = " by " + printable(r.EndedBy)
+			by = " by " + jobs.Printable(r.EndedBy)
 		}
 		say(cmd.OutOrStdout(), r.Instance, "the %s was cancelled%s", r.Kind, by)
 		if r.Error != "" { // the unlock failed
-			say(cmd.ErrOrStderr(), r.Instance, "warning: %s; to let the players in: dzo rcon exec --instance %s '#unlock'", printable(r.Error), r.Instance)
+			say(cmd.ErrOrStderr(), r.Instance, "warning: %s; to let the players in: dzo rcon exec --instance %s '#unlock'", jobs.Printable(r.Error), r.Instance)
 		}
 		return nil
 	case jobs.PhaseInterrupted:
-		return fmt.Errorf("the %s of %s was interrupted: %s", r.Kind, r.Instance, printable(r.Error))
+		return fmt.Errorf("the %s of %s was interrupted: %s", r.Kind, r.Instance, jobs.Printable(r.Error))
 	}
-	return fmt.Errorf("the %s of %s failed: %s", r.Kind, r.Instance, printable(r.Error))
+	return fmt.Errorf("the %s of %s failed: %s", r.Kind, r.Instance, jobs.Printable(r.Error))
 }
 
 // say prints one line about a server.
@@ -467,7 +447,7 @@ func (t *logTail) read(last bool) {
 		}
 	}
 	if last && t.rest != "" {
-		t.line(printable(t.rest))
+		t.line(jobs.Printable(t.rest))
 		t.rest = ""
 	}
 }
@@ -476,10 +456,10 @@ func (t *logTail) print(text string) {
 	lines := strings.Split(t.rest+text, "\n")
 	t.rest = lines[len(lines)-1]
 	for _, l := range lines[:len(lines)-1] {
-		t.line(printable(l))
+		t.line(jobs.Printable(l))
 	}
 	if len(t.rest) >= maxLogLine {
-		t.line(printable(t.rest))
+		t.line(jobs.Printable(t.rest))
 		t.rest = ""
 	}
 }

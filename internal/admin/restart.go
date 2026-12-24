@@ -21,13 +21,19 @@ func (h *Hub) SetRestart(s jobs.State) {
 	h.emit("status", h.statusLocked())
 }
 
-// nextRestart is when the server restarts next: by the job that runs, or else by its schedule.
+// nextRestart is when the server restarts next: by the job that runs, or else by its schedule. While a stop
+// runs there is none, since the schedule skips a server in maintenance.
 func nextRestart(s *jobs.State) *time.Time {
 	if s == nil {
 		return nil
 	}
-	if j := s.Job; j != nil && j.Kind == jobs.KindRestart && !j.Final() && !j.DownAt.IsZero() {
-		return &j.DownAt
+	if j := s.Job; j != nil && !j.Final() {
+		switch {
+		case j.Kind == jobs.KindStop:
+			return nil
+		case j.Kind == jobs.KindRestart && !j.DownAt.IsZero():
+			return &j.DownAt
+		}
 	}
 	return s.Next
 }

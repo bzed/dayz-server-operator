@@ -433,13 +433,129 @@ func TestStateInMaintenance(t *testing.T) {
 	assert.True(t, s.NextUnknown)
 }
 
-func TestStateOfFilesThatCannotBeRead(t *testing.T) {
+// The update check runs at least once an hour. If it does not, its last reason says nothing any more.
+func TestStateDropsAReasonThatIsTooOld(t *testing.T) {
 	e := newEnv(t)
+	e.started("x")
+	e.mod("g2")
+	e.forward(time.Minute)
+	e.decide("x", "outside the update window")
+	e.forward(89 * time.Minute)
+	assert.Equal(t, "outside the update window", e.state("x").WaitingWhy)
+	e.forward(time.Minute)
+	assert.Empty(t, e.state("x").WaitingWhy)
+	e.forward(72 * time.Hour)
+	assert.Empty(t, e.state("x").WaitingWhy)
+	assert.Equal(t, []string{"@tools"}, e.state("x").Waiting)
+}
+
+// A reload can bring another policy.
+func TestStateDropsAReasonFromBeforeAReload(t *testing.T) {
+	e := newEnv(t)
+	e.started("x")
+	e.mod("g2")
+	e.forward(time.Minute)
+	e.decide("x", "outside the update window")
+	require.NotEmpty(t, e.state("x").WaitingWhy)
+	e.forward(time.Minute)
+	e.reload()
+	assert.Empty(t, e.state("x").WaitingWhy)
+	e.forward(time.Minute)
+	e.decide("x", "inside quiet_hours")
+	assert.Equal(t, "inside quiet_hours", e.state("x").WaitingWhy)
+}
+
+// A stop ends in maintenance, where the schedule skips the server.
+func TestStateHasNoNextWhileAStopRuns(t *testing.T) {
+	e := newEnv(t)
+	e.started("x")
+	e.mod("g2")
+	e.units("active", "20:00", jobUnit("x", "active"))
+	r := e.countdown("x")
+	r.Kind, r.Reason = jobs.KindStop, jobs.ReasonManual
+	e.save(r)
+	s := e.state("x")
+	require.NotNil(t, s.Job)
+	assert.Nil(t, s.Next)
+	assert.False(t, s.NextUnknown)
+	assert.Nil(t, s.WaitingAt)
+	assert.Equal(t, []string{"@tools"}, s.Waiting)
+
+	r.Phase = jobs.PhaseCancelled
+	e.save(r)
+	s = e.state("x")
+	assert.NotNil(t, s.Next)
+	assert.NotNil(t, s.WaitingAt)
+}
+
+// Nobody knows whether a job runs, so the scheduled restart is not the next one for sure.
+func TestStateOfARecordThatCannotBeRead(t *testing.T) {
+	e := newEnv(t)
+	e.started("x")
+	e.mod("g2")
+	e.forward(time.Minute)
+	e.decide("x", "inside quiet_hours")
 	e.write("db/jobs/x.json", "{")
-	e.write("db/maintenance/x.json", "{")
-	e.units("inactive", "")
 	s, err := e.c.State(t.Context(), "x")
 	require.ErrorContains(t, err, "jobs/x.json")
 	assert.Nil(t, s.Job)
-	assert.NotNil(t, s.Maintenance, "systemd does not start it")
+	assert.True(t, s.NextUnknown)
+	assert.Nil(t, s.Next)
+	assert.Nil(t, s.WaitingAt)
+	assert.Empty(t, s.WaitingWhy, "a restart may run")
+	assert.Equal(t, []string{"@tools"}, s.Waiting)
+	assert.Equal(t, "active", s.Server)
+}
+
+func TestStateOfAMarkThatCannotBeRead(t *testing.T) {
+	e := newEnv(t)
+	e.write("db/maintenance/x.json", "{")
+	e.units("inactive", "20:00")
+	s, err := e.c.State(t.Context(), "x")
+	require.ErrorContains(t, err, "maintenance/x.json")
+	assert.Equal(t, &jobs.Mark{}, s.Maintenance, "systemd does not start it")
+	assert.Nil(t, s.Next)
+	assert.False(t, s.NextUnknown)
+
+	e.units("active", "20:00")
+	s, err = e.c.State(t.Context(), "x")
+	require.Error(t, err)
+	assert.Nil(t, s.Maintenance)
+	assert.Nil(t, s.Next, "the scheduled restart fails at the mark")
+	assert.True(t, s.NextUnknown)
+}
+
+func TestStateOfAHistoryThatCannotBeRead(t *testing.T) {
+	e := newEnv(t)
+	assert.False(t, e.state("x").LastUnknown, "there is no history")
+	e.started("x")
+	e.mod("g2")
+	e.forward(time.Minute)
+	e.decide("x", "inside quiet_hours")
+	require.NoError(t, e.store.Append("x", jobs.Entry{Kind: jobs.KindStart, Reason: jobs.ReasonReboot, Result: jobs.PhaseDone}))
+	file := e.store.StateFiles("x")[2]
+	require.NoError(t, os.Remove(file))
+	require.NoError(t, os.Mkdir(file, 0o750))
+	s, err := e.c.State(t.Context(), "x")
+	require.Error(t, err)
+	assert.Nil(t, s.Last)
+	assert.True(t, s.LastUnknown)
+	assert.Empty(t, s.WaitingWhy, "the server may have started since")
+	assert.NotNil(t, s.Next)
+}
+
+// What the server runs is not known, so it is not known what waits.
+func TestStateOfARunningRecordThatCannotBeRead(t *testing.T) {
+	e := newEnv(t)
+	e.started("x")
+	e.mod("g2")
+	e.write("instances/x/runtime/running.json", "{")
+	s, err := e.c.State(t.Context(), "x")
+	require.ErrorContains(t, err, "running.json")
+	assert.True(t, s.WaitingUnknown)
+	assert.Empty(t, s.Waiting)
+	assert.Equal(t, 30, s.Announce.Minutes)
+	e.started("x")
+	s = e.state("x")
+	assert.False(t, s.WaitingUnknown)
 }

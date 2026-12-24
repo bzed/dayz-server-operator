@@ -63,8 +63,12 @@ type Server struct {
 	// Say sends text over the instance's RCon (style rcon of a message): to everyone when steamID
 	// is empty. nil answers the rcon style 503.
 	Say func(ctx context.Context, instance, steamID, text string) error
-	// Recheck is how often an open stream checks that the person behind it is still allowed (default 60 s).
+	// Recheck is how often an open stream checks that the person behind it is still allowed, and that
+	// its server is still there (default 60 s).
 	Recheck time.Duration
+	// Beat is how often an open stream sends a sign of life, and the state of the restarts if the client
+	// missed an event with it (default 15 s).
+	Beat time.Duration
 	// Logf receives the login log lines (one per step, never a secret); nil logs nothing.
 	Logf func(format string, args ...any)
 
@@ -660,7 +664,7 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request, c *call) {
 		_, _ = fmt.Fprint(w, ": feed\n\n")
 		fl.Flush()
 	}
-	beat := time.NewTicker(15 * time.Second)
+	beat := time.NewTicker(cmp.Or(s.Beat, 15*time.Second))
 	defer beat.Stop()
 	recheck := time.NewTicker(cmp.Or(s.Recheck, time.Minute))
 	defer recheck.Stop()
@@ -669,7 +673,8 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request, c *call) {
 		case <-r.Context().Done():
 			return
 		case <-recheck.C:
-			if !s.stillAllowed(r.Context(), c) {
+			// Nobody feeds the hub of a server that was removed from the site.
+			if hub, ok := s.Hubs.Hub(c.hub.Name); !ok || hub != c.hub || !s.stillAllowed(r.Context(), c) {
 				return
 			}
 		case <-beat.C:

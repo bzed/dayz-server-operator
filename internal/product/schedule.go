@@ -85,15 +85,14 @@ func EvaluateSchedule(cfg site.UpdatesConfig, in ScheduleInput) (Decision, error
 	}
 
 	if cfg.MinRestartInterval.Std() > 0 && !in.LastRestartAt.IsZero() {
-		if since := now.Sub(in.LastRestartAt); since < cfg.MinRestartInterval.Std() {
-			return Decision{Apply: false, Reason: fmt.Sprintf(
-				"min_restart_interval not elapsed (last restart %s ago)", since.Round(time.Second))}, nil
+		if now.Sub(in.LastRestartAt) < cfg.MinRestartInterval.Std() {
+			// The reasons have no times of this moment: they are shown until the next check.
+			return Decision{Apply: false, Reason: "min_restart_interval has not passed since the last restart"}, nil
 		}
 	}
 
 	if cfg.ApplyWithScheduledRestart && !in.NextScheduledRestart.IsZero() && in.NextScheduledRestart.After(now) {
-		return Decision{Apply: false, Reason: fmt.Sprintf(
-			"deferred to the scheduled restart at %s", in.NextScheduledRestart.In(now.Location()).Format(time.RFC3339))}, nil
+		return Decision{Apply: false, Reason: "deferred to the next scheduled restart"}, nil
 	}
 
 	if cfg.BatchDelay.Std() > 0 && pendingFor < cfg.BatchDelay.Std() {

@@ -272,7 +272,8 @@ one on. The web interface shows controls from it; the API checks every action re
 
 dzo re-checks the streams (``/stream``) of a person every 60 seconds. When the
 session ended, the person was disabled or lost the right to view the instance,
-the stream closes.
+the stream closes. At the same interval dzo closes every stream of an instance that
+was removed from the site.
 
 Reading
 -------
@@ -326,7 +327,8 @@ All paths start with ``/api/v1``. Responses are JSON. The one exception is ``GET
        ``only`` limits the stream to some kinds of events: ``feed``, ``status`` or ``feed,status``. Any other value
        answers ``400``. With ``status``, the first event is the present status, at once. ``?only=feed``
        has no first state. A ``status`` event has the same content as ``GET /instances/<i>``. dzo sends one when
-       the state of the restarts changes, also for a server that is down or has no mod
+       the state of the restarts changes, also for a server that is down or has no mod. A client that reads slowly
+       can miss events. It gets the last state of the restarts within 15 seconds
    * - ``GET /instances/<i>/feed[?after=<id>&limit=<n>]``
      - the game events (see :ref:`event-feed`), oldest first: those with an ``id`` above ``after``
        (at most ``limit``), or the newest ``limit`` without ``after``. A reader that remembers the last
@@ -381,25 +383,40 @@ this part too. This example shows a server that restarts for a mod update:
    * - ``next``
      - the next scheduled restart, in the time zone of the host. It is the time when the server goes down, not
        the start of the countdown. It comes from the systemd timer, not from the ``restarts.schedule`` of the site: a
-       change of the site shows after ``dzo units sync``. Without ``next`` and without ``next_unknown``, no
-       restart is scheduled
+       change of the site shows after ``dzo units sync``. It is left out while a stop runs, because the schedule
+       skips a server in maintenance. In all other cases, no ``next`` and no ``next_unknown`` means that no restart
+       is scheduled
    * - ``next_unknown``
-     - ``true`` when dzo does not know the next scheduled restart, for example because systemd did not answer
+     - ``true`` when dzo does not know the next scheduled restart. Then ``next`` is left out. The reasons are:
+       systemd did not answer, dzo cannot read the record of the last job (a job can run then, and ``job`` is left
+       out), or the server runs and dzo cannot read its maintenance mark (the scheduled restart fails then)
    * - ``waiting``
-     - the mods with an installed update that the server does not use yet. The next start of the server uses them
+     - the mods with an installed update that the server does not use yet. The next start of the server uses them.
+       Empty without ``waiting_unknown`` means that no update waits
+   * - ``waiting_unknown``
+     - ``true`` when dzo does not know which updates wait. Then ``waiting``, ``waiting_at`` and ``waiting_why`` are
+       left out. The reasons are: the configuration of the server is not valid, dzo cannot read the record of what
+       the server runs, or ``dzo serve`` has just started and has not looked yet. The log of ``dzo serve`` has the
+       error
    * - ``waiting_at``
      - the scheduled restart that takes these updates into use. It is left out when there is none, or when it is
        not known
    * - ``waiting_why``
-     - why the update check did not restart the server for the updates. The check runs once an hour. The field is
-       left out when a restart ran or the server started after the last check: the reason can be wrong then
+     - why the update check did not restart the server for the updates. The check runs at least once an
+       hour. The field is left out when the reason can be wrong: a restart ran or the server started after the last
+       check, ``dzo serve`` started or loaded the site again after it, the check is older than 90 minutes, or dzo
+       cannot read the record of the last job or the history. The reason has no times: the time of a scheduled
+       restart is in ``waiting_at``
    * - ``maintenance``
      - the server is stopped for maintenance: ``since``, ``by``, ``message`` and ``start_after_reboot``. The schedule
-       skips such a server, so ``next`` and ``waiting_at`` are left out. Only ``start_after_reboot`` is there when
-       dzo cannot read the mark of the maintenance
+       skips such a server, so ``next`` and ``waiting_at`` are left out. When dzo cannot read the mark of a
+       server that is down, only ``start_after_reboot`` is there, and it is ``false``
    * - ``last``
      - the newest entry of the restart history: ``id``, ``time``, ``kind``, ``reason``, ``mods``, ``build``,
-       ``actor``, ``source``, ``result`` (a final phase), ``error``, ``ended_by`` and ``seconds``
+       ``actor``, ``source``, ``result`` (a final phase), ``error``, ``ended_by`` and ``seconds``.
+       It is left out when the history is empty
+   * - ``last_unknown``
+     - ``true`` when dzo cannot read the history. Then ``last`` is left out
    * - ``announce``
      - the countdown that a restart of this server has by default: ``minutes``, ``lock``, ``kick`` and ``text``
 
@@ -436,14 +453,16 @@ A job has these fields. Fields without a value are left out.
      - the id of the job, its server, and since when the job has this state
 
 ``next_restart`` in the status is ``down_at`` of the restart that runs, or else ``next``. It is left out when
-neither is known.
+neither is known, and while a stop runs.
 
 A role below ``operator`` does not see who did something: ``actor``, ``by`` and ``ended_by`` are ``an admin``
-(``ended_by`` stays ``system shutdown`` when no person ended the job). For it the messages (``text`` and ``message``), ``error`` and ``note`` are left out too.
+(``ended_by`` stays ``system shutdown`` when no person ended the job). For it the messages (``text`` and
+``message``), ``error`` and ``note`` are left out too.
 
 dzo looks at the files of the jobs once a second. It asks systemd once a minute, and also after a change of these
-files and after a reload of the site. So a change of a job shows after about a second, and a change of a
-timer after a minute at most.
+files and after a reload of the site. While a server is ``activating``, ``deactivating`` or ``queued``, it asks
+systemd every five seconds. So a change of a job shows after about a second, and a change of a timer after a
+minute at most.
 
 Acting
 ------

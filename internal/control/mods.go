@@ -22,6 +22,7 @@ type modState struct {
 	announce jobs.Timeline
 	mods     []string  // that wait for its next start
 	started  time.Time // when it started last
+	err      error     // why it is not known which mods wait
 }
 
 // modCache resolves a server only if its answer can be another one than the last time.
@@ -46,21 +47,21 @@ func (m *modCache) reset(tree *site.Tree) {
 }
 
 // of returns what is known of a server, nothing for one that is not in the site any more.
-func (m *modCache) of(name string) (modState, error) {
+func (m *modCache) of(name string) modState {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if _, ok := m.tree.Instances[name]; !ok {
-		return modState{}, nil
+		return modState{}
 	}
 	e, ok := m.servers[name]
 	for {
 		stamps := stampsOf(e.files) // before the files are read, so that no change is lost
 		if ok && slices.Equal(stamps, e.stamps) {
-			return e.modState, nil
+			return e.modState
 		}
 		inst, err := resolve.Resolve(m.cfg, m.tree, name)
 		if err != nil {
-			return modState{announce: e.announce}, err
+			return modState{announce: e.announce, err: err}
 		}
 		files := units.WaitingFiles(m.cfg, inst)
 		if !slices.Equal(files, e.files) {
@@ -68,11 +69,15 @@ func (m *modCache) of(name string) (modState, error) {
 			continue
 		}
 		a := inst.Restarts.Announce
+		announce := jobs.Configured(a.Minutes, a.Lock, a.Kick, a.Text)
+		if _, err := units.InUse(inst); err != nil { // units.Waiting takes a broken record for none
+			return modState{announce: announce, err: err}
+		}
 		e = modEntry{files: files, stamps: stamps, modState: modState{
-			announce: jobs.Configured(a.Minutes, a.Lock, a.Kick, a.Text), mods: units.Waiting(inst), started: units.Started(inst),
+			announce: announce, mods: units.Waiting(inst), started: units.Started(inst),
 		}}
 		m.servers[name] = e
-		return e.modState, nil
+		return e.modState
 	}
 }
 

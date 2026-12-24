@@ -57,10 +57,10 @@ const (
 // PointUnits is the point of Record.Points after which the unit of the server has what the job installs.
 const PointUnits = "units"
 
-// The limits of a timeline.
+// The limits of a timeline; MaxText is the one of its text.
 const (
 	maxMinutes = 24 * 60
-	maxText    = 400 // bytes, as for a broadcast
+	MaxText    = 400 // bytes, as for a broadcast
 )
 
 // Timeline is the countdown of a job, in minutes before the server goes down (see
@@ -75,16 +75,26 @@ type Timeline struct {
 // Configured is a countdown of the configuration in the form that a job takes: the text on one line, without
 // control characters and cut to the limit, and the numbers fitted.
 func Configured(minutes, lock, kick int, text string) Timeline {
-	text = strings.Map(func(r rune) rune { // which also replaces invalid UTF-8
-		if unicode.IsControl(r) {
+	return Timeline{Minutes: minutes, Lock: lock, Kick: kick, Text: OneLine(text, MaxText)}.Fitted(false, false)
+}
+
+// OneLine is a text without control characters, cut to limit bytes. White space becomes one space.
+func OneLine(s string, limit int) string {
+	s = Printable(strings.Join(strings.Fields(s), " "))
+	if len(s) > limit {
+		s = strings.ToValidUTF8(s[:limit], "")
+	}
+	return s
+}
+
+// Printable is a text that does nothing to a terminal but fill it. Tabs stay.
+func Printable(s string) string {
+	return strings.Map(func(r rune) rune { // which also replaces invalid UTF-8
+		if r != '\t' && unicode.IsControl(r) {
 			return -1
 		}
 		return r
-	}, strings.Join(strings.Fields(text), " "))
-	if len(text) > maxText {
-		text = strings.ToValidUTF8(text[:maxText], "")
-	}
-	return Timeline{Minutes: minutes, Lock: lock, Kick: kick, Text: text}.Fitted(false, false)
+	}, s)
 }
 
 // Fitted lowers the lock and the kick to the other numbers, unless they were given. The lock is never
@@ -110,8 +120,8 @@ func (t Timeline) Validate() error {
 		return fmt.Errorf("jobs: need %d >= minutes >= lock >= kick >= 0, got minutes %d, lock %d, kick %d",
 			maxMinutes, t.Minutes, t.Lock, t.Kick)
 	}
-	if len(t.Text) > maxText {
-		return fmt.Errorf("jobs: the message has %d bytes, at most %d", len(t.Text), maxText)
+	if len(t.Text) > MaxText {
+		return fmt.Errorf("jobs: the message has %d bytes, at most %d", len(t.Text), MaxText)
 	}
 	if !utf8.ValidString(t.Text) {
 		return fmt.Errorf("jobs: the message is not valid UTF-8")

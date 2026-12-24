@@ -89,3 +89,10 @@ func TestConfigured(t *testing.T) {
 	require.NoError(t, got.Validate())
 	assert.Len(t, got.Text, 399, "no half character")
 }
+
+func TestOneLine(t *testing.T) {
+	assert.Equal(t, "a b c", jobs.OneLine(" a\tb\n\nc ", 10))
+	assert.Equal(t, "[31mred", jobs.OneLine("\x1b[31mred\u009b\x00", 10))
+	assert.Equal(t, "ä", jobs.OneLine("ää", 3), "no half character")
+	assert.Equal(t, "a\tb", jobs.Printable("a\tb\r\x07"), "a tab stays")
+}

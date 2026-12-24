@@ -277,13 +277,17 @@ func TestEvaluateScheduleUpdateSlot(t *testing.T) {
 	}
 }
 
-func TestTheDeferredTimeIsShownInTheZoneOfTheHost(t *testing.T) {
-	berlin, err := time.LoadLocation("Europe/Berlin")
-	require.NoError(t, err)
-	now := time.Date(2026, 1, 1, 12, 0, 0, 0, berlin)
+// The reasons are shown until the next check, so they have no time that is wrong a minute later.
+func TestReasonsHaveNoTimes(t *testing.T) {
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	d, err := EvaluateSchedule(site.UpdatesConfig{ApplyWithScheduledRestart: true}, ScheduleInput{
-		PendingSince: now, Now: now, NextScheduledRestart: time.Date(2026, 1, 1, 15, 0, 0, 0, time.UTC),
+		PendingSince: now, Now: now, NextScheduledRestart: now.Add(3 * time.Hour),
 	})
 	require.NoError(t, err)
-	assert.Equal(t, "deferred to the scheduled restart at 2026-01-01T16:00:00+01:00", d.Reason)
+	assert.Equal(t, "deferred to the next scheduled restart", d.Reason)
+	d, err = EvaluateSchedule(site.UpdatesConfig{MinRestartInterval: site.Duration(4 * time.Hour)}, ScheduleInput{
+		PendingSince: now, Now: now, LastRestartAt: now.Add(-3 * time.Minute),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "min_restart_interval has not passed since the last restart", d.Reason)
 }

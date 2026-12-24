@@ -22,15 +22,17 @@ type State struct {
 	// Next is the next scheduled restart; without NextUnknown nil means that there is none.
 	Next        *time.Time `json:"next,omitempty"`
 	NextUnknown bool       `json:"next_unknown,omitempty"`
-	// Waiting are the mods that the next restart updates.
-	Waiting []string `json:"waiting,omitempty"`
+	// Waiting are the mods that the next restart updates; empty without WaitingUnknown means that none waits.
+	Waiting        []string `json:"waiting,omitempty"`
+	WaitingUnknown bool     `json:"waiting_unknown,omitempty"`
 	// WaitingAt is the scheduled restart that installs them.
 	WaitingAt *time.Time `json:"waiting_at,omitempty"`
 	// WaitingWhy is why the update check does not restart the server for them.
 	WaitingWhy  string `json:"waiting_why,omitempty"`
 	Maintenance *Mark  `json:"maintenance,omitempty"`
-	// Last is the newest entry of the history.
-	Last *Entry `json:"last,omitempty"`
+	// Last is the newest entry of the history; without LastUnknown nil means that there is none.
+	Last        *Entry `json:"last,omitempty"`
+	LastUnknown bool   `json:"last_unknown,omitempty"`
 	// Announce is the countdown that a restart of the server has by default.
 	Announce Timeline `json:"announce"`
 }
