@@ -522,7 +522,7 @@ func newInstanceShutdownCmd() *cobra.Command {
 				}
 				return strings.TrimSpace(string(b)) == "true", nil
 			}
-			client, err := battleye.Dial(inst.RConAddr(), pw, battleye.WithLoginTimeout(5*time.Second))
+			client, err := battleye.Dial(inst.RConAddr(), pw, battleye.WithLoginTimeout(instance.ShutdownRCon))
 			if err != nil {
 				logf("RCon unreachable (%v), leaving it to the hard stop", err)
 				return nil

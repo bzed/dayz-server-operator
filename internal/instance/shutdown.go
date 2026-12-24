@@ -9,6 +9,10 @@ import (
 	"time"
 )
 
+// ShutdownRCon bounds the login to RCon and the wait for the answer to #shutdown, each. A server that hangs must
+// not hold up its own stop.
+const ShutdownRCon = 10 * time.Second
+
 // ShutdownOptions configures Shutdown.
 type ShutdownOptions struct {
 	Timeout time.Duration                           // how long to wait for the process to exit; default 30s
@@ -34,7 +38,10 @@ func Shutdown(ctx context.Context, c Commander, o ShutdownOptions) (bool, error)
 	if up, err := o.Running(ctx); err == nil && !up {
 		return true, nil
 	}
-	if _, err := c.Command(ctx, "#shutdown"); err != nil {
+	cctx, cancel := context.WithTimeout(ctx, ShutdownRCon)
+	_, err := c.Command(cctx, "#shutdown")
+	cancel()
+	if err != nil {
 		logf("RCon #shutdown failed (%v), leaving it to the hard stop", err)
 		return false, nil
 	}

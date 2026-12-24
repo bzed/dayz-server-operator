@@ -6,7 +6,9 @@ package instance
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -51,6 +53,34 @@ func TestShutdownRConFailureIsNoError(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.False(t, ok)
+}
+
+// Such a server took the login. Without a limit the stop would wait until systemd kills the command, and end as a crash.
+func TestShutdownOfAServerThatDoesNotAnswer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		said := ""
+		ok, err := Shutdown(t.Context(), silentCmd{}, ShutdownOptions{
+			Running: func(context.Context) (bool, error) { return true, nil },
+			Log:     func(f string, a ...any) { said += fmt.Sprintf(f, a...) },
+		})
+		require.NoError(t, err)
+		assert.False(t, ok)
+		assert.Equal(t, 10*time.Second, time.Since(start))
+		assert.Contains(t, said, "leaving it to the hard stop")
+	})
+}
+
+// silentCmd never answers.
+type silentCmd struct{}
+
+func (silentCmd) Command(ctx context.Context, _ string) (string, error) {
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case <-time.After(time.Hour):
+		return "", errors.New("systemd has killed the command")
+	}
 }
 
 func TestShutdownNotRunningDoesNothing(t *testing.T) {
