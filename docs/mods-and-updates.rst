@@ -285,9 +285,10 @@ what the server runs at every start.
 The check starts an update restart for a server with ``policy: auto`` only if all of this is true:
 
 * The server is not in :ref:`maintenance <maintenance>`. Downloads still run for it.
-* The server has no hold. A cancelled countdown, or an update restart that failed, holds the server until a
-  restart job or a start job is done. A crash, a reboot and a stop do not end the hold, and
-  ``max_delay`` does not end it. A countdown that a shutdown of the host cancelled does not count. A server
+* The server has no hold. A cancelled countdown, or an update restart that failed, holds the server. A restart job
+  that is done ends the hold: the next scheduled restart, or ``dzo restart <name>``. A start job of a server that was
+  stopped ends it too. ``dzo start`` of a server that runs does nothing, so it does not end the hold. A crash, a reboot
+  of the host, the start after a reboot, a stop and ``max_delay`` do not end it. A countdown that a shutdown of the host cancelled does not count. A server
   without a schedule waits until someone restarts it.
 * Now, and the end of the countdown, are outside ``quiet_hours``.
 * The update is older than ``max_delay``, or all of this is true: now is inside ``window``,

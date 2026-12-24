@@ -306,7 +306,8 @@ Restarts
 
 The dashboard, the overview and the instance bar show what ``dzo serve`` knows about the restarts of a server.
 It does not matter who or what started a restart :ref:`job <jobs>`: the schedule, an update, a person or the command
-line. Of a restart that is not a job, for example ``dzo instance restart``, you see only that the server is down.
+line. For a restart that is not a job, for example ``dzo instance restart``, the page shows only the state of the server,
+without a countdown or a reason. A crash also gets an entry in the history.
 
 .. list-table::
    :header-rows: 1

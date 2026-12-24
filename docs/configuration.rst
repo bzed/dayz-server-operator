@@ -953,8 +953,10 @@ Keys:
    ``announce``
       The countdown before the restart: ``minutes``, ``lock`` and ``kick`` (minutes before the
       restart, ``minutes`` >= ``lock`` >= ``kick``). The default is 0, no countdown. ``minutes`` can be 1440
-      (one day) at most, because no restart takes a longer countdown. With a larger value the instance is not valid:
-      ``dzo site validate`` and every command that uses the instance name the key and the limit. After a change, run ``dzo
+      (one day) at most, because no restart takes a longer countdown. With a larger value on one server the whole site
+      does not load, and the error names the key and the limit. Then ``dzo units sync`` changes nothing, ``dzo serve``
+      does not start, and no server gets its scheduled restart. An older dzo accepted a larger value: correct it before
+      the upgrade. After a change, run ``dzo
       instance apply <name>``: the timer starts ``minutes`` before the restart, and its service has ``minutes``, ``lock``
       and ``kick``. Until then, the timer keeps the earlier numbers. ``text`` is the message. ``ways`` sets how
       and when it reaches the players, with ``within``, ``way``, ``type``, ``every``, ``at`` and

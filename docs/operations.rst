@@ -43,8 +43,8 @@ Jobs
 
 ``dzo restart``, ``dzo stop``, ``dzo start`` and ``dzo instance upgrade`` each run as a job: a systemd user service of
 its own, ``dzo-job@<name>.service``. A restart by the timer, a restart for a mod update and the restarts, stops and
-starts of the web interface and the API are jobs too. ``dzo instance start | stop | restart`` are not jobs: they only
-call ``systemctl``. A job does not need your session, ``dzo serve`` or ``dzo web``.
+starts of the web interface and the API are jobs too. ``dzo instance start | stop | restart`` are not jobs, but they
+also refuse to work while a job of the server runs. ``start`` and ``restart`` end the :ref:`maintenance <maintenance>`. A job does not need your session, ``dzo serve`` or ``dzo web``.
 
 .. code-block:: text
 
@@ -82,8 +82,10 @@ late to cancel. If you press Ctrl-C after dzo sent the
 cancel, the cancel still applies. If dzo cannot unlock the server, the
 command prints a warning with the RCon command that does it, and Discord gets an alert.
 
-After a cancelled countdown, the update check starts no restart for that server until a restart job or a start
-job is done. The same is true after an update restart that failed. See :doc:`mods-and-updates`.
+After a cancelled countdown, the update check starts no restart for that server until another restart of the server is
+done. The same is true after an update restart that failed. The next scheduled restart does it, or run
+``dzo restart <name>``. ``dzo start`` of a server that runs does not do it, and the start after a reboot does not do it
+either. See :doc:`mods-and-updates`.
 
 **After a crash of the job,** systemd starts it again. The job goes on with the time that is left, and does not take
 a finished snapshot again.
