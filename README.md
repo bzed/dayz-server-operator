@@ -50,15 +50,17 @@ differs.
   Server builds are updated by hand, never behind your back.
 - **Restarts players notice.** Scheduled or manual restarts announce
   themselves in game, lock the server, kick the rest and start again with the
-  new build or mods. A brake stops a server that fails to start from restarting
-  in a loop.
+  new mods. Each one is a systemd service of its own, so it goes on when your
+  session ends or a process crashes. A brake stops a server that fails to start
+  from restarting in a loop.
 - **Snapshots and restores.** On btrfs, `dzo` snapshots an instance before
   upgrades, mod updates and wipes, prunes old ones by a retention policy, and
   restores the whole instance or a single path.
 - **Monitoring and notifications.** Prometheus `/metrics`, an Icinga/Nagios
   check, Discord notifications for restarts, failed renders and failed
   downloads, and an optional Discord kill feed.
-- **An admin API, a web interface and a live map.** See who is online, send a
+- **An admin API, a web interface and a live map.** Restart, stop and start the
+  servers, and see when and why the next restart comes. See who is online, send a
   message, teleport, heal or kick a player, give an item, and spawn, repair,
   flip, move or delete a vehicle. Watch players, vehicles and bases on the map.
   See who built a base, charge its flag, edit its members or destroy it, and
@@ -206,6 +208,8 @@ $ dzo restart chernarus --minutes 5              # announce, lock, kick, restart
 
 ```console
 $ dzo status                                     # every instance: state, players, health, restarts
+$ dzo stop chernarus --minutes 10                # announce, then stay stopped until dzo start chernarus
+$ dzo restart chernarus --cancel                 # end a countdown, unlock the server
 $ dzo logs chernarus -f                          # the server console
 $ dzo mod update chernarus                       # new mod versions, applied at the next restart
 $ dzo backup create chernarus && dzo backup list chernarus

@@ -118,9 +118,10 @@ Every key is optional and unset by default except ``policy`` and ``check_interva
 set in ``instance.yaml`` or under ``defaults:`` in ``site.yaml``; a key the instance sets replaces the
 site's. All keys are explained in :doc:`configuration`.
 
-All pending mod updates of an instance are applied in one restart. Every restart of dzo installs them, and
+All pending mod updates of an instance are applied in one restart. Every restart :ref:`job <jobs>` installs them, and
 so does ``dzo start``: a scheduled restart, a restart by hand and a server upgrade, with every ``policy`` and at every
-time of day. The keys above only say when dzo restarts a server because of an update. See :ref:`jobs`.
+time of day. The keys above only say when dzo restarts a server because of an update. A restart by systemd after a
+crash does not install them; :ref:`jobs` lists all such starts.
 
 Check by hand:
 

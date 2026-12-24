@@ -47,7 +47,8 @@ container's health) and the Steam query on the instance's query port (players, r
 reads the mission manifest and the record of the last render failure of the
 instance, the snapshot index (backups) and the Steam login status. The restart
 counter is systemd's own, reported as ``reason="all"``: the reasons ``crash``,
-``health``, ``scheduled``, ``update`` and ``manual`` are not told apart yet.
+``health``, ``scheduled``, ``update`` and ``manual`` are not told apart yet. The reason of each restart is in
+the restart history of the server (:ref:`web-restarts`, and ``GET /instances/<i>/restarts`` in :doc:`api`).
 In-game metrics from MetricZ are not included.
 
 Main metrics

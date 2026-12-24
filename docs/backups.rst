@@ -161,7 +161,8 @@ Full restore:
 
 dzo stops the instance and takes a safety snapshot. It moves the current data
 aside and keeps it as a snapshot. Then it makes the backup the live instance
-and starts the server.
+and starts the server. dzo refuses a restore while a :ref:`job <jobs>` of the server runs. The start after a restore
+does not install the mod updates that wait.
 
 Restore only part of an instance, for example the world or one mod's data (the
 world is below ``storage/<map>``):

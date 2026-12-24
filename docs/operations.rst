@@ -81,10 +81,20 @@ through dzo has run. The same is true after an update restart that failed. See :
 **After a crash of the job,** systemd starts it again. The job goes on with the time that is left, and does not take
 a finished snapshot again.
 
-**Every restart installs the mod updates that wait,** and so does every ``dzo start``. The reason, the time of
-day and ``updates.policy`` make no difference. The exceptions are a restart by systemd after
-a crash, and ``dzo instance start | restart``: they use the unit as it is. A new server build always needs ``dzo
-instance upgrade``. See :doc:`mods-and-updates`.
+**Every restart job and every start job installs the mod updates that wait.** The reason, the time of
+day and ``updates.policy`` make no difference. A new server build always needs ``dzo instance upgrade``. See
+:doc:`mods-and-updates`.
+
+Some starts are not a job. They use the unit as it is, and an update that waits goes on waiting:
+
+* systemd starts the server again after a crash.
+* systemd starts the server when the host boots. A server in :ref:`maintenance <maintenance>` is different: it gets a
+  start job, which installs the updates.
+* ``dzo instance start | restart``, ``dzo rcon rotate --restart``, ``dzo wipe --restart`` and ``dzo restore``.
+* The :ref:`watchdog <watchdog>` starts the server without its job, after the job died two times.
+
+If ``dzo instance apply`` wrote the update to the unit already, these starts load it too, but without the snapshot and
+the update hooks of a job.
 
 .. _watchdog:
 
@@ -289,8 +299,8 @@ A server that ``dzo stop`` stopped is in maintenance. dzo writes a mark for it,
 * systemd does not start the server while the mark is there, also not after a reboot of the host. For this,
   ``dzo units sync`` writes the file ``dzo-<name>.service.d/10-dzo-maintenance.conf`` for every server, with the
   line ``ConditionPathExists=!<mark>``. The file is in ``~/.config/systemd/user``, also for a quadlet unit. A
-  server that waits for a restart to take its updates gets the file too. A blocked start is not a failure. After
-  an upgrade of dzo, run ``dzo units sync`` once.
+  server that waits for a restart to take its updates gets the file too. A blocked start is not a failure. An older
+  dzo did not write this file: see :ref:`upgrading`.
 * ``dzo start`` and ``dzo restart`` end the maintenance. Other commands that start the server
   (``dzo instance start | restart``, ``dzo rcon rotate --restart``, and ``dzo restore`` and ``dzo wipe --restart`` of a
   server that ran) end it too.
@@ -298,7 +308,8 @@ A server that ``dzo stop`` stopped is in maintenance. dzo writes a mark for it,
   ``--no-start-after-reboot`` the server stays stopped until you start it. The option applies to this stop only.
   :ref:`dzo watchdog <watchdog>` launches a start job, usually within one minute after the boot. If the job fails, Discord
   gets an alert, and you start the server with ``dzo start``. If the watchdog cannot launch the job, it tries again every
-  minute. Then there is no alert, but the reason is in ``journalctl --user -u dzo-watchdog``.
+  minute. Then there is no alert, but the reason is in ``journalctl --user -u dzo-watchdog``. In the :doc:`container
+  appliance <container>`, only a reboot of the host ends the maintenance. A restart of the appliance does not.
 * If a server runs although it has a mark, the watchdog removes the mark.
 
 A server that is down after a crash or a failed render is not in maintenance. The next scheduled restart tries to

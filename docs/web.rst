@@ -195,7 +195,9 @@ step stays.
 
 **Sessions.** A session ends after ``serve.login.session_idle_hours`` (default 12) without a request, and
 after ``serve.login.session_max_days`` (default 7) at the latest. Only what you do counts as a request. A page that
-refreshes itself, or a map that stays open or that you move, does not keep the session. Logging out, ``dzo user reset``, disabling a
+refreshes itself, or a map that stays open or that you move, does not keep the session. So a page that is only
+left open, for example a map on a wall display, ends at the login page after ``session_idle_hours``. For such a
+display, set a higher number. ``session_max_days`` still applies. Logging out, ``dzo user reset``, disabling a
 person and removing their last grant end it at once. Changing or removing the password also ends it,
 and so does removing a second factor (an authenticator app or a
 passkey). That works in the browser or with ``dzo user
@@ -332,8 +334,8 @@ The dashboard and the overview also show these parts:
 * **The countdown line.** The filled part of the line is over. The mark with the name above the line is the time when
   the server is locked. The mark with the name below the line is the time when the players are kicked. If both are at
   the same time, there is one mark. The end of the line is the restart. A countdown of 0 minutes has no line.
-* **The mod updates that wait**, for example ``2 mod updates waiting, install at 20:00``. The next start of the server
-  installs them. The overview also lists the mods. If the update check does not restart the server for them, the
+* **The mod updates that wait**, for example ``2 mod updates waiting, install at 20:00``. The next restart or start
+  through dzo installs them. The overview also lists the mods. If the update check does not restart the server for them, the
   overview gives the reason.
 * **The last failure**, in red, for example ``The restart failed``. It stays until a later restart, stop or start.
   The details of the error need the ``operator`` role.

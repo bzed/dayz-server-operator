@@ -647,17 +647,16 @@ and apply it.
    * - ``announce``
      - the countdown in ``defaults.restarts.announce`` of ``site.yaml``, for a form that stops all servers
 
-dzo compares the files when somebody asks, but at most once a minute, and again after a reload of ``dzo serve`` and
+``dzo serve`` compares the files when somebody asks, but at most once a minute, and again after a reload and
 after an apply. So a change can show up to one minute late. It compares the content: a file with only a new time is not
-changed. Files of git (``.git``) do not count. dzo does not follow symbolic links, but a link to another target is a change. For a file
-above 64 MiB dzo compares the size and the time. With more than 50000 files in the site there is no
-comparison: ``error`` says so. Then apply the configuration on the command line.
+changed. Files of git (``.git``) do not count. dzo does not follow symbolic links, but a link to another target is a
+change. With more than 50000 files in the site there is no comparison: ``error`` says so. Then apply the configuration
+on the command line.
 
-``dzo serve`` compares the content of the files, at most once a minute, and again after an apply and after a reload. It
-does not read a file above 64 MiB. In one look, it reads at most 256 MiB of files that are new or changed, the smallest files
-first. For all other files it compares the size and the time of the last change. So dzo does not notice a change of
-such a file if the size stays the same and a tool sets the old time again. If only the time changes, such a file is in ``changed``.
-A look has 25 seconds for its answer (``504`` after that). The next request continues with it.
+dzo does not read a file above 64 MiB. In one look, it reads at most 256 MiB of files that are new or changed, the
+smallest files first. For all other files it compares the size and the time of the last change. So dzo does not notice a
+change of such a file if the size stays the same and a tool sets the old time again. If only the time changes, such a file
+is in ``changed``. A look has 25 seconds for its answer (``504`` after that). The next request continues with it.
 
 What you see depends on your role:
 
