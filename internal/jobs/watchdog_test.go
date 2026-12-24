@@ -28,8 +28,11 @@ type watched struct {
 	stateErr  error
 	unlockErr error
 	startErr  error
+	putErr    error
 	onUnlock  func()
-	did       []string // unlock, start
+	onState   func()
+	onAlert   func()
+	did       []string // unlock, put back, start
 	alerts    []string
 	logged    []string
 }
@@ -57,6 +60,13 @@ func newWatched(t *testing.T, state string) *watched {
 			free()
 			require.NoError(t, ctx.Err())
 			f.alerts = append(f.alerts, name+": "+what)
+			if f.onAlert != nil {
+				f.onAlert()
+			}
+		},
+		PutBack: func(_ context.Context, r jobs.Record) error {
+			f.did = append(f.did, "put back "+r.Instance)
+			return f.putErr
 		},
 		Log: func(format string, a ...any) { f.logged = append(f.logged, fmt.Sprintf(format, a...)) },
 	}
@@ -65,7 +75,12 @@ func newWatched(t *testing.T, state string) *watched {
 
 type watchedServer struct{ f *watched }
 
-func (s watchedServer) State(context.Context, string) (string, error) { return s.f.state, s.f.stateErr }
+func (s watchedServer) State(context.Context, string) (string, error) {
+	if s.f.onState != nil {
+		s.f.onState()
+	}
+	return s.f.state, s.f.stateErr
+}
 
 func (s watchedServer) StartNoBlock(_ context.Context, name string) error {
 	marked := ""
@@ -147,7 +162,7 @@ func TestWatchdog(t *testing.T) {
 		marked   bool
 		err      string
 	}
-	unlock, start := []string{"unlock x"}, []string{"start x"}
+	unlock, start := []string{"unlock x"}, []string{"put back x", "start x"}
 	again := func(r *jobs.Record) { r.Relaunched = true }
 	rebooted := func(r *jobs.Record) { r.BootID = lastBoot }
 	for _, tc := range []struct {
@@ -173,9 +188,16 @@ func TestWatchdog(t *testing.T) {
 			want: want{phase: jobs.PhaseInterrupted, text: "may still be locked: boom", alert: "may still be locked: boom", did: unlock}},
 		{name: "countdown, the server went down", state: "failed", kind: jobs.KindRestart, phase: jobs.PhaseLocked,
 			want: want{phase: jobs.PhaseInterrupted, text: "the server is down", alert: "the server is down"}},
+		// In the appliance the game goes on, locked, while its unit starts again.
 		{name: "countdown, the server is still starting", state: "activating", kind: jobs.KindRestart, phase: jobs.PhaseLocked,
-			want: want{phase: jobs.PhaseInterrupted, text: "died", alert: "died"}},
+			want: want{phase: jobs.PhaseLocked}},
+		{name: "countdown, the server is about to start", state: "queued", kind: jobs.KindRestart, phase: jobs.PhaseKicked,
+			want: want{phase: jobs.PhaseKicked}},
+		{name: "countdown, the server is stopping", state: "deactivating", kind: jobs.KindRestart, phase: jobs.PhaseLocked,
+			want: want{phase: jobs.PhaseLocked}},
 		{name: "countdown before a reboot", state: "active", kind: jobs.KindRestart, phase: jobs.PhaseLocked, change: rebooted,
+			want: want{phase: jobs.PhaseInterrupted, text: "died", alert: "died"}},
+		{name: "countdown before a reboot, the server is starting", state: "activating", kind: jobs.KindRestart, phase: jobs.PhaseLocked, change: rebooted,
 			want: want{phase: jobs.PhaseInterrupted, text: "died", alert: "died"}},
 		{name: "the check of the configuration", state: "active", kind: jobs.KindRestart, phase: jobs.PhaseChecking,
 			want: want{phase: jobs.PhaseInterrupted, text: "died in the phase checking", alert: "restart"}},
@@ -186,7 +208,11 @@ func TestWatchdog(t *testing.T) {
 			change: func(r *jobs.Record) { r.StopFailed, r.Error = true, "the stop failed" }, set: func(f *watched) { f.unlockErr = errBoom },
 			want: want{phase: jobs.PhaseInterrupted, text: "the stop failed; ", alert: "may still be locked: boom", did: unlock}},
 		{name: "restart, server is starting", state: "activating", kind: jobs.KindRestart, phase: jobs.PhaseStarting,
+			want: want{phase: jobs.PhaseStarting}},
+		{name: "restart before a reboot, server is starting", state: "activating", kind: jobs.KindRestart, phase: jobs.PhaseStarting, change: rebooted,
 			want: want{phase: jobs.PhaseInterrupted, text: "died", alert: "died"}},
+		{name: "restart before a reboot, server is about to start", state: "queued", kind: jobs.KindRestart, phase: jobs.PhaseDeploying, change: rebooted,
+			want: want{phase: jobs.PhaseDeploying}},
 		{name: "restart, server is still stopping", state: "deactivating", kind: jobs.KindRestart, phase: jobs.PhaseStopping,
 			want: want{phase: jobs.PhaseStopping}},
 		{name: "restart, server down", state: "inactive", kind: jobs.KindRestart, phase: jobs.PhaseDeploying,
@@ -196,6 +222,9 @@ func TestWatchdog(t *testing.T) {
 		{name: "restart, server down, the job cannot start", state: "inactive", kind: jobs.KindRestart, phase: jobs.PhaseDeploying,
 			set:  func(f *watched) { f.put("fail", "no space") },
 			want: want{phase: jobs.PhaseDeploying, alert: "no space", relaunch: true, err: "no space"}},
+		{name: "restart, server down, the job starts late", state: "inactive", kind: jobs.KindRestart, phase: jobs.PhaseDeploying,
+			set:  func(f *watched) { f.put("late", "") },
+			want: want{phase: jobs.PhaseDeploying, alert: "started again and goes on", relaunch: true}},
 		{name: "restart, server down, for the second time", state: "inactive", kind: jobs.KindRestart, phase: jobs.PhaseDeploying, change: again,
 			want: want{phase: jobs.PhaseFailed, text: "died in the phase deploying", alert: "the server is started without it", did: start}},
 		{name: "the same with a mark", state: "inactive", kind: jobs.KindStart, phase: jobs.PhaseDeploying, change: again,
@@ -204,6 +233,12 @@ func TestWatchdog(t *testing.T) {
 		{name: "the same, and no start", state: "inactive", kind: jobs.KindRestart, phase: jobs.PhaseDeploying, change: again,
 			set:  func(f *watched) { f.startErr = errBoom },
 			want: want{phase: jobs.PhaseFailed, text: "boom", alert: "boom", did: start}},
+		{name: "the same after the switch of the unit", state: "inactive", kind: jobs.KindRestart, phase: jobs.PhaseStarting,
+			change: func(r *jobs.Record) { again(r); r.Points = []string{"snapshot", jobs.PointUnits} },
+			want:   want{phase: jobs.PhaseFailed, text: "died", alert: "the server is started without it", did: start[1:]}},
+		{name: "the same, and the unit cannot be put back", state: "inactive", kind: jobs.KindRestart, phase: jobs.PhaseDeploying, change: again,
+			set:  func(f *watched) { f.putErr = errBoom },
+			want: want{phase: jobs.PhaseFailed, text: "the server stays down", alert: "could not be put back: boom", did: start[:1]}},
 
 		{name: "stop, server runs", state: "active", kind: jobs.KindStop, phase: jobs.PhaseStopping,
 			want: want{phase: jobs.PhaseStopping, alert: "started again", relaunch: true}},
@@ -219,7 +254,9 @@ func TestWatchdog(t *testing.T) {
 		{name: "stop, another boot, server is starting", state: "activating", kind: jobs.KindStop, phase: jobs.PhaseStopping, change: rebooted,
 			want: want{phase: jobs.PhaseInterrupted, text: "restarted", alert: "restarted"}},
 		{name: "stop, another boot, server down", state: "inactive", kind: jobs.KindStop, phase: jobs.PhaseStopping, change: rebooted,
-			want: want{phase: jobs.PhaseInterrupted, text: "restarted", alert: "restarted", launch: true}},
+			want: want{phase: jobs.PhaseInterrupted, text: "restarted", alert: "restarted", launch: true, marked: true}},
+		{name: "stop, another boot, server is about to start", state: "queued", kind: jobs.KindStop, phase: jobs.PhaseStopping, change: rebooted,
+			want: want{phase: jobs.PhaseStopping}},
 		{name: "stop, another boot, server down, no launch", state: "inactive", kind: jobs.KindStop, phase: jobs.PhaseStopping, change: rebooted,
 			set:  func(f *watched) { f.put("fail", "no space") },
 			want: want{phase: jobs.PhaseInterrupted, text: "restarted", alert: "restarted", marked: true, err: "no space"}},
@@ -237,6 +274,8 @@ func TestWatchdog(t *testing.T) {
 			set: func(f *watched) { f.mark("boot", true) }, want: want{marked: true}},
 		{name: "mark of another boot", state: "inactive", kind: jobs.KindStop, phase: jobs.PhaseDone, change: rebooted,
 			set: func(f *watched) { f.mark(lastBoot, true) }, want: want{phase: jobs.PhaseDone, launch: true, marked: true}},
+		{name: "mark of another boot, server is about to start", state: "queued",
+			set: func(f *watched) { f.mark(lastBoot, true) }, want: want{marked: true}},
 		{name: "mark of another boot, job", state: "inactive",
 			set: func(f *watched) { f.mark(lastBoot, true); f.unitUp() }, want: want{marked: true}},
 		{name: "mark of another boot, the start failed already", state: "inactive", kind: jobs.KindStart, phase: jobs.PhaseFailed,
@@ -459,6 +498,11 @@ func TestWatchdogRemovesOldRequests(t *testing.T) {
 	names, err := f.store.Names()
 	require.NoError(t, err)
 	assert.Equal(t, []string{"x", "y"}, names)
+
+	old = put(jobs.NewID(), request("x"), 61*time.Minute)
+	require.NoError(t, os.WriteFile(filepath.Join(f.store.Dir, "jobs", "x.json"), []byte("{"), 0o600))
+	require.NoError(t, f.check())
+	assert.NoFileExists(t, old, "also beside a record that is not usable")
 }
 
 func TestStoreNames(t *testing.T) {
@@ -478,20 +522,133 @@ func TestStoreNames(t *testing.T) {
 	assert.Equal(t, []string{"a", "b", "x.json"}, names)
 }
 
+// The record cannot say that its job is dead, so for a while every run finds it again.
 func TestWatchdogWithAFullDisk(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root writes everywhere")
 	}
+	for _, tc := range []struct {
+		name  string
+		state string
+		phase jobs.Phase
+		did   []string
+	}{
+		{"server down", "inactive", jobs.PhaseDeploying, []string{"put back x", "start x"}},
+		{"server locked", "active", jobs.PhaseLocked, []string{"unlock x"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newWatched(t, tc.state)
+			f.has(jobs.KindRestart, tc.phase, func(r *jobs.Record) { r.Updated = at })
+			unlock, err := f.store.Lock("x") // the lock file is there
+			require.NoError(t, err)
+			unlock()
+			readOnly(t, f.store)
+			for minute := range 10 {
+				f.did = nil
+				require.Error(t, f.check())
+				if minute <= 5 {
+					assert.Equal(t, tc.did, f.did, "minute %d: a full disk keeps no server down or locked", minute)
+				} else {
+					assert.Empty(t, f.did, "minute %d: somebody may have stopped or locked it since", minute)
+				}
+				f.clk.Sleep(t.Context(), time.Minute)
+			}
+			assert.Empty(t, f.lines("runs"), "a job that nobody could count would be started again for ever")
+			require.NotEmpty(t, f.alerts)
+			assert.LessOrEqual(t, len(f.alerts), 2, "not every minute")
+			assert.Contains(t, f.alerts[0], "cannot be saved")
+		})
+	}
+	t.Run("the server takes its time to start", func(t *testing.T) {
+		f := newWatched(t, "inactive")
+		f.has(jobs.KindRestart, jobs.PhaseDeploying, func(r *jobs.Record) { r.Updated = at })
+		unlock, err := f.store.Lock("x")
+		require.NoError(t, err)
+		unlock()
+		readOnly(t, f.store)
+		for range 10 {
+			require.Error(t, f.check())
+			f.state = "activating"
+			f.clk.Sleep(t.Context(), time.Minute)
+		}
+		assert.Equal(t, []string{"put back x", "start x"}, f.did)
+		assert.NotEmpty(t, f.alerts)
+		assert.LessOrEqual(t, len(f.alerts), 2)
+	})
+	t.Run("a stop", func(t *testing.T) {
+		f := newWatched(t, "inactive")
+		f.has(jobs.KindStop, jobs.PhaseStopping, func(r *jobs.Record) { r.Updated = at })
+		unlock, err := f.store.Lock("x")
+		require.NoError(t, err)
+		unlock()
+		readOnly(t, f.store)
+		require.Error(t, f.check())
+		assert.Empty(t, f.did)
+	})
+}
+
+// The start after a stop that a reboot cut off must not get lost, and must not end a newer maintenance.
+func TestWatchdogStartAfterACutOffStop(t *testing.T) {
+	stopped := func(t *testing.T) *watched {
+		t.Helper()
+		f := newWatched(t, "inactive")
+		f.has(jobs.KindStop, jobs.PhaseStopping, func(r *jobs.Record) { r.BootID = lastBoot })
+		return f
+	}
+	t.Run("the alert comes last", func(t *testing.T) {
+		f := stopped(t)
+		f.onAlert = func() {
+			_, launched := f.launched()
+			assert.True(t, launched, "it may take ten seconds")
+		}
+		require.NoError(t, f.check())
+		require.Len(t, f.alerts, 1)
+	})
+	t.Run("the next run tries again", func(t *testing.T) {
+		f := stopped(t)
+		f.put("fail", "no space")
+		require.ErrorContains(t, f.check(), "no space")
+		require.Len(t, f.alerts, 1)
+		assert.Contains(t, f.alerts[0], "no space")
+		require.NoError(t, os.Remove(filepath.Join(f.dir, "fail")))
+		require.NoError(t, f.check())
+		_, launched := f.launched()
+		assert.True(t, launched)
+		assert.Len(t, f.alerts, 1)
+	})
+	t.Run("a stop came in between", func(t *testing.T) {
+		f := stopped(t)
+		f.onState = func() {
+			if r := f.now(); r.Final() {
+				f.mark("boot", true)
+			}
+		}
+		require.NoError(t, f.check())
+		assert.Empty(t, f.lines("runs"))
+		m, _, err := f.store.Mark("x")
+		require.NoError(t, err)
+		assert.Equal(t, "boot", m.BootID)
+	})
+}
+
+func TestWatchdogRelaunchMeetsAnotherJob(t *testing.T) {
 	f := newWatched(t, "inactive")
 	f.has(jobs.KindRestart, jobs.PhaseDeploying, nil)
-	unlock, err := f.store.Lock("x") // the lock file is there
+	f.put("other", jobs.NewID())
+	require.NoError(t, f.check())
+	assert.Empty(t, f.alerts, "that job ends the dead one")
+}
+
+func TestWatchdogDoesNotWaitForAStuckLock(t *testing.T) {
+	f := newWatched(t, "active")
+	f.has(jobs.KindRestart, jobs.PhaseLocked, nil)
+	unlock, err := f.store.Lock("x")
 	require.NoError(t, err)
-	unlock()
-	readOnly(t, f.store)
-	require.Error(t, f.check())
-	assert.Equal(t, []string{"start x"}, f.did, "a full disk keeps no server down")
-	assert.Empty(t, f.lines("runs"), "a job that nobody could count would be started again for ever")
-	assert.Empty(t, f.alerts, "they would come every minute")
+	defer unlock()
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	require.ErrorIs(t, f.w.Check(ctx, "x"), context.DeadlineExceeded)
+	assert.Equal(t, jobs.PhaseLocked, f.now().Phase)
 }
 
 // A shutdown of the host, or something else, ended the job while the server was down.

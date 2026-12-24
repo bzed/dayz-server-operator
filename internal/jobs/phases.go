@@ -250,7 +250,7 @@ func (j *job) deploy(ctx context.Context) (Phase, error) {
 	case start && state == "activating":
 		// Which waits until it answers.
 		return j.move(PhaseStarting, func(r *Record) { r.Note = noteStarting }), nil
-	case start && state == stateStopping:
+	case start && passing(state):
 		return j.move(PhaseFailed, nil, fmt.Errorf("the server is still %s after %s, it was not started", state, j.stopWait())), nil
 	default:
 		return j.move(PhaseStarting, nil, fmt.Errorf("%s, the server is %s", refused, state)), nil
@@ -287,6 +287,10 @@ func (j *job) deploy(ctx context.Context) (Phase, error) {
 // stateStopping is the state of a unit whose server is going down, but still there.
 const stateStopping = "deactivating"
 
+// passing reports whether to wait for the next state: the server is going down, or systemd is about to start
+// it and nothing may be installed below that start.
+func passing(state string) bool { return state == stateStopping || state == instance.StateQueued }
+
 func (j *job) stopWait() time.Duration {
 	if j.StopWait > 0 {
 		return j.StopWait
@@ -307,19 +311,19 @@ func (j *job) awaitDown(ctx context.Context) (state string, taken bool, err erro
 			return "", taken, err
 		}
 		// That may have taken long.
-		if state, err = j.state(ctx); err != nil || state != stateStopping {
+		if state, err = j.state(ctx); err != nil || !passing(state) {
 			return state, false, err
 		}
 		j.endTurn()
 	}
 }
 
-// awaitStopped returns the state of the server, after a stop that is under way has ended. taken means
+// awaitStopped returns the state of the server, after a stop or a queued start of systemd is over. taken means
 // that a stop took the job over meanwhile.
 func (j *job) awaitStopped(ctx context.Context) (state string, taken bool, err error) {
 	for end := j.now().Add(j.stopWait()); ; {
 		state, err = j.state(ctx)
-		if err != nil || state != stateStopping || !j.now().Before(end) {
+		if err != nil || !passing(state) || !j.now().Before(end) {
 			return state, false, err
 		}
 		if j.poll() != nil && j.takeOver(PhaseStopping) {

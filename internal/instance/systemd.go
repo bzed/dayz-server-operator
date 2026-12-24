@@ -21,7 +21,7 @@ const maxLeadMinutes = 1440
 // systemd 257 (Debian trixie) ignores that option for NextElapseUSecRealtime and prints a date in
 // the local zone, so the call also asks for UTC and the C locale (day names). See parseElapse.
 func (l Lifecycle) show(ctx context.Context, units ...string) ([]map[string]string, error) {
-	args := []string{"show", "--timestamp=unix", "-p", "Id,LoadState,ActiveState,NextElapseUSecRealtime,ExecStart"}
+	args := []string{"show", "--timestamp=unix", "-p", "Id,LoadState,ActiveState,Job,NextElapseUSecRealtime,ExecStart"}
 	if l.UserMode {
 		args = append([]string{"--user"}, args...)
 	}
@@ -54,8 +54,12 @@ func (l Lifecycle) show(ctx context.Context, units ...string) ([]map[string]stri
 	return blocks, nil
 }
 
-// UnitState returns the ActiveState of unit (active, activating, inactive, failed, ...). A unit
-// systemd does not know is inactive. No answer is an error, never a state.
+// StateQueued stands for a unit that is inactive or failed, and for which systemd has a job in its queue:
+// after a boot, a start that waits for the network. It may run at any moment, so it is not Down.
+const StateQueued = "queued"
+
+// UnitState returns the ActiveState of unit (active, activating, inactive, failed, ...), or StateQueued. A
+// unit systemd does not know is inactive. No answer is an error, never a state.
 func (l Lifecycle) UnitState(ctx context.Context, unit string) (string, error) {
 	state, _, err := l.UnitCommand(ctx, unit)
 	return state, err
@@ -72,7 +76,11 @@ func (l Lifecycle) UnitCommand(ctx context.Context, unit string) (state, command
 		return "", "", fmt.Errorf("instance: systemd gave no state for %s", unit)
 	}
 	command, _ = execCommand(blocks[0]["ExecStart"])
-	return blocks[0]["ActiveState"], command, nil
+	state = blocks[0]["ActiveState"]
+	if job := blocks[0]["Job"]; Down(state) && job != "" && job != "0" {
+		state = StateQueued
+	}
+	return state, command, nil
 }
 
 // execCommand is the command line in an ExecStart property.
@@ -82,7 +90,7 @@ func execCommand(execStart string) (string, bool) {
 	return argv, ok
 }
 
-// State returns the ActiveState of dzo-<name>.service.
+// State is UnitState of dzo-<name>.service.
 func (l Lifecycle) State(ctx context.Context, name string) (string, error) {
 	return l.UnitState(ctx, unitName(name))
 }

@@ -95,6 +95,14 @@ func runWatchdog(cmd *cobra.Command, cfg *config.Config, configPath string) erro
 			}
 			return scrubError(scrubber(cfg, name), jobs.Unlock(ctx, dial))
 		}
+		w.PutBack = func(ctx context.Context, r jobs.Record) error {
+			if r.PrevBuild != "" { // as after an upgrade that failed
+				if err := unpin(cfg, name, r.PrevBuild); err != nil {
+					logf("%v", err)
+				}
+			}
+			return scrubError(scrubber(cfg, name), putBack(ctx, cmd, cfg, configPath, name, r.PrevBuild, l.LC))
+		}
 		w.Alert = func(ctx context.Context, name, what string) {
 			send := newNotifier(cfg)
 			if send == nil {

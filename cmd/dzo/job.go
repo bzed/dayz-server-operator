@@ -229,7 +229,7 @@ const (
 	pointSnapshot    = "snapshot"
 	pointDestructive = "destructive"
 	pointWipe        = "wipe"
-	pointUnits       = "units"
+	pointUnits       = jobs.PointUnits
 	pointPostUpdate  = "post_update"
 	// pointMods is a note, made before the snapshot: the mods that wait, each with the generation that the
 	// server ran ("mods:@a=1,@b=7"). After the switch the unit has the new ones, and without a running
@@ -285,17 +285,25 @@ func unchanged(done func(string) bool) string {
 // gets its mods again in the generations that the server ran, and the build, if that is given. If that
 // fails, the server must not start.
 func holdBack(ctx context.Context, cmd *cobra.Command, cfg *config.Config, configPath, name, build string, lc instance.Lifecycle, err error) error {
+	if perr := putBack(ctx, cmd, cfg, configPath, name, build, lc); perr != nil {
+		return fmt.Errorf("%w; %w, because its unit may bring the update and could not be put back: %w", err, instance.ErrKeepDown, perr)
+	}
+	return err
+}
+
+// putBack is units.PutBack. It goes on when ctx ends.
+func putBack(ctx context.Context, cmd *cobra.Command, cfg *config.Config, configPath, name, build string, lc instance.Lifecycle) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), switchTimeout)
 	defer cancel()
-	res, perr := units.PutBack(ctx, unitOptions(cfg, configPath, "", ""), lc, name, build)
-	if perr != nil {
-		return fmt.Errorf("%w; %w, because its unit may bring the update and could not be put back: %w", err, instance.ErrKeepDown, perr)
+	res, err := units.PutBack(ctx, unitOptions(cfg, configPath, "", ""), lc, name, build)
+	if err != nil {
+		return err
 	}
 	printWarnings(cmd.ErrOrStderr(), res.Warnings)
 	if len(res.Written) > 0 {
 		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "the unit of %s has its mods again in the generations that the server ran\n", name)
 	}
-	return err
+	return nil
 }
 
 // downtime is the work on one server while it is down.

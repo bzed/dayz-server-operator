@@ -42,7 +42,7 @@ func TestBootingServerIsRunning(t *testing.T) {
 		running, err := lc.IsRunning(t.Context(), "x")
 		require.NoError(t, err)
 		assert.True(t, running, "a unit in state %s runs", state)
-		assert.Equal(t, []string{"--user", "show", "--timestamp=unix", "-p", "Id,LoadState,ActiveState,NextElapseUSecRealtime,ExecStart", "dzo-x.service"}, readArgsFile(t, args))
+		assert.Equal(t, []string{"--user", "show", "--timestamp=unix", "-p", "Id,LoadState,ActiveState,Job,NextElapseUSecRealtime,ExecStart", "dzo-x.service"}, readArgsFile(t, args))
 	}
 }
 
@@ -63,6 +63,24 @@ func TestDownStates(t *testing.T) {
 	lc, _ = showSystemctl(t, "", 0)
 	_, err = lc.State(t.Context(), "x")
 	require.Error(t, err, "no answer is not a state")
+}
+
+// After a boot a unit may wait for the network, with its start queued.
+func TestAUnitWithAQueuedJobIsNotDown(t *testing.T) {
+	for _, tc := range []struct{ state, job, want string }{
+		{"inactive", "Job=4711\n", "queued"},
+		{"failed", "Job=4711\n", "queued"},
+		{"active", "Job=4711\n", "active"},
+		{"activating", "Job=4711\n", "activating"},
+		{"inactive", "Job=\n", "inactive"},
+		{"inactive", "Job=0\n", "inactive"},
+	} {
+		lc, _ := showSystemctl(t, stateBlock(tc.state)+tc.job, 0)
+		got, err := lc.State(t.Context(), "x")
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, got, "%+v", tc)
+		assert.Equal(t, tc.want == "inactive", Down(got), "%+v", tc)
+	}
 }
 
 func TestUnitCommand(t *testing.T) {
@@ -94,7 +112,7 @@ func TestNextRestartAddsTheLeadOfTheTimer(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, got.Known)
 	assert.True(t, got.Next.Equal(time.Unix(1798164420, 0).Add(30*time.Minute)), "next = %v", got.Next)
-	assert.Equal(t, []string{"--user", "show", "--timestamp=unix", "-p", "Id,LoadState,ActiveState,NextElapseUSecRealtime,ExecStart", "dzo-restart-x.timer", "dzo-restart-x.service"}, readArgsFile(t, args))
+	assert.Equal(t, []string{"--user", "show", "--timestamp=unix", "-p", "Id,LoadState,ActiveState,Job,NextElapseUSecRealtime,ExecStart", "dzo-restart-x.timer", "dzo-restart-x.service"}, readArgsFile(t, args))
 }
 
 func TestNextRestartWithoutATimer(t *testing.T) {

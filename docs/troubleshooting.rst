@@ -92,8 +92,16 @@ The host was rebooted, or the process of the restart job ended, before the job w
 after the server within a minute (:ref:`watchdog`).
 
 #. Look at the state of the server: ``dzo status <name>``.
-#. "the server runs": the restart did not take place. Run ``dzo restart <name>`` again.
+#. "the server runs": look at the phase in the text. If the job died in ``checking``, ``announcing``, ``locked`` or
+   ``kicked``, the restart did not take place. Run ``dzo restart <name>`` again. If it died in ``starting``, the server
+   was probably restarted already. In the phases ``stopping`` and ``deploying`` it is not certain.
+   ``systemctl --user status dzo-<name>`` shows since when the server runs. If it runs since a time before the restart,
+   run ``dzo restart <name>`` again.
+#. There is no alert yet, and the server is still starting: wait. The watchdog looks after the job when the server
+   answers. Do not start another restart before that.
 #. "it was started again and goes on": wait for the end of the job. Its log is ``<paths.db>/jobs/<name>.log``.
+#. "the server stays down": the job died two times, and dzo could not put the unit of the server back. Correct the reason
+   that the alert gives, then run ``dzo start <name>``.
 #. "the server is started without it": the job died two times. Mod updates can still wait. Look at the log of the job and
    at ``journalctl --user -u dzo-job@<name>``, correct the cause, then run ``dzo restart <name>``.
 

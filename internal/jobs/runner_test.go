@@ -1223,6 +1223,49 @@ func TestStartOfAServerThatStops(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 }
 
+// systemd is about to start the server, after a boot for example: nothing is installed below that start.
+func TestAQueuedStartIsWaitedFor(t *testing.T) {
+	becomes := func(b *bench, state string, d time.Duration) {
+		sleep := b.runner.Sleep
+		b.setState("queued")
+		b.runner.Sleep = func(ctx context.Context, step time.Duration) {
+			if b.clk.Now().Sub(at) >= d && len(b.did()) == 0 {
+				b.setState(state)
+			}
+			sleep(ctx, step)
+		}
+	}
+	dead := func(b *bench) string { // the host was rebooted
+		r := jobs.Record{Request: jobs.Request{ID: jobs.NewID(), Instance: "x", Kind: jobs.KindRestart}, Phase: jobs.PhaseDeploying}
+		require.NoError(t, b.store.Save(r))
+		return r.ID
+	}
+	b := newBench(t)
+	becomes(b, "activating", 20*time.Second)
+	r := b.run(b.ask(jobs.KindStart, nil))
+	assert.Equal(t, jobs.PhaseDone, r.Phase)
+	assert.Equal(t, "was already starting", r.Note)
+	assert.Equal(t, []string{"start"}, b.did())
+
+	b = newBench(t)
+	becomes(b, "active", 20*time.Second)
+	r = b.run(dead(b))
+	assert.Contains(t, r.Error, "the server is active")
+	assert.NotContains(t, b.did(), "down")
+
+	b = newBench(t)
+	becomes(b, "inactive", 20*time.Second) // something kept systemd from it
+	assert.Equal(t, jobs.PhaseDone, b.run(dead(b)).Phase)
+	assert.Equal(t, []string{"down", "start"}, b.did())
+
+	b = newBench(t)
+	becomes(b, "active", 24*time.Hour)
+	r = b.run(b.ask(jobs.KindStart, nil))
+	assert.Equal(t, jobs.PhaseFailed, r.Phase)
+	assert.Contains(t, r.Error, "still queued after 5m0s")
+	assert.Empty(t, b.did())
+}
+
 func TestResumeOfAStart(t *testing.T) {
 	for phase, calls := range map[jobs.Phase][]string{
 		jobs.PhaseChecking:  {"check", "down", "start"},

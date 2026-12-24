@@ -95,10 +95,18 @@ times. Then ``dzo watchdog`` looks after the server. ``dzo-watchdog.timer`` runs
 * **The job died in the countdown.** The watchdog unlocks the server. The server keeps running, and the restart does
   not take place. The result of the job is ``interrupted``.
 * **The job died later, and the server is down.** The watchdog starts the job again, and the job goes on. It does this
-  once for each job. If the job dies again, its result is ``failed`` and the watchdog starts the server without it.
+  once for each job. If the job dies again, its result is ``failed`` and the watchdog starts the server without it. If
+  the job did not finish the installation of the mod updates, the server starts with the mods and the build that it ran
+  before. If dzo cannot write its unit for that, the server stays down and the alert gives the reason.
 * **The job died later, and the server runs.** The watchdog unlocks the server. The result is ``interrupted``.
 * **A stop died** while it stopped the server. The watchdog starts the job again, once. If the host was rebooted, the
   server starts instead, unless you gave ``--no-start-after-reboot``.
+
+While the server starts or stops, or while systemd is about to start it, the watchdog waits and looks again one minute
+later.
+
+If the disk is full, dzo cannot write the result of the job. Then the watchdog unlocks or starts the server only in the
+first five minutes after the last change of the job. After that it only writes the problem to its journal.
 
 In each case Discord gets an alert that a job failed, and the result is in the restart history of the server. If the
 unlock fails, the alert says so.
@@ -284,8 +292,9 @@ A server that ``dzo stop`` stopped is in maintenance. dzo writes a mark for it,
   server that ran) end it too.
 * After a reboot of the host the maintenance ends, and the server starts again. This is the default. With
   ``--no-start-after-reboot`` the server stays stopped until you start it. The option applies to this stop only.
-  :ref:`dzo watchdog <watchdog>` starts the server, not later than one minute after the boot. If this start fails, Discord gets an
-  alert, and you start the server with ``dzo start``.
+  :ref:`dzo watchdog <watchdog>` launches a start job, usually within one minute after the boot. If the job fails, Discord
+  gets an alert, and you start the server with ``dzo start``. If the watchdog cannot launch the job, it tries again every
+  minute. Then there is no alert, but the reason is in ``journalctl --user -u dzo-watchdog``.
 * If a server runs although it has a mark, the watchdog removes the mark.
 
 A server that is down after a crash or a failed render is not in maintenance. The next scheduled restart tries to

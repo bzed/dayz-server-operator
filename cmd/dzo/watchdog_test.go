@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/bzed/dayz-server-operator/internal/jobs"
+	"github.com/bzed/dayz-server-operator/internal/resolve"
 )
 
 // alerted sends the alerts of a site to the test, and returns those that came.
@@ -122,6 +123,53 @@ func TestWatchdogUnlocksOverRCon(t *testing.T) {
 	assert.Equal(t, "#unlock", <-commands)
 	assert.Equal(t, "the job died in the phase locked; the server runs", e.record("x").Error)
 	assert.Equal(t, jobs.PhaseInterrupted, e.record("x").Phase)
+}
+
+// The unit has the update already (dzo instance apply), and the job died twice before its hook and snapshot.
+func TestWatchdogStartsWithoutTheUpdate(t *testing.T) {
+	dead := func(t *testing.T, change func(r *jobs.Record)) *jobEnv {
+		t.Helper()
+		e := newJobEnv(t, t.TempDir())
+		e.mod("g2")
+		e.apply()
+		require.Contains(t, e.loaded(), "/tools/g2:")
+		r := jobs.Record{Request: jobs.Request{ID: jobs.NewID(), Instance: "x", Kind: jobs.KindRestart}, Phase: jobs.PhaseDeploying, Relaunched: true}
+		change(&r)
+		require.NoError(t, e.store.Save(r))
+		return e
+	}
+	t.Run("put back", func(t *testing.T) {
+		e := dead(t, func(*jobs.Record) {})
+		out, err := runCmd(t, "watchdog", "--config", e.cfgPath)
+		require.NoError(t, err, out)
+		assert.Equal(t, "active", e.state())
+		assert.Contains(t, e.loaded(), "/tools/g1:")
+		assert.Equal(t, jobs.PhaseFailed, e.record().Phase)
+	})
+	t.Run("the update was allowed", func(t *testing.T) {
+		e := dead(t, func(r *jobs.Record) { r.Points = []string{pointUnits} })
+		_, err := runCmd(t, "watchdog", "--config", e.cfgPath)
+		require.NoError(t, err)
+		assert.Equal(t, "active", e.state())
+		assert.Contains(t, e.loaded(), "/tools/g2:")
+	})
+	t.Run("not put back", func(t *testing.T) {
+		e := dead(t, func(*jobs.Record) {})
+		e.let("reload-fails", true)
+		_, err := runCmd(t, "watchdog", "--config", e.cfgPath)
+		require.NoError(t, err)
+		assert.Equal(t, "inactive", e.state())
+		assert.Contains(t, e.record().Error, "the server stays down")
+		assert.Contains(t, e.record().Error, "daemon-reload")
+	})
+	t.Run("an upgrade", func(t *testing.T) {
+		e := dead(t, func(r *jobs.Record) { r.Build, r.PrevBuild = "2", "1" })
+		require.NoError(t, resolve.PinBuild(e.inst().Paths.Runtime, "2"))
+		out, err := runCmd(t, "watchdog", "--config", e.cfgPath)
+		require.NoError(t, err, out)
+		assert.Equal(t, "1", e.pin())
+		assert.Equal(t, "active", e.state())
+	})
 }
 
 func TestWatchdogStartsAfterAReboot(t *testing.T) {

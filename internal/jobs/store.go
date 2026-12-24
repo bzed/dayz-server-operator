@@ -4,6 +4,7 @@
 package jobs
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/bzed/dayz-server-operator/internal/cache"
 	"github.com/bzed/dayz-server-operator/internal/safefs"
@@ -180,6 +182,26 @@ func (s Store) Lock(name string) (unlock func(), err error) {
 		return nil, err
 	}
 	return s.flock(rel)
+}
+
+// lockPoll is how often LockContext tries.
+const lockPoll = 50 * time.Millisecond
+
+// LockContext is Lock for a caller that must not wait for ever: it gives up when ctx ends.
+func (s Store) LockContext(ctx context.Context, name string) (unlock func(), err error) {
+	rel, err := serverFile(jobsDir, name, recordSuffix)
+	if err != nil {
+		return nil, err
+	}
+	for {
+		unlock, ok, err := s.tryLock(rel + lockSuffix)
+		if ok || err != nil {
+			return unlock, err
+		}
+		if sleep(ctx, lockPoll); ctx.Err() != nil {
+			return nil, fmt.Errorf("jobs: another process holds the lock of the record of %s: %w", name, ctx.Err())
+		}
+	}
 }
 
 // Load returns the record of a server; found is false if it has none.

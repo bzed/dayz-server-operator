@@ -31,7 +31,7 @@ const (
 
 // Server starts and stops the unit of a server; instance.Lifecycle is one.
 type Server interface {
-	// State is the ActiveState of the unit. An error means that it is not known.
+	// State is the ActiveState of the unit, or instance.StateQueued. An error means that it is not known.
 	State(ctx context.Context, name string) (string, error)
 	// Start returns when the server is healthy, StartNoBlock at once.
 	Start(ctx context.Context, name string) error

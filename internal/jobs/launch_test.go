@@ -22,6 +22,7 @@ import (
 
 // fakeSystemd is a systemd-run and a systemctl that know one unit: it is there while the directory
 // "unit" exists. A file "fail" makes systemd-run fail with its content, "broken" makes systemctl fail.
+// With "late" the unit starts although systemd-run fails, with "other" it is that of the job whose id the file has.
 type fakeSystemd struct {
 	t     *testing.T
 	dir   string
@@ -39,8 +40,10 @@ echo run >> DIR/runs
 if [ -e DIR/fail ]; then cat DIR/fail >&2; exit 1; fi
 if ! mkdir DIR/unit 2>/dev/null; then echo "Unit was already loaded." >&2; exit 1; fi
 for id do :; done
+[ -e DIR/other ] && id=$(cat DIR/other)
 echo "$id" > DIR/unit/id.new
 mv DIR/unit/id.new DIR/unit/id
+if [ -e DIR/late ] || [ -e DIR/other ]; then echo "Job timed out" >&2; exit 1; fi
 `
 
 const systemctlScript = `#!/bin/sh

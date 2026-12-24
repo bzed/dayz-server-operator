@@ -54,6 +54,9 @@ const (
 	PhaseInterrupted Phase = "interrupted"
 )
 
+// PointUnits is the point of Record.Points after which the unit of the server has what the job installs.
+const PointUnits = "units"
+
 // The limits of a timeline.
 const (
 	maxMinutes = 24 * 60
