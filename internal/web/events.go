@@ -139,7 +139,7 @@ func (s *Server) eventsPage(w http.ResponseWriter, r *http.Request) {
 	v.CanBroadcast = canOn(r, inst).Broadcast
 	pg := s.page(r, inst+" events", b.Name, inst, "events", v)
 	st, err := c.Status(r.Context(), inst)
-	pg.setFacts(r, st, err)
+	s.setFacts(&pg, r, st, err)
 	s.render(w, "events", pg)
 }
 

@@ -2,17 +2,26 @@
 {{/* SPDX-License-Identifier: AGPL-3.0-or-later */}}
 {{define "dashboard"}}{{template "head" .}}
 <h1><i class="fa fa-server" aria-hidden="true"></i>Servers</h1>
-<div hx-get="/servers" hx-trigger="every 5s, visibilitychange from:document" data-live>{{template "servers" .Data}}</div>
+<div id="flash" class="toast"></div>
+{{range .Data.Backends}}<div hx-get="/b/{{.Name}}/config" hx-trigger="load, every 5s, dzo:look, visibilitychange from:document" data-live></div>
+{{end}}<div hx-get="/servers" hx-trigger="every 5s, dzo:look, visibilitychange from:document" data-live>{{template "servers" .Data}}</div>
+{{template "ctldialog"}}
 {{template "foot" .}}{{end}}
 {{define "servers"}}{{$now := .Now}}{{range .Backends}}{{$b := .Name}}
 <section>
-  <h2><i class="fa fa-cloud" aria-hidden="true"></i>{{.Name}}{{with .Info}} <small>installation {{.Installation}}, dzo {{.Version}}, you are {{.Role}}</small>{{end}}</h2>
+  <div class="shead">
+    <h2><i class="fa fa-cloud" aria-hidden="true"></i>{{.Name}}{{with .Info}} <small>installation {{.Installation}}, dzo {{.Version}}, you are {{.Role}}</small>{{end}}</h2>
+    <div class="rctl" id="ctl-all-{{.Name}}" role="group" tabindex="-1" aria-label="All servers">
+      {{if .StartAll}}<button id="start-all-{{.Name}}" hx-post="/b/{{.Name}}/start-all" hx-target="#flash" hx-disabled-elt="this"><i class="fa fa-play" aria-hidden="true"></i>Start all</button>{{end}}
+      {{if .StopAll}}<a id="stop-all-{{.Name}}" class="btn quiet" href="/b/{{.Name}}/stop-all"><i class="fa fa-stop" aria-hidden="true"></i>Stop all…</a>{{end}}
+    </div>
+  </div>
   {{if .Err}}<p class="flash err">{{.Err}}</p>{{end}}
   {{if .Instances}}
   <div class="scroll"><table class="rows">
     <thead><tr><th>Instance</th><th>Game server</th><th class="opt">World</th><th class="opt">Time</th><th><i class="fa fa-users" aria-hidden="true"></i>Players</th><th class="opt"><i class="fa fa-car" aria-hidden="true"></i>Vehicles</th><th class="opt">Up</th><th class="opt">Mod</th></tr></thead>
-    {{range .Instances}}{{$f := facts . $now}}
-    <tbody{{if not .Connected}} class="off"{{end}}>
+    {{range .Instances}}{{$f := facts .Status $now}}
+    <tbody id="row-{{.Instance}}"{{if not .Connected}} class="off"{{end}}>
       <tr>
         <td class="name"><a id="srv-{{.Instance}}" href="/b/{{$b}}/i/{{.Instance}}">{{.Instance}}</a> <a id="srvmap-{{.Instance}}" class="mapl" href="/b/{{$b}}/i/{{.Instance}}/map" title="Map of {{.Instance}}" aria-label="Map of {{.Instance}}"><i class="fa fa-map" aria-hidden="true"></i></a></td>
         <td class="state">{{if .Connected}}<span class="dot on"></span>connected{{else}}<span class="dot"></span>not connected{{end}}</td>
@@ -23,7 +32,7 @@
         <td class="opt">{{$f.Up}}</td>
         <td class="opt">{{$f.Mod}}</td>
       </tr>
-      {{with restart . $now}}{{if .Text}}<tr class="rst"><td colspan="8">{{template "restartfull" .}}</td></tr>{{end}}{{end}}
+      {{with .Line}}{{if .Text}}<tr class="rst"><td colspan="8"><div class="rboth">{{template "restartfull" .}}{{template "controls" .Controls}}</div></td></tr>{{end}}{{end}}
     </tbody>
     {{end}}
   </table></div>

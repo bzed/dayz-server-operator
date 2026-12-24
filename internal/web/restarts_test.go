@@ -8,11 +8,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -23,6 +26,7 @@ import (
 	"github.com/bzed/dayz-server-operator/internal/admin"
 	"github.com/bzed/dayz-server-operator/internal/api"
 	"github.com/bzed/dayz-server-operator/internal/jobs"
+	"github.com/bzed/dayz-server-operator/internal/moderation"
 )
 
 // The clock of the tests about restarts: 17:48 in the zone of the host, which is not that of the tests.
@@ -558,4 +562,711 @@ func TestRestartPartsSayWhenTheyAreNotCurrent(t *testing.T) {
 		code, _, _ := e.get(path)
 		assert.Equal(t, 502, code, path)
 	}
+}
+
+// doer is a Control that notes what it is asked to do.
+type doer struct {
+	webControl
+	launch func(jobs.Request) error // nil means that it works
+
+	mu                                      sync.Mutex
+	config                                  api.ConfigState
+	configErr, cancelErr, markErr, applyErr error
+	requests                                []jobs.Request
+	cancels, marks, applied                 []string
+}
+
+func (d *doer) ConfigState(context.Context) (api.ConfigState, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.config, d.configErr
+}
+
+func (d *doer) Launch(_ context.Context, r jobs.Request) (string, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.requests = append(d.requests, r)
+	if d.launch != nil {
+		if err := d.launch(r); err != nil {
+			return "", err
+		}
+	}
+	return "job-of-" + r.Instance, nil
+}
+
+func (d *doer) Cancel(_ context.Context, name, id, _ string) (jobs.Record, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.cancels = append(d.cancels, name+" "+id)
+	return jobs.Record{Request: jobs.Request{ID: id, Instance: name}}, d.cancelErr
+}
+
+func (d *doer) SetStartAfterReboot(_ context.Context, name string, v bool) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.marks = append(d.marks, fmt.Sprint(name, " ", v))
+	return d.markErr
+}
+
+func (d *doer) Apply(_ context.Context, actor string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.applied = append(d.applied, actor)
+	return d.applyErr
+}
+
+func (d *doer) NotLaunched(jobs.Request, string) error { return nil }
+
+func (d *doer) State(context.Context, string) (jobs.State, error) {
+	return jobs.State{Server: "active"}, nil
+}
+
+// asked returns the launches so far, by server, and forgets them.
+func (d *doer) asked() []jobs.Request {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := d.requests
+	d.requests = nil
+	slices.SortFunc(out, func(a, b jobs.Request) int { return strings.Compare(a.Instance, b.Instance) })
+	return out
+}
+
+func (d *doer) set(f func(*doer)) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	f(d)
+}
+
+// doerEnv is an env with the server alpha, which runs, and a Control that can do everything.
+func doerEnv(t *testing.T, role api.Role) (*env, *doer) {
+	t.Helper()
+	e := restartEnv(t, role)
+	d := &doer{}
+	e.api.Control = d
+	e.hub.SetRestart(running())
+	return e, d
+}
+
+func running() jobs.State {
+	return jobs.State{Server: "active", Announce: jobs.Timeline{Minutes: 30, Lock: 7, Kick: 3, Text: `Back "soon"`}}
+}
+
+func counting(kind jobs.Kind) jobs.State {
+	s := running()
+	s.Job = countdown(kind, jobs.ReasonManual)
+	return s
+}
+
+func inMaintenance(reboot bool) jobs.State {
+	s := running()
+	s.Server, s.Maintenance = "inactive", &jobs.Mark{Since: hostTime(24, 14, 10), By: "anna", StartAfterReboot: reboot}
+	return s
+}
+
+// online makes the mod of alpha report these players.
+func (e *env) online(names ...string) {
+	e.t.Helper()
+	req := admin.SyncRequest{Proto: 1, Hello: true, ModVersion: "0.1.0", World: "enoch", Players: []admin.Player{}}
+	for i, n := range names {
+		req.Players = append(req.Players, admin.Player{SteamID: fmt.Sprint(76561198000000100 + i), Name: n, Alive: true})
+	}
+	e.hub.Sync(req)
+}
+
+// field is the tag of the input with a name.
+func field(t *testing.T, body, name string) string {
+	t.Helper()
+	i := strings.Index(body, ` name="`+name+`"`)
+	require.GreaterOrEqual(t, i, 0, "no field %s in %s", name, body)
+	return body[strings.LastIndex(body[:i], "<") : i+strings.Index(body[i:], ">")+1]
+}
+
+const restartForm = "/b/main/i/alpha/restart/form?kind=restart"
+const stopForm = "/b/main/i/alpha/restart/form?kind=stop"
+
+func TestRestartFormIsPrefilled(t *testing.T) {
+	e, _ := doerEnv(t, api.RoleOperator)
+	code, body, _ := e.get(restartForm)
+	require.Equal(t, 200, code)
+	for name, value := range map[string]string{"minutes": "30", "lock": "7", "kick": "3", "text": "Back &#34;soon&#34;"} {
+		assert.Contains(t, field(t, body, name), ` value="`+value+`"`)
+	}
+	assert.Contains(t, body, `hx-post="/b/main/i/alpha/restart"`)
+	assert.NotContains(t, body, "host reboot", "that is for a stop")
+	assert.NotContains(t, body, "<html")
+
+	// Without the settings nothing is guessed.
+	e.hub.SetRestart(jobs.State{Server: "active", AnnounceUnknown: true})
+	_, body, _ = e.get(restartForm)
+	assert.Contains(t, strip(body), "The countdown in the settings of alpha is not known")
+	for _, name := range []string{"minutes", "lock", "kick"} {
+		assert.NotContains(t, field(t, body, name), "value=")
+		assert.Contains(t, field(t, body, name), "required")
+	}
+
+	for _, path := range []string{"/b/main/i/alpha/restart/form?kind=start", "/b/main/i/alpha/restart/form", "/b/nope/i/alpha/restart/form?kind=stop"} {
+		code, _, _ = e.get(path)
+		assert.Equal(t, 404, code, path)
+	}
+	code, body, _ = e.get("/b/main/i/nope/restart/form?kind=stop")
+	assert.Equal(t, 200, code, "the form shows why there is none")
+	assert.Contains(t, body, "flash err")
+	assert.NotContains(t, body, "hx-post")
+}
+
+func TestRestartNowNamesThePlayersOnline(t *testing.T) {
+	e, _ := doerEnv(t, api.RoleOperator)
+	confirm := func(path string) string {
+		_, body, _ := e.get(path)
+		_, rest, ok := strings.Cut(body, `data-confirm="`)
+		require.True(t, ok, body)
+		text, _, _ := strings.Cut(rest, `"`)
+		return text
+	}
+	e.online("Bob", "Eve")
+	assert.Equal(t, "Restart alpha now? 2 players are online: Bob, Eve.", confirm(restartForm))
+	assert.Equal(t, "Stop alpha now? 2 players are online: Bob, Eve.", confirm(stopForm))
+	assert.Equal(t, "Restart alpha now? 2 players are online: Bob, Eve.", confirm(restartForm+"&part=now"), "an open form refreshes it")
+	e.online("Bob")
+	assert.Equal(t, "Restart alpha now? 1 player is online: Bob.", confirm(restartForm))
+	e.online()
+	assert.Equal(t, "Restart alpha now? Nobody is online.", confirm(restartForm))
+	e.online(`<b>"Bob"</b>`)
+	assert.Contains(t, confirm(restartForm), "&lt;b&gt;&#34;Bob&#34;&lt;/b&gt;")
+	var many []string
+	for i := range 15 {
+		many = append(many, fmt.Sprintf("P%d", i+1))
+	}
+	e.online(many...)
+	assert.Equal(t, "Restart alpha now? 15 players are online: P1, P2, P3, P4, P5, P6, P7, P8, P9, P10 and 5 more.", confirm(restartForm))
+	e.api.Hubs.Add(admin.NewHub("beta")).SetRestart(running())
+	e.srv.forgetInfo(e.session)
+	assert.Equal(t, "Restart beta now? It is not known who is online.", confirm("/b/main/i/beta/restart/form?kind=restart"))
+}
+
+func TestStopFormOffersTheRebootOption(t *testing.T) {
+	e, d := doerEnv(t, api.RoleOperator)
+	_, body, _ := e.get(stopForm)
+	assert.Contains(t, strip(body), "Start again after a host reboot")
+	assert.Contains(t, field(t, body, "reboot"), " checked")
+	assert.NotContains(t, field(t, body, "text"), "value=", "the message of the settings speaks of a restart")
+	assert.Contains(t, field(t, body, "text"), `placeholder="Server shutdown"`, "what the players see without a text")
+	assert.Contains(t, field(t, body, "minutes"), ` value="30"`)
+
+	e.hub.SetRestart(counting(jobs.KindRestart))
+	_, body, _ = e.get(stopForm)
+	assert.Contains(t, strip(body), "Its restart at 18:00 is replaced.")
+
+	numbers := func(more ...string) url.Values {
+		v := url.Values{"minutes": {"5"}, "lock": {"2"}, "kick": {"1"}, "text": {""}}
+		for _, m := range more {
+			v.Set(m, "1")
+		}
+		return v
+	}
+	_, body = e.post("/b/main/i/alpha/stop", numbers("reboot"), nil)
+	assert.Contains(t, body, "flash ok")
+	assert.Contains(t, strip(body), "alpha stops in 5 min")
+	_, body = e.post("/b/main/i/alpha/stop", numbers("now"), nil)
+	assert.Contains(t, strip(body), "alpha stops now")
+	got := d.asked()
+	require.Len(t, got, 2)
+	assert.Equal(t, jobs.Timeline{Minutes: 5, Lock: 2, Kick: 1}, got[0].Timeline)
+	assert.True(t, got[0].StartAfterReboot)
+	assert.Equal(t, jobs.Timeline{}, got[1].Timeline, "now does not send the numbers of the form")
+	assert.False(t, got[1].StartAfterReboot)
+}
+
+// What cannot be sent is told beside the fields, and the page keeps the form.
+func TestRestartFormErrors(t *testing.T) {
+	e, d := doerEnv(t, api.RoleOperator)
+	for _, tc := range []struct{ minutes, lock, kick, text, want string }{
+		{"5", "9", "1", "", "1440 &gt;= minutes &gt;= lock &gt;= kick &gt;= 0"},
+		{"5", "", "1", "", "whole numbers"},
+		{"five", "2", "1", "", "whole numbers"},
+		{"0", "0", "0", "", "use Restart now"},
+		{"5", "2", "1", strings.Repeat("ä", 201), "at most 400"},
+	} {
+		code, body, hdr := e.postAnswer("/b/main/i/alpha/restart", url.Values{"minutes": {tc.minutes}, "lock": {tc.lock}, "kick": {tc.kick}, "text": {tc.text}})
+		assert.Equal(t, 200, code)
+		assert.Contains(t, body, "flash err")
+		assert.Contains(t, body, tc.want)
+		assert.Empty(t, hdr.Get("HX-Retarget"), "it goes beside the fields")
+		assert.NotContains(t, hdr.Get("HX-Trigger"), "dzo:close")
+	}
+	assert.Empty(t, d.asked())
+
+	d.set(func(d *doer) {
+		d.launch = func(jobs.Request) error {
+			return &jobs.BusyError{Record: *countdown(jobs.KindRestart, jobs.ReasonManual)}
+		}
+	})
+	form := url.Values{"minutes": {"5"}, "lock": {"2"}, "kick": {"1"}}
+	_, body, hdr := e.postAnswer("/b/main/i/alpha/restart", form)
+	assert.Contains(t, body, "flash err")
+	assert.Contains(t, body, "by anna")
+	assert.NotContains(t, body, "api: 409")
+	assert.Equal(t, "dzo:refused", hdr.Get("HX-Trigger"), "the page looks at the server again")
+	d.set(func(d *doer) { d.launch = nil })
+	_, _, hdr = e.postAnswer("/b/main/i/alpha/restart", form)
+	assert.Equal(t, "#flash", hdr.Get("HX-Retarget"))
+	assert.Equal(t, "dzo:acted, dzo:close", hdr.Get("HX-Trigger"))
+}
+
+// An outcome that is open is told as that, neither as done nor as failed.
+func TestRestartWithAnOpenOutcome(t *testing.T) {
+	e, _ := doerEnv(t, api.RoleAdmin)
+	e.get("/")
+	rest := e.toAPI()
+	var cut atomic.Bool
+	between := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			rest.ServeHTTP(w, r)
+			return
+		}
+		if cut.Load() {
+			panic(http.ErrAbortHandler)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v1/instances/stop" {
+			_, _ = w.Write([]byte(`[{"instance":"alpha","pending":true},{"instance":"beta"}]`))
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = w.Write([]byte(`{"instance":"alpha","pending":true}`))
+	}))
+	t.Cleanup(between.Close)
+	e.srv.backend("main").Client.Base = between.URL
+	form := url.Values{"minutes": {"5"}, "lock": {"2"}, "kick": {"1"}, "id": {"x"}}
+	for _, what := range []string{"/restart", "/stop", "/start", "/job/cancel"} {
+		cut.Store(false)
+		_, body := e.post("/b/main/i/alpha"+what, form, nil)
+		assert.Contains(t, body, "flash ok", what)
+		assert.Contains(t, strip(body), "outcome is open", what)
+		cut.Store(true)
+		_, body = e.post("/b/main/i/alpha"+what, form, nil)
+		assert.Contains(t, body, "flash err", what)
+		assert.Contains(t, strip(body), "outcome is open", what)
+	}
+	cut.Store(false)
+	_, body := e.post("/b/main/stop-all", form, nil)
+	assert.Contains(t, strip(body), "All servers stop in 5 min")
+	assert.Contains(t, strip(body), "alpha the outcome is open")
+	assert.Equal(t, 1, strings.Count(body, "fa-check"), "an open outcome is no success")
+}
+
+func TestStopAllListsEveryServer(t *testing.T) {
+	e, d := doerEnv(t, api.RoleAdmin)
+	e.online("Bob", "Eve")
+	add := func(name string, s jobs.State) { e.api.Hubs.Add(admin.NewHub(name)).SetRestart(s) }
+	add("beta", counting(jobs.KindRestart))
+	add("gamma", jobs.State{Server: "failed"})
+	add("delta", inMaintenance(true))
+	add("epsilon", counting(jobs.KindStop))
+	d.config.Announce = jobs.Timeline{Minutes: 20, Lock: 6, Kick: 2, Text: "Restart"}
+
+	code, body, _ := e.get("/b/main/stop-all")
+	require.Equal(t, 200, code)
+	assert.NotContains(t, body, "template error")
+	row := func(name string) string {
+		_, rest, ok := strings.Cut(body, `id="all-`+name+`"`)
+		require.True(t, ok, name)
+		tr, _, _ := strings.Cut(rest, "</tr>")
+		return strip("<" + tr)
+	}
+	assert.Contains(t, row("alpha"), "runs, 2 players, no restart scheduled")
+	assert.Contains(t, row("beta"), "restart 18:00, in 12 min")
+	assert.Contains(t, row("beta"), "its restart is replaced")
+	assert.Contains(t, row("gamma"), "server is down")
+	assert.Contains(t, row("gamma"), "gets the mark too")
+	assert.Contains(t, row("delta"), "in maintenance since 14:10")
+	assert.Contains(t, row("delta"), "stays in maintenance")
+	assert.Contains(t, row("epsilon"), "its stop is replaced")
+	for name, value := range map[string]string{"minutes": "20", "lock": "6", "kick": "2"} {
+		assert.Contains(t, field(t, body, name), ` value="`+value+`"`)
+	}
+	assert.NotContains(t, field(t, body, "text"), "value=")
+	assert.Contains(t, field(t, body, "text"), `placeholder="Server shutdown"`, "what the players see without a text")
+	assert.Contains(t, field(t, body, "reboot"), " checked")
+	assert.Contains(t, body, `data-confirm="Stop all 5 servers now? 2 players are online: Bob, Eve. It is not known who is online on beta, delta, epsilon, gamma.`)
+	_, part, _ := e.get("/b/main/stop-all?part=servers")
+	assert.Contains(t, part, `id="all-beta"`)
+	assert.NotContains(t, part, "<form")
+
+	d.set(func(d *doer) {
+		d.launch = func(r jobs.Request) error {
+			if r.Instance == "gamma" {
+				return errors.New("<b>no</b> disk")
+			}
+			return nil
+		}
+	})
+	_, body, hdr := e.postAnswer("/b/main/stop-all", url.Values{"minutes": {"10"}, "lock": {"5"}, "kick": {"1"}, "text": {"Bye"}, "reboot": {"1"}})
+	assert.Equal(t, "#stopall", hdr.Get("HX-Retarget"))
+	text := strip(body)
+	assert.Contains(t, text, "1 of 5 servers did not take the stop") // no claim that all of them stop
+	assert.NotContains(t, text, "All servers stop")
+	assert.Contains(t, text, "alpha the stop is sent")
+	assert.Contains(t, text, "gamma &lt;b&gt;no&lt;/b&gt; disk")
+	got := d.asked()
+	require.Len(t, got, 5)
+	for _, r := range got {
+		assert.Equal(t, jobs.Timeline{Minutes: 10, Lock: 5, Kick: 1, Text: "Bye"}, r.Timeline, r.Instance)
+		assert.True(t, r.StartAfterReboot, r.Instance)
+	}
+	_, body, hdr = e.postAnswer("/b/main/stop-all", url.Values{"minutes": {"10"}, "lock": {"11"}, "kick": {"1"}})
+	assert.Contains(t, body, "flash err")
+	assert.Empty(t, hdr.Get("HX-Retarget"))
+
+	d.set(func(d *doer) { d.configErr = errors.New("away") })
+	_, body, _ = e.get("/b/main/stop-all")
+	assert.Contains(t, strip(body), "The countdown in the settings of the site is not known")
+	assert.NotContains(t, field(t, body, "minutes"), "value=")
+}
+
+// Which buttons a server has follows what it does.
+func TestControlsFollowTheState(t *testing.T) {
+	e, _ := doerEnv(t, api.RoleOperator)
+	starting := counting(jobs.KindStart)
+	starting.Server, starting.Job.Phase = "activating", jobs.PhaseStarting
+	deploying := counting(jobs.KindRestart)
+	deploying.Server, deploying.Job.Phase = "inactive", jobs.PhaseDeploying
+	stopping := counting(jobs.KindStop)
+	stopping.Job.Phase = jobs.PhaseStopping
+	failed := running()
+	failed.Job = inPhase(jobs.PhaseFailed, countdown(jobs.KindRestart, jobs.ReasonManual))
+	for name, tc := range map[string]struct {
+		state jobs.State
+		want  string
+	}{
+		"runs":             {running(), "restart stop"},
+		"failed before":    {failed, "restart stop"},
+		"systemd is mute":  {jobs.State{NextUnknown: true}, "restart stop"},
+		"counts down":      {counting(jobs.KindRestart), "cancel stop"},
+		"counts to a stop": {counting(jobs.KindStop), "cancel stop"},
+		"deploying":        {deploying, "stop"},
+		"starting":         {starting, "stop"},
+		"systemd starts":   {jobs.State{Server: "activating"}, "stop"},
+		"stopping":         {stopping, ""},
+		"systemd stops":    {jobs.State{Server: "deactivating"}, ""},
+		"maintenance":      {inMaintenance(true), "start reboot"},
+		"down":             {jobs.State{Server: "failed"}, "start"},
+	} {
+		e.hub.SetRestart(tc.state)
+		for _, path := range []string{"/", "/b/main/i/alpha/restart/full"} {
+			_, body, _ := e.get(path)
+			assert.Equal(t, tc.want, strings.Join(controlsIn(body, "alpha"), " "), "%s: %s", name, path)
+		}
+		_, body, _ := e.get("/b/main/i/alpha/restart/bar")
+		want := ""
+		if strings.Contains(tc.want, "cancel") {
+			want = "cancel"
+		}
+		assert.Equal(t, want, strings.Join(controlsIn(body, "alpha"), " "), "%s: the bar", name)
+	}
+	e.hub.SetRestart(counting(jobs.KindRestart))
+	_, body, _ := e.get("/b/main/i/alpha/restart/bar")
+	assert.Contains(t, field(t, body, "id"), ` value="9f2c41d07be6a835"`, "the countdown that the page shows")
+	e.hub.SetRestart(inMaintenance(false))
+	_, body, _ = e.get("/servers")
+	assert.NotContains(t, field(t, body, "reboot"), " checked")
+	e.hub.SetRestart(inMaintenance(true))
+	_, body, _ = e.get("/servers")
+	assert.Contains(t, field(t, body, "reboot"), " checked")
+}
+
+// controlsIn is what a page offers for a server.
+func controlsIn(body, name string) (out []string) {
+	base := `"/b/main/i/` + name
+	for _, c := range []struct{ name, tag string }{
+		{"cancel", "hx-post=" + base + `/job/cancel"`}, {"restart", "hx-get=" + base + `/restart/form?kind=restart"`}, {"stop", "hx-get=" + base + `/restart/form?kind=stop"`},
+		{"start", "hx-post=" + base + `/start"`}, {"reboot", "hx-post=" + base + `/maintenance"`},
+	} {
+		if strings.Contains(body, c.tag) {
+			out = append(out, c.name)
+		}
+	}
+	return out
+}
+
+func TestControlsFollowTheRole(t *testing.T) {
+	e, d := doerEnv(t, api.RoleViewer)
+	e.api.Hubs.Add(admin.NewHub("beta")).SetRestart(counting(jobs.KindRestart))
+	d.config = api.ConfigState{Changed: []string{"site.yaml"}, Announce: jobs.Timeline{Minutes: 20}}
+	both := []string{"stop", "restart"}
+	for name, tc := range map[string]struct {
+		grants      []moderation.Grant
+		alpha, beta bool
+		all         bool
+	}{
+		"viewer":            {[]moderation.Grant{{Instance: "*", Role: "viewer"}}, false, false, false},
+		"operator on alpha": {[]moderation.Grant{{Instance: "*", Role: "viewer"}, {Instance: "alpha", Role: "operator"}}, true, false, false},
+		"admin on both":     {[]moderation.Grant{{Instance: "alpha", Role: "admin"}, {Instance: "beta", Role: "admin"}}, true, true, false},
+		"operator on all":   {[]moderation.Grant{{Instance: "*", Role: "operator"}}, true, true, false},
+		"admin":             {[]moderation.Grant{{Instance: "*", Role: "admin"}}, true, true, true},
+	} {
+		e.grant(tc.grants...)
+		_, body, _ := e.get("/")
+		assert.Equal(t, tc.alpha, len(controlsIn(body, "alpha")) > 0, "%s: alpha", name)
+		assert.Equal(t, tc.beta, len(controlsIn(body, "beta")) > 0, "%s: beta", name)
+		assert.Equal(t, tc.all, strings.Contains(body, `href="/b/main/stop-all"`), "%s: stop all", name)
+		_, body, _ = e.get("/b/main/config")
+		assert.Contains(t, body, "Configuration changed, not applied yet", "%s: everybody sees the notice", name)
+		assert.Equal(t, tc.all, strings.Contains(body, `hx-post="/b/main/apply"`), "%s: apply", name)
+		_, body, _ = e.get("/b/main/i/beta/map")
+		assert.Equal(t, tc.beta, len(controlsIn(body, "beta")) > 0, "%s: the bar of beta", name)
+		for inst, may := range map[string]bool{"alpha": tc.alpha, "beta": tc.beta} {
+			for _, kind := range both {
+				code, _, _ := e.get("/b/main/i/" + inst + "/restart/form?kind=" + kind)
+				assert.Equal(t, may, code == 200, "%s: the form of %s", name, inst)
+			}
+		}
+		code, _, _ := e.get("/b/main/stop-all")
+		assert.Equal(t, tc.all, code == 200, "%s: the page to stop all", name)
+	}
+	// The pages of a role that lost its rights a moment ago still have the buttons. The API decides.
+	e.grant(moderation.Grant{Instance: "*", Role: "viewer"})
+	for _, path := range []string{"/b/main/i/alpha/start", "/b/main/i/alpha/stop", "/b/main/stop-all", "/b/main/start-all", "/b/main/apply"} {
+		_, body := e.post(path, url.Values{"now": {"1"}}, nil)
+		assert.Contains(t, body, "flash err", path)
+	}
+	assert.Empty(t, d.asked())
+	assert.Empty(t, d.applied)
+}
+
+var controlPosts = []string{"/b/main/i/alpha/restart", "/b/main/i/alpha/stop", "/b/main/i/alpha/start", "/b/main/i/alpha/job/cancel", "/b/main/i/alpha/maintenance", "/b/main/stop-all", "/b/main/start-all", "/b/main/apply"}
+
+func TestControlPostsNeedTheCSRFToken(t *testing.T) {
+	e, d := doerEnv(t, api.RoleAdmin)
+	form := url.Values{"now": {"1"}, "id": {"x"}}
+	for _, path := range controlPosts {
+		code, _ := e.postForm(path, form, false)
+		assert.Equal(t, 403, code, path)
+		code, _ = e.post(path, form, map[string]string{"X-CSRF-Token": "wrong"})
+		assert.Equal(t, 403, code, path)
+		code, _, _ = e.get(path)
+		if path != "/b/main/stop-all" {
+			assert.NotEqual(t, 200, code, "%s is only a POST", path)
+		}
+		code, _ = e.post(strings.Replace(path, "/main/", "/nope/", 1), form, nil)
+		assert.Equal(t, 404, code, path)
+	}
+	assert.Empty(t, d.asked())
+	assert.Empty(t, d.cancels)
+	assert.Empty(t, d.marks)
+	assert.Empty(t, d.applied)
+}
+
+func TestCancelOfAFinishedCountdown(t *testing.T) {
+	e, d := doerEnv(t, api.RoleOperator)
+	id := url.Values{"id": {"9f2c41d07be6a835"}}
+	_, body, hdr := e.postAnswer("/b/main/i/alpha/job/cancel", id)
+	assert.Contains(t, body, "flash ok")
+	assert.Contains(t, body, "cancelled")
+	assert.Contains(t, hdr.Get("HX-Trigger"), "dzo:acted")
+	assert.Equal(t, []string{"alpha 9f2c41d07be6a835"}, d.cancels)
+
+	d.set(func(d *doer) { d.cancelErr = jobs.ErrStaleJob })
+	code, body, hdr := e.postAnswer("/b/main/i/alpha/job/cancel", id)
+	assert.Equal(t, 200, code, "else htmx does not show it")
+	assert.Contains(t, body, "flash err")
+	assert.Contains(t, strip(body), "This countdown is over.")
+	assert.Equal(t, "dzo:refused", hdr.Get("HX-Trigger"), "the line refreshes")
+
+	d.set(func(d *doer) { d.cancelErr = fmt.Errorf("%w: gone", jobs.ErrTooLate) })
+	_, body, _ = e.postAnswer("/b/main/i/alpha/job/cancel", id)
+	assert.Contains(t, strip(body), "Too late to cancel.")
+}
+
+func TestStartAndMaintenance(t *testing.T) {
+	e, d := doerEnv(t, api.RoleOperator)
+	d.launch = nil
+	_, body := e.post("/b/main/i/alpha/maintenance", url.Values{"reboot": {"1"}}, nil)
+	assert.Contains(t, strip(body), "alpha starts again after a host reboot")
+	_, body = e.post("/b/main/i/alpha/maintenance", nil, nil)
+	assert.Contains(t, strip(body), "alpha stays down after a host reboot")
+	assert.Equal(t, []string{"alpha true", "alpha false"}, d.marks)
+	d.set(func(d *doer) { d.markErr = api.ErrNotInMaintenance })
+	_, body = e.post("/b/main/i/alpha/maintenance", nil, nil)
+	assert.Contains(t, strip(body), "The server is not in maintenance.")
+
+	_, body = e.post("/b/main/i/alpha/start", nil, nil)
+	assert.Contains(t, strip(body), "alpha is running already.", "the state that the fake gives")
+	e.api.Control = downDoer{d}
+	_, body = e.post("/b/main/i/alpha/start", nil, nil)
+	assert.Contains(t, strip(body), "alpha starts")
+	got := d.asked()
+	require.Len(t, got, 1)
+	assert.Equal(t, jobs.KindStart, got[0].Kind)
+}
+
+// downDoer is a doer whose servers are down.
+type downDoer struct{ *doer }
+
+func (downDoer) State(context.Context, string) (jobs.State, error) {
+	return jobs.State{Server: "inactive"}, nil
+}
+
+func TestStartAllShowsOnlyInMaintenance(t *testing.T) {
+	e, d := doerEnv(t, api.RoleAdmin)
+	e.api.Hubs.Add(admin.NewHub("beta")).SetRestart(running())
+	const button = `hx-post="/b/main/start-all"`
+	for name, tc := range map[string]struct {
+		state jobs.State
+		want  bool
+	}{"runs": {running(), false}, "down": {jobs.State{Server: "failed"}, false}, "maintenance": {inMaintenance(true), true}} {
+		e.hub.SetRestart(tc.state)
+		_, body, _ := e.get("/servers")
+		assert.Equal(t, tc.want, strings.Contains(body, button), name)
+	}
+	_, body := e.post("/b/main/start-all", nil, nil)
+	assert.Contains(t, strip(body), "Every server runs already.")
+	e.api.Control = downDoer{d}
+	_, body = e.post("/b/main/start-all", nil, nil)
+	assert.Contains(t, body, "flash ok")
+	assert.Contains(t, strip(body), "2 servers start")
+	require.Len(t, d.asked(), 2)
+	d.set(func(d *doer) {
+		d.launch = func(r jobs.Request) error {
+			if r.Instance == "beta" {
+				return errors.New("<i>disk</i>")
+			}
+			return nil
+		}
+	})
+	_, body = e.post("/b/main/start-all", nil, nil)
+	assert.Contains(t, body, "flash err")
+	assert.Contains(t, strip(body), "1 server starts. beta: &lt;i&gt;disk&lt;/i&gt;")
+	e.grant(moderation.Grant{Instance: "*", Role: "operator"})
+	_, page, _ := e.get("/servers")
+	assert.NotContains(t, page, button)
+}
+
+func TestApplyNotice(t *testing.T) {
+	e, d := doerEnv(t, api.RoleAdmin)
+	notice := func() (string, string) {
+		t.Helper()
+		code, body, _ := e.get("/b/main/config")
+		require.Equal(t, 200, code)
+		require.NotContains(t, body, "template error")
+		return body, strip(body)
+	}
+	const button = `hx-post="/b/main/apply"`
+	off := func(body string) bool {
+		_, tag, ok := strings.Cut(body, button)
+		require.True(t, ok, body)
+		tag, _, _ = strings.Cut(tag, ">")
+		return strings.Contains(tag, " disabled")
+	}
+	_, body, _ := e.get("/")
+	assert.Contains(t, body, `hx-get="/b/main/config"`)
+	_, text := notice()
+	assert.Empty(t, text, "nothing has changed")
+
+	d.set(func(d *doer) {
+		d.config = api.ConfigState{Changed: []string{"instances/alpha/instance.yaml", "<b>x</b>.yaml"}, More: true, Last: &api.ApplyResult{Time: at1748.Add(-time.Hour), OK: true, Output: "fine"}}
+	})
+	body, text = notice()
+	assert.Contains(t, text, "Configuration changed, not applied yet")
+	assert.Contains(t, text, "instances/alpha/instance.yaml")
+	assert.Contains(t, text, "&lt;b&gt;x&lt;/b&gt;.yaml")
+	assert.Contains(t, text, "and others")
+	assert.NotContains(t, text, "fine")
+	assert.False(t, off(body))
+
+	d.set(func(d *doer) { d.config.Error = "site.yaml: <b>line 3</b>" })
+	body, text = notice()
+	assert.Contains(t, text, "site.yaml: &lt;b&gt;line 3&lt;/b&gt;")
+	assert.True(t, off(body), "a site that does not load cannot be applied")
+
+	d.set(func(d *doer) {
+		d.config.Error, d.config.Last = "", &api.ApplyResult{Time: hostTime(24, 17, 40), Output: "enable: <script>x</script>\nsecond line", Actor: "anna"}
+	})
+	body, text = notice()
+	assert.Contains(t, text, "The last apply failed, 17:40, by anna")
+	assert.Contains(t, body, "enable: &lt;script&gt;x&lt;/script&gt;\nsecond line")
+	assert.False(t, off(body))
+
+	d.set(func(d *doer) { d.config.Applying = true })
+	body, text = notice()
+	assert.Contains(t, text, "being applied")
+	assert.NotContains(t, text, "The last apply failed")
+	assert.True(t, off(body))
+
+	d.set(func(d *doer) { d.config = api.ConfigState{Changed: strings.Fields(strings.Repeat("f.yaml ", 20))} })
+	_, text = notice()
+	assert.Contains(t, text, "12 more")
+
+	_, answer, hdr := e.postAnswer("/b/main/apply", nil)
+	assert.Contains(t, strip(answer), "The configuration is being applied")
+	assert.Contains(t, hdr.Get("HX-Trigger"), "dzo:acted")
+	assert.Len(t, d.applied, 1)
+	d.set(func(d *doer) { d.applyErr = api.ErrApplying })
+	_, answer, _ = e.postAnswer("/b/main/apply", nil)
+	assert.Contains(t, answer, "flash err")
+
+	// An older dzo serve, or one that cannot do it, has no notice. One that does not answer is not current.
+	e.api.Control = nil
+	_, text = notice()
+	assert.Empty(t, text)
+	e.api.Control = d
+	d.set(func(d *doer) { d.configErr = errors.New("away") })
+	code, _, _ := e.get("/b/main/config")
+	assert.Equal(t, 502, code)
+	code, _, _ = e.get("/b/nope/config")
+	assert.Equal(t, 404, code)
+}
+
+func TestTextIsSentLiterally(t *testing.T) {
+	e, d := doerEnv(t, api.RoleAdmin)
+	const text = " ${HOME} <b>\"%n "
+	form := url.Values{"minutes": {"5"}, "lock": {"2"}, "kick": {"1"}, "text": {text}}
+	for _, path := range []string{"/b/main/i/alpha/restart", "/b/main/i/alpha/stop", "/b/main/stop-all"} {
+		_, body := e.post(path, form, nil)
+		got := d.asked()
+		require.Len(t, got, 1, "%s: %s", path, body)
+		assert.Equal(t, text, got[0].Text, path)
+		assert.NotContains(t, body, "<b>", path)
+	}
+	s := running()
+	s.Announce.Text = text
+	s.Job = countdown(jobs.KindRestart, jobs.ReasonManual)
+	s.Job.Text = text
+	e.hub.SetRestart(s)
+	d.set(func(d *doer) { d.config.Announce = jobs.Timeline{Minutes: 5, Text: text} })
+	for _, path := range []string{"/", "/b/main/i/alpha", "/b/main/i/alpha/map", restartForm, stopForm, "/b/main/stop-all"} {
+		_, body, _ := e.get(path)
+		assert.NotContains(t, body, `<b>"`, path)
+		assert.NotContains(t, body, "template error", path)
+	}
+	_, body, _ := e.get(restartForm)
+	assert.Contains(t, field(t, body, "text"), ` value=" ${HOME} &lt;b&gt;&#34;%n "`)
+}
+
+// The pages of an older dzo serve have no controls: it has no routes for them.
+func TestNoControlsForAnOlderServe(t *testing.T) {
+	e, _ := doerEnv(t, api.RoleAdmin)
+	next := at1748.Add(47 * time.Minute)
+	e.hub.SetRestart(jobs.State{Next: &next})
+	e.olderServe()
+	for _, path := range []string{"/", "/b/main/i/alpha", "/b/main/i/alpha/map"} {
+		_, body, _ := e.get(path)
+		assert.Empty(t, controlsIn(body, "alpha"), path)
+		assert.NotContains(t, body, `href="/b/main/stop-all"`, path)
+	}
+}
+
+// postAnswer is post with the headers of the answer.
+func (e *env) postAnswer(path string, form url.Values) (int, string, http.Header) {
+	e.t.Helper()
+	req, err := http.NewRequestWithContext(e.t.Context(), http.MethodPost, e.web.URL+path, strings.NewReader(form.Encode()))
+	require.NoError(e.t, err)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("X-CSRF-Token", e.csrf)
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(e.t, err)
+	defer func() { _ = resp.Body.Close() }()
+	b, err := io.ReadAll(resp.Body)
+	require.NoError(e.t, err)
+	return resp.StatusCode, string(b), resp.Header
 }

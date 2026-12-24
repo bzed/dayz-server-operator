@@ -1,0 +1,566 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package web
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/bzed/dayz-server-operator/internal/admin"
+	"github.com/bzed/dayz-server-operator/internal/api"
+	"github.com/bzed/dayz-server-operator/internal/apiclient"
+	"github.com/bzed/dayz-server-operator/internal/jobs"
+)
+
+const (
+	namesShown = 10 // how many players a confirmation names
+	filesShown = 8  // how many changed files the notice lists at once
+	// failureShown is how long a failed apply stays in the notice when nothing is left to apply.
+	failureShown = time.Hour
+)
+
+// controls is what the person may do about the restarts of a server, by what it does now.
+type controls struct {
+	Backend, Instance    string
+	Cancel               string // the job whose countdown can be cancelled
+	CancelWhat           string // "restart"
+	Restart, Stop, Start bool
+	// Maintenance shows whether the server starts again after a reboot of the host, which is Reboot.
+	Maintenance, Reboot bool
+}
+
+// Base is the path of the routes of the server.
+func (c controls) Base() string { return "/b/" + c.Backend + "/i/" + c.Instance }
+
+func controlsOf(backend, instance string, st jobs.State) *controls {
+	c := &controls{Backend: backend, Instance: instance}
+	switch j := st.Job; {
+	case j != nil && !j.Final():
+		if j.CountingDown() {
+			c.Cancel, c.CancelWhat = j.ID, string(j.Kind)
+		}
+		c.Stop = j.CountingDown() || j.Kind != jobs.KindStop // it takes over
+	case st.Maintenance != nil:
+		c.Start, c.Maintenance, c.Reboot = true, true, st.Maintenance.StartAfterReboot
+	case st.Server == "failed" || st.Server == "inactive":
+		c.Start = true
+	case st.Server == "deactivating":
+	case st.Server == "activating" || st.Server == "queued":
+		c.Stop = true
+	default:
+		c.Restart, c.Stop = true, true
+	}
+	return c
+}
+
+// lineFor is restartOf with what the person of a request can do.
+func (s *Server) lineFor(r *http.Request, backend string, st admin.Status) restartView {
+	v := restartOf(st, s.now())
+	if st.Restart != nil && canOn(r, st.Instance).Control {
+		v.Controls = controlsOf(backend, st.Instance, *st.Restart)
+	}
+	return v
+}
+
+// ---- the forms ----
+
+// countdownForm is the form of a restart, of a stop and of a stop of all servers.
+type countdownForm struct {
+	Err      string // why there is no form
+	Title    string
+	Action   string // the path that it is sent to
+	Part     string // the path of the button without a countdown, which names the players online
+	Kind     string // "Restart", "Stop" or "Stop all": the names of the buttons
+	Confirm  string // the question of the button without a countdown
+	Note     string
+	Unknown  bool // there are no numbers to begin with
+	Timeline jobs.Timeline
+	Stop     bool
+	Dialog   bool
+}
+
+const notANumber = "Minutes, lock and kick must be whole numbers of minutes."
+
+func (f *countdownForm) prefill(t jobs.Timeline, unknown bool, whose string) {
+	f.Timeline, f.Unknown = t, unknown
+	if f.Stop {
+		f.Timeline.Text = "" // it speaks of a restart
+	}
+	if unknown {
+		f.Note = "The countdown in the settings of " + whose + " is not known, because its configuration cannot be read. Fill in the numbers."
+	}
+}
+
+// restartForm is the form of a restart or a stop, in the dialog of the page.
+func (s *Server) restartForm(w http.ResponseWriter, r *http.Request) {
+	b, c, inst, ok := s.target(w, r)
+	if !ok {
+		return
+	}
+	kind := jobs.Kind(r.URL.Query().Get("kind"))
+	if kind != jobs.KindRestart && kind != jobs.KindStop {
+		http.NotFound(w, r)
+		return
+	}
+	verb := upperFirst(string(kind))
+	f := countdownForm{Title: verb + " " + inst, Kind: verb, Stop: kind == jobs.KindStop, Dialog: true}
+	st, err := c.Status(r.Context(), inst)
+	switch {
+	case err != nil:
+		f.Err = said(inst, err)
+	case !canOn(r, inst).Control:
+		http.Error(w, "your role cannot do this", http.StatusForbidden)
+		return
+	case st.Restart == nil:
+		f.Err = "This dzo serve is too old for it."
+	}
+	if f.Err != "" {
+		s.render(w, "countdownform", f)
+		return
+	}
+	f.Action = "/b/" + b.Name + "/i/" + inst + "/" + string(kind)
+	f.Part = "/b/" + b.Name + "/i/" + inst + "/restart/form?kind=" + string(kind) + "&part=now"
+	f.Confirm = fmt.Sprintf("%s %s now? %s", verb, inst, online(r, c, []admin.Status{st}))
+	if r.URL.Query().Get("part") == "now" {
+		s.render(w, "nowbutton", f)
+		return
+	}
+	f.prefill(st.Restart.Announce, st.Restart.AnnounceUnknown, inst)
+	if j := st.Restart.Job; f.Stop && j != nil && !j.Final() {
+		what := string(j.Kind)
+		if at := restartOf(st, s.now()).At; !at.IsZero() {
+			what += " at " + clock(at, s.now())
+		}
+		f.Note = strings.TrimSpace("Its " + what + " is replaced. " + f.Note)
+	}
+	s.render(w, "countdownform", f)
+}
+
+// online says who is on the servers. It names at most namesShown of them.
+func online(r *http.Request, c *apiclient.Client, servers []admin.Status) string {
+	var names, unknown []string
+	for _, st := range servers {
+		players, err := []admin.Player(nil), error(nil)
+		if st.Connected {
+			players, err = c.Players(r.Context(), st.Instance)
+		}
+		if !st.Connected || err != nil {
+			unknown = append(unknown, st.Instance)
+			continue
+		}
+		for _, p := range players {
+			names = append(names, jobs.OneLine(p.Name, 64))
+		}
+	}
+	var out []string
+	if n := len(names); n > 0 {
+		text := fmt.Sprintf("%d players are online: ", n)
+		if n == 1 {
+			text = "1 player is online: "
+		}
+		text += strings.Join(names[:min(n, namesShown)], ", ")
+		if n > namesShown {
+			text += fmt.Sprintf(" and %d more", n-namesShown)
+		}
+		out = append(out, text+".")
+	} else if len(unknown) < len(servers) {
+		out = append(out, "Nobody is online.")
+	}
+	switch {
+	case len(unknown) == 0:
+	case len(servers) == 1:
+		out = append(out, "It is not known who is online.")
+	default:
+		out = append(out, "It is not known who is online on "+strings.Join(unknown, ", ")+".")
+	}
+	return strings.Join(out, " ")
+}
+
+// formError is what is wrong with a form, for the person who filled it in.
+type formError string
+
+func (e formError) Error() string { return string(e) }
+
+// countdownBody reads a countdownForm. The API checks the numbers, but it takes no countdown at all for one of zero
+// minutes: that has a button of its own, which asks first.
+func countdownBody(r *http.Request, stop bool) (api.CountdownBody, error) {
+	text := r.PostFormValue("text")
+	b := api.CountdownBody{Text: &text, Now: r.PostFormValue("now") != ""}
+	if stop {
+		again := r.PostFormValue("reboot") != ""
+		b.StartAfterReboot = &again
+	}
+	if b.Now {
+		return b, nil
+	}
+	for name, to := range map[string]**int{"minutes": &b.Minutes, "lock": &b.Lock, "kick": &b.Kick} {
+		n, err := strconv.Atoi(strings.TrimSpace(r.PostFormValue(name)))
+		if err != nil {
+			return b, formError(notANumber)
+		}
+		*to = &n
+	}
+	if *b.Minutes == 0 {
+		verb := "Restart"
+		if stop {
+			verb = "Stop"
+		}
+		return b, formError("0 minutes is no countdown. For that, use " + verb + " now, which asks first.")
+	}
+	return b, nil
+}
+
+// how says when the server goes down.
+func how(b api.CountdownBody) string {
+	if b.Now {
+		return "now"
+	}
+	return "in " + minutes(*b.Minutes)
+}
+
+// ---- the actions ----
+
+// said is what an error of the API says, as a sentence.
+func said(instance string, err error) string {
+	var (
+		refused *apiclient.Error
+		form    formError
+	)
+	switch {
+	case errors.As(err, &form):
+		return string(form)
+	case errors.As(err, &refused):
+		text := strings.TrimSpace(refused.Message)
+		if instance == "" || !strings.HasPrefix(text, instance+" ") {
+			text = upperFirst(text)
+		}
+		return strings.TrimSuffix(text, ".") + "."
+	}
+	return "There was no answer, so the outcome is open: look at the state before you try again. (" + err.Error() + ")"
+}
+
+// did answers an action with a flash. On success it goes to the flash of the page, and the form closes; an error
+// goes where the form wants it. The page then looks at the servers again, see restart.js.
+func (s *Server) did(w http.ResponseWriter, instance, text string, err error) {
+	if err != nil {
+		w.Header().Set("HX-Trigger", "dzo:refused")
+		s.render(w, "flash", flash{Text: said(instance, err)})
+		return
+	}
+	w.Header().Set("HX-Retarget", "#flash")
+	w.Header().Set("HX-Trigger", "dzo:acted, dzo:close")
+	s.render(w, "flash", flash{OK: true, Text: text})
+}
+
+// onBackend is an action on a backend: the CSRF check and the form come first.
+func (s *Server) onBackend(do func(w http.ResponseWriter, r *http.Request, b *Backend, c *apiclient.Client)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.csrfOK(r) {
+			http.Error(w, "bad CSRF token", http.StatusForbidden)
+			return
+		}
+		b := s.backend(r.PathValue("backend"))
+		if b == nil {
+			http.NotFound(w, r)
+			return
+		}
+		if err := r.ParseForm(); err != nil {
+			s.did(w, "", "", formError("The form cannot be read."))
+			return
+		}
+		do(w, r, b, s.client(b, r))
+	}
+}
+
+// onServer is an action on a server that launches or ends a job. do returns what happens now.
+func (s *Server) onServer(do func(r *http.Request, c *apiclient.Client, inst string) (api.JobResult, string, error)) http.HandlerFunc {
+	return s.onBackend(func(w http.ResponseWriter, r *http.Request, _ *Backend, c *apiclient.Client) {
+		inst := r.PathValue("instance")
+		res, text, err := do(r, c, inst)
+		if err == nil && res.Pending {
+			text = openOutcome(inst)
+		}
+		s.did(w, inst, text, err)
+	})
+}
+
+func openOutcome(inst string) string {
+	return "It takes long, and the outcome is open: dzo goes on with it. Look at the state of " + inst + " in a moment."
+}
+
+func doRestart(r *http.Request, c *apiclient.Client, inst string) (res api.JobResult, text string, err error) {
+	b, err := countdownBody(r, false)
+	if err == nil {
+		res, err = c.Restart(r.Context(), inst, b)
+	}
+	if err != nil {
+		return res, "", err
+	}
+	return res, inst + " restarts " + how(b) + ".", nil
+}
+
+func doStop(r *http.Request, c *apiclient.Client, inst string) (res api.JobResult, text string, err error) {
+	b, err := countdownBody(r, true)
+	if err == nil {
+		res, err = c.Stop(r.Context(), inst, b)
+	}
+	if err != nil {
+		return res, "", err
+	}
+	return res, inst + " stops " + how(b) + ".", nil
+}
+
+func doStart(r *http.Request, c *apiclient.Client, inst string) (api.JobResult, string, error) {
+	res, err := c.Start(r.Context(), inst)
+	return res, inst + " starts.", err
+}
+
+// doCancel cancels the countdown that the page showed, and no later one.
+func doCancel(r *http.Request, c *apiclient.Client, inst string) (api.JobResult, string, error) {
+	res, err := c.CancelJob(r.Context(), inst, r.PostFormValue("id"))
+	return res, "The countdown of " + inst + " is being cancelled.", err
+}
+
+func doMaintenance(r *http.Request, c *apiclient.Client, inst string) (api.JobResult, string, error) {
+	again := r.PostFormValue("reboot") != ""
+	_, err := c.SetStartAfterReboot(r.Context(), inst, again)
+	if again {
+		return api.JobResult{}, inst + " starts again after a host reboot.", err
+	}
+	return api.JobResult{}, inst + " stays down after a host reboot.", err
+}
+
+// ---- all servers ----
+
+// stopRow is a server in the list of the page that stops all of them.
+type stopRow struct {
+	Instance string
+	Line     restartView
+	Now      string // "runs, 2 players", "" for a server that does not run
+	Then     string // what the stop does to it
+}
+
+type stopAllView struct {
+	Backend string
+	Servers []stopRow
+	Form    countdownForm
+	Err     string
+}
+
+func stopRowOf(st admin.Status, now time.Time) stopRow {
+	row := stopRow{Instance: st.Instance, Line: restartOf(st, now), Then: "it stops"}
+	if st.Restart == nil {
+		return row
+	}
+	if st.Restart.Server == "active" || st.Restart.Server == "reloading" {
+		row.Now = "runs"
+		switch {
+		case st.Connected && st.Players == 1:
+			row.Now += ", 1 player"
+		case st.Connected:
+			row.Now += fmt.Sprintf(", %d players", st.Players)
+		}
+	}
+	switch j := st.Restart.Job; {
+	case j != nil && !j.Final() && j.Kind == jobs.KindStop && !j.CountingDown():
+		row.Then = "it is stopping already"
+	case j != nil && !j.Final():
+		row.Then = "its " + string(j.Kind) + " is replaced"
+	case st.Restart.Maintenance != nil:
+		row.Then = "it stays in maintenance"
+	case st.Restart.Server == "failed" || st.Restart.Server == "inactive":
+		row.Then = "it is down and gets the mark too: it stays off, in maintenance"
+	}
+	return row
+}
+
+// stopAllPage lists the servers and has one countdown for all of them.
+func (s *Server) stopAllPage(w http.ResponseWriter, r *http.Request) {
+	b := s.backend(r.PathValue("backend"))
+	if b == nil {
+		http.NotFound(w, r)
+		return
+	}
+	if !holds(r, api.PermServerControlAll) {
+		s.renderCode(w, http.StatusForbidden, "loginmessage", loginView{Title: "No access", Message: "Stopping all servers needs the admin role on every instance.", CSRF: csrfFor(sessionFrom(r.Context()).secret), LoggedIn: true, Version: s.opts.Version})
+		return
+	}
+	c, part := s.client(b, r), r.URL.Query().Get("part")
+	servers, err := c.Instances(r.Context())
+	if err != nil && part != "" { // the page keeps what it shows
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	v := stopAllView{Backend: b.Name}
+	if err != nil {
+		v.Err = said("", err)
+	}
+	for _, st := range servers {
+		callMe(infoOf(r), st.Restart)
+		v.Servers = append(v.Servers, stopRowOf(st, s.now()))
+	}
+	if part == "servers" {
+		s.render(w, "stopservers", v)
+		return
+	}
+	base := "/b/" + b.Name + "/stop-all"
+	v.Form = countdownForm{Kind: "Stop all", Stop: true, Action: base, Part: base + "?part=now"}
+	v.Form.Confirm = fmt.Sprintf("Stop all %d servers now? %s", len(servers), online(r, c, servers))
+	if part == "now" {
+		s.render(w, "nowbutton", v.Form)
+		return
+	}
+	cfg, err := c.ConfigState(r.Context())
+	v.Form.prefill(cfg.Announce, err != nil, "the site")
+	s.render(w, "stopall", s.page(r, "Stop all servers", b.Name, "", "dashboard", v))
+}
+
+// resultRow is what came of the stop for one server of several.
+type resultRow struct {
+	Instance, Text string
+	Bad, Open      bool
+}
+
+// resultsOf also returns how many servers did not take the stop.
+func resultsOf(res []api.JobResult) (out []resultRow, bad int) {
+	out = make([]resultRow, len(res))
+	for i, x := range res {
+		row := resultRow{Instance: x.Instance, Text: "the stop is sent"}
+		switch {
+		case x.Error != "":
+			row.Text, row.Bad = x.Error, true
+			bad++
+		case x.Pending:
+			row.Text, row.Open = "the outcome is open: dzo goes on with it", true
+		}
+		out[i] = row
+	}
+	return out, bad
+}
+
+func (s *Server) stopAll(w http.ResponseWriter, r *http.Request, _ *Backend, c *apiclient.Client) {
+	body, err := countdownBody(r, true)
+	var res []api.JobResult
+	if err == nil {
+		res, err = c.StopAll(r.Context(), body)
+	}
+	if err != nil {
+		s.did(w, "", "", err)
+		return
+	}
+	rows, bad := resultsOf(res)
+	w.Header().Set("HX-Retarget", "#stopall")
+	w.Header().Set("HX-Trigger", "dzo:acted")
+	s.render(w, "stopresults", struct {
+		How  string
+		Bad  int
+		Rows []resultRow
+	}{how(body), bad, rows})
+}
+
+func (s *Server) startAll(w http.ResponseWriter, r *http.Request, _ *Backend, c *apiclient.Client) {
+	res, err := c.StartAll(r.Context())
+	if err != nil {
+		s.did(w, "", "", err)
+		return
+	}
+	if len(res) == 0 {
+		s.did(w, "", "Every server runs already.", nil)
+		return
+	}
+	starts, open, bad := 0, []string(nil), []string(nil)
+	for _, x := range res {
+		switch {
+		case x.Error != "":
+			bad = append(bad, x.Instance+": "+strings.TrimSuffix(x.Error, ".")+".")
+		case x.Pending:
+			open = append(open, openOutcome(x.Instance))
+		default:
+			starts++
+		}
+	}
+	var parts []string
+	switch {
+	case starts == 1:
+		parts = append(parts, "1 server starts.")
+	case starts > 1:
+		parts = append(parts, fmt.Sprintf("%d servers start, one after another.", starts))
+	}
+	text := strings.Join(append(append(parts, open...), bad...), " ")
+	if len(bad) > 0 {
+		s.did(w, "", "", formError(text))
+		return
+	}
+	s.did(w, "", text, nil)
+}
+
+// ---- the configuration ----
+
+// configView is the notice about a changed configuration.
+type configView struct {
+	Backend     string
+	Files, Rest []string // Rest are those that are not listed at once
+	More        bool     // there are others that the person may not see
+	Error       string
+	Applying    bool
+	Failed      *api.ApplyResult // the last apply, if it failed
+	When        string           // of that
+	CanApply    bool
+}
+
+// Show reports whether there is anything to tell.
+func (v configView) Show() bool { return v.Changed() || v.Error != "" || v.Applying || v.Failed != nil }
+
+// Changed reports whether something waits to be applied.
+func (v configView) Changed() bool { return len(v.Files) > 0 || v.More }
+
+// configNotice is the part of the dashboard about the configuration.
+func (s *Server) configNotice(w http.ResponseWriter, r *http.Request) {
+	b := s.backend(r.PathValue("backend"))
+	if b == nil {
+		http.NotFound(w, r)
+		return
+	}
+	st, err := s.client(b, r).ConfigState(r.Context())
+	var refused *apiclient.Error
+	if errors.As(err, &refused) && (refused.Status == http.StatusNotFound || refused.Status == http.StatusServiceUnavailable) {
+		err = nil // this dzo serve does not know
+	}
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	n := min(len(st.Changed), filesShown)
+	v := configView{Backend: b.Name, Files: st.Changed[:n], Rest: st.Changed[n:], More: st.More, Error: st.Error, Applying: st.Applying, CanApply: holds(r, api.PermConfigApply)}
+	if l := st.Last; l != nil && !l.OK && !st.Applying && (v.Changed() || v.Error != "" || s.now().Sub(l.Time) < failureShown) {
+		me(infoOf(r), &l.Actor)
+		l.Actor = person(l.Actor)
+		v.Failed, v.When = l, clock(l.Time, s.now())
+	}
+	s.render(w, "config", v)
+}
+
+func (s *Server) apply(w http.ResponseWriter, r *http.Request, _ *Backend, c *apiclient.Client) {
+	s.did(w, "", "The configuration is being applied.", c.ApplyConfig(r.Context()))
+}
+
+// controlRoutes registers the routes that restart, stop and start servers and apply the configuration.
+func (s *Server) controlRoutes(mux *http.ServeMux) {
+	const backend = "/b/{backend}"
+	mux.HandleFunc("GET "+instRoute+"/restart/form", s.restartForm)
+	mux.HandleFunc("POST "+instRoute+"/restart", s.onServer(doRestart))
+	mux.HandleFunc("POST "+instRoute+"/stop", s.onServer(doStop))
+	mux.HandleFunc("POST "+instRoute+"/start", s.onServer(doStart))
+	mux.HandleFunc("POST "+instRoute+"/job/cancel", s.onServer(doCancel))
+	mux.HandleFunc("POST "+instRoute+"/maintenance", s.onServer(doMaintenance))
+	mux.HandleFunc("GET "+backend+"/stop-all", s.stopAllPage)
+	mux.HandleFunc("POST "+backend+"/stop-all", s.onBackend(s.stopAll))
+	mux.HandleFunc("POST "+backend+"/start-all", s.onBackend(s.startAll))
+	mux.HandleFunc("GET "+backend+"/config", s.configNotice)
+	mux.HandleFunc("POST "+backend+"/apply", s.onBackend(s.apply))
+}

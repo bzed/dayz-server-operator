@@ -23,10 +23,17 @@ import (
 )
 
 type backendView struct {
-	Name      string
-	Info      *api.Info
-	Instances []admin.Status
-	Err       string
+	Name              string
+	Info              *api.Info
+	Instances         []serverRow
+	Err               string
+	StopAll, StartAll bool // the person can do it, and it makes sense now
+}
+
+// serverRow is a server on the dashboard.
+type serverRow struct {
+	admin.Status
+	Line restartView // what the status says about the restarts
 }
 
 // serversView is the part of the dashboard that is refreshed.
@@ -60,11 +67,17 @@ func (s *Server) serversOf(r *http.Request) serversView {
 			v.Err = err.Error()
 		} else {
 			v.Info = &info
-			if v.Instances, err = c.Instances(r.Context()); err != nil {
+			servers, err := c.Instances(r.Context())
+			if err != nil {
 				v.Err = err.Error()
 			}
-			for _, st := range v.Instances {
+			all := holds(r, api.PermServerControlAll)
+			for _, st := range servers {
 				callMe(infoOf(r), st.Restart)
+				row := serverRow{st, s.lineFor(r, b.Name, st)}
+				v.Instances = append(v.Instances, row)
+				v.StopAll = v.StopAll || all && st.Restart != nil
+				v.StartAll = v.StartAll || all && row.Line.Controls != nil && row.Line.Controls.Maintenance
 			}
 		}
 		views = append(views, v)
@@ -111,7 +124,7 @@ func (s *Server) instance(w http.ResponseWriter, r *http.Request) {
 	v.Expansion, v.Rcon = v.Status.Hello.Has("expansion"), true
 	v.Bases = v.Role.Rank() >= api.RoleOperator.Rank()
 	pg := s.page(r, inst, b.Name, inst, "overview", v)
-	pg.setFacts(r, v.Status, err)
+	s.setFacts(&pg, r, v.Status, err)
 	s.render(w, "instance", pg)
 }
 
@@ -466,7 +479,7 @@ func (s *Server) mapPage(w http.ResponseWriter, r *http.Request) {
 	}
 	v.Role = roleOn(infoOf(r), inst)
 	pg := s.page(r, inst+" map", b.Name, inst, "map", v)
-	pg.setFacts(r, st, err)
+	s.setFacts(&pg, r, st, err)
 	pg.Class = "map"
 	s.render(w, "map", pg)
 }
@@ -714,11 +727,11 @@ func (s *Server) flag(w http.ResponseWriter, r *http.Request) {
 
 // setFacts fills the instance bar from an instance's status; without one (the request failed) the bar has the
 // name and the tabs only.
-func (p *page) setFacts(r *http.Request, st admin.Status, err error) {
+func (s *Server) setFacts(p *page, r *http.Request, st admin.Status, err error) {
 	if err != nil {
 		return
 	}
 	callMe(infoOf(r), st.Restart)
-	f, v := factsOf(st, p.Now), restartOf(st, p.Now)
+	f, v := factsOf(st, p.Now), s.lineFor(r, p.Backend, st)
 	p.Facts, p.Restart = &f, &v
 }

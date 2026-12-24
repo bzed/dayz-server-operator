@@ -6,6 +6,7 @@
 package web
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -178,9 +179,14 @@ func TestE2ERestartRefreshDisturbsNobody(t *testing.T) {
 // change: the focus and a selected text stay, also when something else on the page changes.
 func TestE2ERestartRefreshKeepsFocusAndSelection(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct{ name, page, part, focus string }{
-		{"overview", alpha, `[data-live][hx-get$="/restart/full"]`, ".rhist summary"},
-		{"dashboard", "/", `[data-live][hx-get="/servers"]`, "#srv-alpha"},
+	for _, tc := range []struct {
+		name, page, part, focus string
+		most                    int // requests of all parts in four rounds
+	}{
+		{"overview", alpha, `[data-live][hx-get$="/restart/full"]`, ".rhist summary", 7},
+		{"dashboard", "/", `[data-live][hx-get="/servers"]`, "#srv-alpha", 10}, // the configuration has a part of its own
+		{"cancel on the overview", alpha, `[data-live][hx-get$="/restart/full"]`, "#ctl-alpha form button", 7},
+		{"cancel on the dashboard", "/", `[data-live][hx-get="/servers"]`, "#ctl-alpha form button", 10},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -198,7 +204,7 @@ func TestE2ERestartRefreshKeepsFocusAndSelection(t *testing.T) {
 					document.addEventListener('htmx:afterRequest', function (e) { if (!e.detail.elt.hasAttribute('data-live')) { return; } window.all++; if (e.detail.elt === part) { window.asked++; } });
 					new MutationObserver(function (l) { l.forEach(function (m) {
 						var at = m.target.nodeType === 1 ? m.target : m.target.parentNode;
-						if (at === part || !at || at.closest('.rfull, .rhist') || !at.isConnected) { window.touched.push(m.type + ' in ' + (at && (at.className || at.nodeName))); }
+						if (at === part || !at || at.closest('.rfull, .rhist, .rctl') || !at.isConnected) { window.touched.push(m.type + ' in ' + (at && (at.className || at.nodeName))); }
 					}); }).observe(part, { childList: true, characterData: true, subtree: true });
 				})()`, nil))
 			stays := func(when string) {
@@ -208,7 +214,7 @@ func TestE2ERestartRefreshKeepsFocusAndSelection(t *testing.T) {
 			require.Eventually(t, func() bool { return b.truth(`asked >= 4`) }, 40*time.Second, 100*time.Millisecond)
 			stays("after four refreshes")
 			assert.True(t, b.truth(`touched.length === 0`), "%s: nothing was put into the page again", tc.page)
-			assert.True(t, b.truth(`all <= 7`), "%s: the parts do not make each other ask", tc.page)
+			assert.True(t, b.truth(fmt.Sprintf(`all <= %d`, tc.most)), "%s: the parts do not make each other ask", tc.page)
 			s.Waiting = []string{"CF"}
 			e.hub.SetRestart(s)
 			b.shows(t, ".rfull", "1 mod update waiting, this restart installs it", tc.page)

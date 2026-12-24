@@ -44,6 +44,8 @@ type restartView struct {
 	Why     string   // why the update check does not restart the server for them
 	Failed  string   // "the restart failed: exit status 1"
 
+	Controls *controls // what the person can do, nil for nothing
+
 	// Text is stem and left, and left is the part that changes with the clock: until At, or since Since. With
 	// short it is written as for an older dzo serve, "in 12m".
 	stem, left string
@@ -502,7 +504,7 @@ type restartsView struct {
 
 // restartsOf asks for the last restarts beside the status. An older dzo serve has none.
 func (s *Server) restartsOf(r *http.Request, c *apiclient.Client, backend string, st admin.Status) restartsView {
-	v := restartsView{Backend: backend, Instance: st.Instance, restartView: restartOf(st, s.now())}
+	v := restartsView{Backend: backend, Instance: st.Instance, restartView: s.lineFor(r, backend, st)}
 	if st.Restart == nil {
 		return v
 	}
@@ -541,8 +543,8 @@ func (s *Server) restartStatus(w http.ResponseWriter, r *http.Request) (backend 
 
 // restartBar is the line of the instance bar.
 func (s *Server) restartBar(w http.ResponseWriter, r *http.Request) {
-	if _, _, st, ok := s.restartStatus(w, r); ok {
-		s.render(w, "restartline", restartOf(st, s.now()))
+	if b, _, st, ok := s.restartStatus(w, r); ok {
+		s.render(w, "restartline", s.lineFor(r, b, st))
 	}
 }
 
