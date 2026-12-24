@@ -174,10 +174,9 @@ func TestASyncOfOneServerWithinAnother(t *testing.T) {
 		sc := filepath.Join(e.data, "systemctl")
 		write(t, sc, "#!/bin/sh\ncd "+e.data+"\n[ \"$2\" = enable ] || exit 0\n: > first\ni=0\nwhile [ ! -e go ] && [ $i -lt 1000 ]; do sleep 0.01; i=$((i+1)); done\n[ ! -e refuse ]\n")
 		done := make(chan Result, 1)
-		tree := e.tree()
-		go func() { res, _ := Sync(t.Context(), e.opts, tree, e.lc, false); done <- res }()
+		tree, site := e.tree(), e.lc
+		go func() { res, _ := Sync(t.Context(), e.opts, tree, site, false); done <- res }()
 		require.Eventually(t, func() bool { _, err := os.Stat(filepath.Join(e.data, "first")); return err == nil }, 10*time.Second, time.Millisecond)
-		site := e.lc
 		e.lc = instance.Lifecycle{Command: "true"}
 		_, err := e.job()
 		require.NoError(t, err)
