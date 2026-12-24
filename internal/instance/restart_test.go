@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	_ "time/tzdata" // the summer time test needs Europe/Berlin
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -39,8 +40,16 @@ func fakeSystemctl(t testing.TB, active bool) (Lifecycle, func() []string) {
 	}
 }
 
-// frozen is a clock that stands still, so that the time the commands take does not shorten the sleeps.
-func frozen() time.Time { return time.Time{} }
+// fakeClock is a clock that only its sleeps move, and a test that stands for something slow.
+type fakeClock struct{ t time.Time }
+
+func newFakeClock() *fakeClock {
+	return &fakeClock{t: time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)}
+}
+
+func (c *fakeClock) Now() time.Time                           { return c.t }
+func (c *fakeClock) Sleep(_ context.Context, d time.Duration) { c.add(d) }
+func (c *fakeClock) add(d time.Duration)                      { c.t = c.t.Add(d) }
 
 type recCommander struct {
 	cmds    []string
@@ -60,8 +69,9 @@ func (r *recCommander) Command(_ context.Context, c string) (string, error) {
 func TestRestartAnnouncesLocksKicksStopsAndStarts(t *testing.T) {
 	lc, calls := fakeSystemctl(t, true)
 	cmd := &recCommander{players: "Players on server:\n[#] [IP Address]:[Port] [Ping] [GUID] [Name]\n--------\n0   1.2.3.4:5 10 abc(OK) Bob\n(1 players in total)\n"}
-	var slept []time.Duration
-	r := Restarter{Lifecycle: lc, Dial: func(context.Context) (Commander, error) { return cmd, nil }, Sleep: func(d time.Duration) { slept = append(slept, d) }, Now: frozen}
+	clk := newFakeClock()
+	start := clk.t
+	r := Restarter{Lifecycle: lc, Dial: func(context.Context) (Commander, error) { return cmd, nil }, Sleep: clk.add, Now: clk.Now}
 	var order []string
 	err := r.Restart(t.Context(), "x", Announcement{Minutes: 3, Lock: 2, Kick: 1, Text: "MOD UPDATE", Rules: legacyRules()}, func(context.Context) error {
 		order = append(order, "between")
@@ -70,11 +80,7 @@ func TestRestartAnnouncesLocksKicksStopsAndStarts(t *testing.T) {
 	require.NoError(t, err)
 	want := []string{"say -1 MOD UPDATE in 2 minutes", "say -1 MOD UPDATE in 1 minute", "#lock", "say -1 The server is locked for the restart: no new logins", "say -1 MOD UPDATE in 30 seconds", "say -1 MOD UPDATE in 15 seconds", "say -1 MOD UPDATE in 10 seconds", "say -1 MOD UPDATE in 5 seconds", "say -1 MOD UPDATE in 4 seconds", "say -1 MOD UPDATE in 3 seconds", "say -1 MOD UPDATE in 2 seconds", "say -1 MOD UPDATE in 1 second", "players", "kick 0 MOD UPDATE", "players", "#kick -1"}
 	assert.Equal(t, strings.Join(want, "|"), strings.Join(cmd.cmds, "|"))
-	var total time.Duration
-	for _, d := range slept {
-		total += d
-	}
-	assert.Equal(t, 3*time.Minute, total)
+	assert.Equal(t, 3*time.Minute, clk.t.Sub(start))
 	got := calls()
 	require.GreaterOrEqual(t, len(got), 3)
 	require.Contains(t, got[len(got)-2], "stop")
@@ -119,7 +125,7 @@ func TestCancelledCountdownUnlocksTheServer(t *testing.T) {
 	lc, _ := fakeSystemctl(t, true)
 	cmd := &recCommander{}
 	ctx, cancel := context.WithCancel(t.Context())
-	r := Restarter{Lifecycle: lc, Dial: func(context.Context) (Commander, error) { return cmd, nil }, Sleep: func(time.Duration) { cancel() }}
+	r := Restarter{Lifecycle: lc, Dial: func(context.Context) (Commander, error) { return cmd, nil }, Sleep: func(time.Duration) { cancel() }, Now: newFakeClock().Now}
 	err := r.Restart(ctx, "x", Announcement{Minutes: 5, Lock: 5}, nil)
 	require.Error(t, err, "a cancelled restart must stop")
 	assert.Equal(t, "#unlock", cmd.cmds[len(cmd.cmds)-1])
@@ -129,7 +135,7 @@ func TestACancelMarkerEndsTheCountdown(t *testing.T) {
 	lc, calls := fakeSystemctl(t, true)
 	cmd := &recCommander{}
 	cancelled := false
-	r := Restarter{Lifecycle: lc, Dial: func(context.Context) (Commander, error) { return cmd, nil },
+	r := Restarter{Lifecycle: lc, Dial: func(context.Context) (Commander, error) { return cmd, nil }, Now: newFakeClock().Now,
 		Sleep: func(time.Duration) { cancelled = true }, Cancelled: func() bool { return cancelled }}
 	err := r.Restart(t.Context(), "x", Announcement{Minutes: 10, Lock: 5}, nil)
 	require.ErrorIs(t, err, ErrCancelled, "err")
@@ -158,7 +164,8 @@ func TestTimelineLocksSevenAndKicksThreeMinutesBeforeTheRestart(t *testing.T) {
 func TestStopCountsDownThenStopsAndStaysStopped(t *testing.T) {
 	lc, calls := fakeSystemctl(t, true)
 	cmd := &recCommander{}
-	r := Restarter{Lifecycle: lc, Dial: func(context.Context) (Commander, error) { return cmd, nil }, Sleep: func(time.Duration) {}}
+	clk := newFakeClock()
+	r := Restarter{Lifecycle: lc, Dial: func(context.Context) (Commander, error) { return cmd, nil }, Sleep: clk.add, Now: clk.Now}
 	err := r.Stop(t.Context(), "x", Announcement{Minutes: 2, Lock: 1, Kick: 1})
 	require.NoError(t, err)
 	said := strings.Join(cmd.cmds, "|")
@@ -185,7 +192,8 @@ func TestStopOfAStoppedInstanceDoesNotAnnounce(t *testing.T) {
 func TestACancelledStopSaysSoAndKeepsTheServerRunning(t *testing.T) {
 	lc, calls := fakeSystemctl(t, true)
 	cmd := &recCommander{}
-	r := Restarter{Lifecycle: lc, Dial: func(context.Context) (Commander, error) { return cmd, nil }, Sleep: func(time.Duration) {}, Cancelled: func() bool { return true }}
+	clk := newFakeClock()
+	r := Restarter{Lifecycle: lc, Dial: func(context.Context) (Commander, error) { return cmd, nil }, Sleep: clk.add, Now: clk.Now, Cancelled: func() bool { return true }}
 	err := r.Stop(t.Context(), "x", Announcement{Minutes: 5, Kick: 1})
 	require.ErrorIs(t, err, ErrCancelled, "err")
 	require.Contains(t, strings.Join(cmd.cmds, "|"), "The shutdown was cancelled", "RCon %q, systemctl %v", cmd.cmds, calls())
@@ -230,9 +238,10 @@ func TestAFailedRConCommandIsSkippedAndTheNextOneReconnects(t *testing.T) {
 	} {
 		lc, calls := fakeSystemctl(t, true)
 		f := &flakyRCon{failAt: tc.failAt}
-		var slept time.Duration
+		clk := newFakeClock()
+		start := clk.t
 		var logged []string
-		r := Restarter{Lifecycle: lc, Dial: f.dial, Sleep: func(d time.Duration) { slept += d }, Now: frozen,
+		r := Restarter{Lifecycle: lc, Dial: f.dial, Sleep: clk.add, Now: clk.Now,
 			Log: func(format string, a ...any) { logged = append(logged, fmt.Sprintf(format, a...)) }}
 		err := r.Restart(t.Context(), "x", Announcement{Minutes: 3, Lock: 2, Kick: 1, Text: "UP", Rules: legacyRules()}, nil)
 		require.NoError(t, err, "%s", tc.name)
@@ -247,7 +256,7 @@ func TestAFailedRConCommandIsSkippedAndTheNextOneReconnects(t *testing.T) {
 		require.Contains(t, all, "#lock", "%s: the countdown did not go on after the failure: %q", tc.name, f.cmds)
 		require.True(t, strings.HasSuffix(all, "#kick -1"), "%s: the countdown did not go on after the failure: %q", tc.name, f.cmds)
 		assert.Contains(t, all, "say -1 UP in 1 second", "%s: the countdown did not go on after the failure: %q", tc.name, f.cmds)
-		assert.Equal(t, 3*time.Minute, slept)
+		assert.Equal(t, 3*time.Minute, clk.t.Sub(start))
 		got := calls()
 		require.GreaterOrEqual(t, len(got), 3, "%s: systemctl calls = %q: stop, then start", tc.name, got)
 		require.Contains(t, got[len(got)-2], "stop", "%s: systemctl calls = %q: stop, then start", tc.name, got)
@@ -261,7 +270,7 @@ func TestACancelledContextStillEndsTheCountdownAfterAFailure(t *testing.T) {
 	lc, _ := fakeSystemctl(t, true)
 	ctx, cancel := context.WithCancel(t.Context())
 	f := &flakyRCon{failAt: 1}
-	r := Restarter{Lifecycle: lc, Dial: f.dial, Sleep: func(time.Duration) { cancel() }}
+	r := Restarter{Lifecycle: lc, Dial: f.dial, Sleep: func(time.Duration) { cancel() }, Now: newFakeClock().Now}
 	err := r.Restart(ctx, "x", Announcement{Minutes: 3, Lock: 2, Kick: 1}, nil)
 	require.ErrorIs(t, err, context.Canceled, "err")
 }
@@ -307,4 +316,213 @@ func TestABootingServerIsStoppedBeforeBetween(t *testing.T) {
 		return nil
 	})
 	require.NoError(t, err)
+}
+
+// timedCommander records its commands with the time left until down, and takes a while for each.
+type timedCommander struct {
+	recCommander
+	clk  *fakeClock
+	down time.Time
+	slow time.Duration
+	at   []string
+}
+
+func (c *timedCommander) Command(ctx context.Context, cmd string) (string, error) {
+	c.at = append(c.at, c.down.Sub(c.clk.t).String()+" "+cmd)
+	c.clk.add(c.slow)
+	if err := ctx.Err(); err != nil {
+		return "", err // a dead context sends nothing
+	}
+	return c.recCommander.Command(ctx, cmd)
+}
+
+// testCountdown is a countdown on a fake clock toward a time that far away.
+func testCountdown(left time.Duration) (Countdown, *timedCommander) {
+	clk := newFakeClock()
+	cmd := &timedCommander{clk: clk, down: clk.t.Add(left)}
+	return Countdown{
+		Dial: func(context.Context) (Commander, error) { return cmd, nil },
+		Now:  clk.Now, Sleep: clk.Sleep,
+	}, cmd
+}
+
+func TestCountdownEndsAtTheGivenInstant(t *testing.T) {
+	c, cmd := testCountdown(30 * mn)
+	cmd.slow = 3 * sc
+	cmd.players = "0   1.2.3.4:5 10 abc(OK) Bob\n"
+	var reached []string
+	c.Reached = func(phase string) { reached = append(reached, phase+" "+cmd.down.Sub(cmd.clk.t).String()) }
+	require.NoError(t, c.Run(t.Context(), Announcement{Minutes: 30, Lock: 7, Kick: 3, Rules: legacyRules()}, cmd.down, Progress{}))
+	assert.Equal(t, cmd.down, cmd.clk.t)
+	assert.Equal(t, []string{"locked 6m54s", "kicked 2m47s"}, reached)
+	said := strings.Join(cmd.at, "|")
+	assert.Contains(t, said, "8m0s say -1 Server restart in 5 minutes", "a slow command does not move the next one")
+	assert.Contains(t, said, "3m5s say -1 Server restart in 5 seconds")
+	assert.NotContains(t, said, "in 4 seconds", "two seconds late: skipped")
+}
+
+func TestCountdownAcrossSummerTime(t *testing.T) {
+	berlin, err := time.LoadLocation("Europe/Berlin")
+	require.NoError(t, err)
+	c, cmd := testCountdown(0)
+	start := time.Date(2027, 3, 28, 1, 50, 0, 0, berlin)
+	cmd.clk.t, cmd.down = start, start.Add(20*mn)
+	require.NoError(t, c.Run(t.Context(), Announcement{Minutes: 20}, cmd.down, Progress{}))
+	assert.Equal(t, 20*mn, cmd.clk.t.Sub(start))
+	assert.Equal(t, "03:10", cmd.clk.t.In(berlin).Format("15:04"))
+}
+
+func TestCountdownResumesWithTheTimeLeft(t *testing.T) {
+	c, cmd := testCountdown(5 * mn)
+	require.NoError(t, c.Run(t.Context(), Announcement{Minutes: 30, Lock: 7, Kick: 3, Rules: legacyRules()}, cmd.down, Progress{}))
+	want := []string{"5m0s #lock", "5m0s say -1 Server restart in 2 minutes", "4m0s say -1 Server restart in 1 minute"}
+	require.Greater(t, len(cmd.at), len(want))
+	assert.Equal(t, want, cmd.at[:len(want)])
+	assert.Equal(t, []string{"3m0s players", "3m0s #kick -1"}, cmd.at[len(cmd.at)-2:])
+	assert.Equal(t, cmd.down, cmd.clk.t)
+}
+
+func TestCountdownResumedAfterTheLock(t *testing.T) {
+	c, cmd := testCountdown(5 * mn)
+	var reached []string
+	c.Reached = func(phase string) { reached = append(reached, phase) }
+	require.NoError(t, c.Run(t.Context(), Announcement{Minutes: 30, Lock: 7, Kick: 3}, cmd.down, Progress{Locked: true}))
+	assert.NotContains(t, cmd.cmds, "#lock")
+	assert.Contains(t, cmd.cmds, "#kick -1")
+	assert.Equal(t, []string{"kicked"}, reached)
+}
+
+func TestCountdownResumedAfterTheKick(t *testing.T) {
+	c, cmd := testCountdown(2 * mn)
+	c.Reached = func(phase string) { assert.Fail(t, "nothing new was reached", phase) }
+	require.NoError(t, c.Run(t.Context(), Announcement{Minutes: 30, Lock: 7, Kick: 3}, cmd.down, Progress{Locked: true, Kicked: true}))
+	assert.Empty(t, cmd.at)
+	assert.Equal(t, cmd.down, cmd.clk.t)
+}
+
+func TestCountdownResumedAfterTheEnd(t *testing.T) {
+	c, cmd := testCountdown(-mn)
+	start := cmd.clk.t
+	require.NoError(t, c.Run(t.Context(), Announcement{Minutes: 30, Lock: 7, Kick: 3}, cmd.down, Progress{}))
+	assert.Equal(t, []string{"#lock", "players", "#kick -1"}, cmd.cmds)
+	assert.Equal(t, start, cmd.clk.t, "no time was spent")
+}
+
+func TestCountdownSaysTheFirstMessageAfterASlowLogin(t *testing.T) {
+	c, cmd := testCountdown(10 * mn)
+	c.Dial = func(context.Context) (Commander, error) {
+		cmd.clk.add(5 * sc)
+		return cmd, nil
+	}
+	require.NoError(t, c.Run(t.Context(), Announcement{Minutes: 10}, cmd.down, Progress{}))
+	require.NotEmpty(t, cmd.at)
+	assert.Equal(t, "9m55s say -1 Server restart in 10 minutes", cmd.at[0])
+	assert.Equal(t, "9m0s say -1 Server restart in 9 minutes", cmd.at[1])
+}
+
+func TestCancelIsNoticedWithinASecond(t *testing.T) {
+	c, cmd := testCountdown(30 * mn)
+	start := cmd.clk.t
+	c.Poll = func() error {
+		if cmd.clk.t.Sub(start) >= 5*sc {
+			return ErrCancelled
+		}
+		return nil
+	}
+	require.ErrorIs(t, c.Run(t.Context(), Announcement{Minutes: 30, Lock: 7, Kick: 3}, cmd.down, Progress{}), ErrCancelled)
+	assert.LessOrEqual(t, cmd.clk.t.Sub(start), 6*sc)
+	assert.Equal(t, []string{"say -1 Server restart in 27 minutes", "say -1 The restart was cancelled", "#unlock"}, cmd.cmds)
+}
+
+func TestACancelBeforeAResumeKicksNobody(t *testing.T) {
+	for name, dialErr := range map[string]error{"reachable": nil, "unreachable at first": errors.New("refused")} {
+		t.Run(name, func(t *testing.T) {
+			c, cmd := testCountdown(-mn) // everything is overdue
+			c.Dial = func(context.Context) (Commander, error) {
+				err := dialErr
+				dialErr = nil
+				if err != nil {
+					return nil, err
+				}
+				return cmd, nil
+			}
+			c.Poll = func() error { return ErrCancelled }
+			require.ErrorIs(t, c.Run(t.Context(), Announcement{Minutes: 30, Lock: 7, Kick: 3}, cmd.down, Progress{Locked: true}), ErrCancelled)
+			assert.Equal(t, []string{"say -1 The restart was cancelled", "#unlock"}, cmd.cmds)
+		})
+	}
+}
+
+func TestTakeoverLeavesTheLock(t *testing.T) {
+	c, cmd := testCountdown(10 * mn)
+	stop := errors.New("stop")
+	locked := false
+	c.Reached = func(string) { locked = true }
+	c.Poll = func() error {
+		if locked {
+			return stop
+		}
+		return nil
+	}
+	require.ErrorIs(t, c.Run(t.Context(), Announcement{Minutes: 10, Lock: 7, Kick: 3, Rules: legacyRules()}, cmd.down, Progress{}), stop)
+	assert.Equal(t, "#lock", cmd.cmds[len(cmd.cmds)-1], "no unlock and no word after the takeover: %q", cmd.cmds)
+}
+
+func TestShutdownUnlocks(t *testing.T) {
+	c, cmd := testCountdown(10 * mn)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	c.Sleep = func(_ context.Context, d time.Duration) {
+		cmd.clk.add(d)
+		if cmd.down.Sub(cmd.clk.t) < 6*mn {
+			cancel()
+		}
+	}
+	err := c.Run(ctx, Announcement{Minutes: 10, Lock: 7, Kick: 3}, cmd.down, Progress{})
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Contains(t, cmd.cmds, "#lock")
+	assert.Equal(t, "#unlock", cmd.cmds[len(cmd.cmds)-1], "sent with a live context")
+}
+
+func TestShutdownDuringACommandUnlocks(t *testing.T) {
+	c, cmd := testCountdown(10 * mn)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	c.Reached = func(string) { cancel() } // right after the lock, between two commands
+	err := c.Run(ctx, Announcement{Minutes: 10, Lock: 10, Kick: 3, Rules: legacyRules()}, cmd.down, Progress{})
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, []string{"say -1 Server restart in 7 minutes", "#lock", "#unlock"}, cmd.cmds)
+}
+
+func TestTheDefaultSleepEndsWithTheContext(t *testing.T) {
+	c, cmd := testCountdown(10 * mn)
+	ctx, cancel := context.WithCancel(t.Context())
+	c.Now, c.Sleep = nil, nil
+	said := make(chan struct{}, 8)
+	c.Notify = func(context.Context, string, string, string, int) error { said <- struct{}{}; return nil }
+	done := make(chan error, 1)
+	go func() { done <- c.Run(ctx, Announcement{Minutes: 10}, time.Now().Add(10*mn), Progress{}) }()
+	<-said
+	cancel()
+	require.ErrorIs(t, <-done, context.Canceled)
+	assert.Equal(t, []string{"#unlock"}, cmd.cmds)
+}
+
+func TestUnreachableAtTheStart(t *testing.T) {
+	c, cmd := testCountdown(10 * mn)
+	start := cmd.clk.t
+	refused := errors.New("connection refused")
+	c.Dial = func(context.Context) (Commander, error) { return nil, refused }
+	err := c.Run(t.Context(), Announcement{Minutes: 10}, cmd.down, Progress{})
+	require.ErrorIs(t, err, ErrUnreachable)
+	require.ErrorIs(t, err, refused, "the reason is kept")
+	assert.Equal(t, start, cmd.clk.t, "at once")
+}
+
+func TestARestartAtOnceIgnoresAnOldCancel(t *testing.T) {
+	lc, calls := fakeSystemctl(t, true)
+	clk := newFakeClock()
+	r := Restarter{Lifecycle: lc, Dial: func(context.Context) (Commander, error) { return &recCommander{}, nil }, Now: clk.Now, Sleep: clk.add, Cancelled: func() bool { return true }}
+	require.NoError(t, r.Restart(t.Context(), "x", Announcement{}, nil), "without a countdown there is nothing to cancel")
+	assert.Contains(t, strings.Join(calls(), "\n"), "stop dzo-x.service")
 }

@@ -91,6 +91,10 @@ one is due then). The kick tries up to three passes, then kicks everyone. The co
 built-in countdown and shutdown of ``messages.xml`` (see ``messages`` in
 :doc:`configuration`).
 
+The countdown works toward a fixed time. Slow messages do not move the restart. dzo skips a message that
+is more than a second late, because its text would be wrong. ``--cancel`` ends the countdown within about
+a second, or when the RCon command that runs at that moment ends.
+
 How the countdown reaches the players is ``announce.ways`` (in ``restarts.announce`` and in ``updates.restart_announce``), a list of rules:
 
 .. code-block:: yaml

@@ -77,37 +77,22 @@ type Restarter struct {
 	// notification or expansion, through dzo-admin). nil, or an error, makes the announcement go
 	// out over RCon "say" instead.
 	Notify func(ctx context.Context, way, typ, text string, seconds int) error
-	// Now is the clock the countdown measures the time its announcements take with; time.Now when nil.
+	// Now is the clock of the countdown; time.Now when nil.
 	Now func() time.Time
 	// Sleep waits; tests replace it.
 	Sleep func(time.Duration)
 	// Log reports what happens, for the journal.
 	Log func(format string, a ...any)
-	// Cancelled, if set, is asked every minute of the countdown; true unlocks
+	// Cancelled, if set, is asked every second of the countdown; true unlocks
 	// the server and ends the restart (dzo restart --cancel).
 	Cancelled func() bool
 }
-
-// ErrCancelled is returned by a restart or stop that was cancelled during its countdown.
-var ErrCancelled = errors.New("instance: the restart was cancelled")
 
 func (r Restarter) now() time.Time {
 	if r.Now != nil {
 		return r.Now()
 	}
 	return time.Now()
-}
-
-// notifyTimeout bounds one announcement through the notification system: a slow API or mod must
-// not hold the countdown up, the text goes out over RCon instead.
-const notifyTimeout = 3 * time.Second
-
-func (r Restarter) sleep(d time.Duration) {
-	if r.Sleep != nil {
-		r.Sleep(d)
-		return
-	}
-	time.Sleep(d)
 }
 
 func (r Restarter) log(format string, a ...any) {
@@ -160,15 +145,24 @@ func (r Restarter) Stop(ctx context.Context, name string, a Announcement) error 
 
 // announceAndStop counts down to the players when RCon is reachable, then stops the unit.
 func (r Restarter) announceAndStop(ctx context.Context, name string, a Announcement) error {
-	if c, err := r.Dial(ctx); err != nil {
-		r.log("RCon unreachable (%v), stopping without announcement", err)
-	} else {
-		rd := &redialer{dial: r.Dial, c: c}
-		err := r.countdown(ctx, rd, a)
-		rd.Close()
-		if err != nil {
-			return err
+	c := Countdown{Dial: r.Dial, Notify: r.Notify, Now: r.Now, Log: r.Log}
+	if r.Sleep != nil {
+		c.Sleep = func(_ context.Context, d time.Duration) { r.Sleep(d) }
+	}
+	if r.Cancelled != nil && a.Minutes > 0 { // without a countdown there is nothing to cancel
+		c.Poll = func() error {
+			if r.Cancelled() {
+				return ErrCancelled
+			}
+			return nil
 		}
+	}
+	err := c.Run(ctx, a, r.now().Add(time.Duration(a.Minutes)*time.Minute), Progress{})
+	switch {
+	case errors.Is(err, ErrUnreachable):
+		r.log("RCon unreachable (%v), stopping without announcement", err)
+	case err != nil:
+		return err
 	}
 	return r.Lifecycle.Stop(ctx, name)
 }
@@ -202,122 +196,239 @@ func (d *redialer) Close() {
 	d.c = nil
 }
 
-// countdown announces, locks and kicks while the time runs down. RCon is a courtesy to the players,
-// so a command that fails (a timeout, a dropped connection) is logged and skipped: the next one goes
-// out on a new connection, and the restart or the stop still happens at the time asked for. The lock
-// and the kick are tried once more on the new connection. A cancelled context ends the countdown.
-func (r Restarter) countdown(ctx context.Context, c Commander, a Announcement) error {
+// Countdown announces, locks and kicks while the time runs down to a fixed instant. It keeps no
+// state of its own: a new process goes on with the same Announcement, the same instant and the
+// Progress made so far.
+//
+// RCon is a courtesy to the players, so a command that fails (a timeout, a dropped connection) is
+// logged and skipped: the next one goes out on a new connection. The lock and the kick are tried
+// once more on the new connection.
+type Countdown struct {
+	// Dial connects to the server's RCon.
+	Dial func(ctx context.Context) (Commander, error)
+	// Notify sends an announcement through the notification system of the game server (way chat,
+	// notification or expansion). nil, or an error, makes it go out over RCon "say" instead.
+	Notify func(ctx context.Context, way, typ, text string, seconds int) error
+	// Now is the clock; time.Now when nil.
+	Now func() time.Time
+	// Sleep waits for d or until ctx ends; a timer when nil.
+	Sleep func(ctx context.Context, d time.Duration)
+	// Log reports what happens.
+	Log func(format string, a ...any)
+	// Poll is asked before every step and at least once a second while the countdown waits.
+	// ErrCancelled tells the players, unlocks and ends the countdown; any other error ends it as it
+	// is (a stop takes over).
+	Poll func() error
+	// Reached is told when the server was locked ("locked") and when the players were kicked
+	// ("kicked").
+	Reached func(phase string)
+}
+
+// Progress is what an interrupted countdown already did.
+type Progress struct{ Locked, Kicked bool }
+
+var (
+	// ErrCancelled is returned by a countdown that was cancelled.
+	ErrCancelled = errors.New("instance: the restart was cancelled")
+	// ErrUnreachable is returned by a countdown that could not begin: nobody can be told.
+	ErrUnreachable = errors.New("instance: RCon is not reachable")
+)
+
+const (
+	// notifyTimeout bounds one announcement through the notification system: a slow API or mod must
+	// not hold the countdown up, the text goes out over RCon instead.
+	notifyTimeout = 3 * time.Second
+	// pollInterval is the longest the countdown sleeps without asking Poll.
+	pollInterval = time.Second
+	// lateLimit is how late an announcement may go out; later, its text would be wrong.
+	lateLimit = time.Second
+	// endTimeout bounds each command that ends a countdown early. The context may be over by then,
+	// and a shutdown does not wait for ever.
+	endTimeout = 20 * time.Second
+)
+
+// Run counts down to down, which decides: nothing the countdown does moves it. An announcement whose
+// time has passed is skipped, an overdue lock or kick is carried out at once. When ctx ends, or on a
+// cancel, the server is unlocked again.
+func (c Countdown) Run(ctx context.Context, a Announcement, down time.Time, p Progress) error {
+	// Without its monotonic reading, down is compared by the wall clock: that is the time the
+	// players were told, also when the system clock is set in between.
+	down = down.Round(0)
+	began := c.now()
+	steps := a.timeline()
+	first, err := c.Dial(ctx)
+	rd := &redialer{dial: c.Dial, c: first}
+	defer rd.Close()
+	if err != nil {
+		unreachable := fmt.Errorf("%w: %w", ErrUnreachable, err)
+		if err = c.check(ctx); err == nil {
+			return unreachable
+		}
+	}
+	// The way of the last announcement, which a cancel notice goes out by as well.
+	last := lastSaid(steps, down.Sub(began))
+	if err == nil {
+		err = c.count(ctx, rd, a, steps, began, down, p, &last)
+	}
+	cancelled := errors.Is(err, ErrCancelled)
+	shutdown := ctx.Err() != nil && errors.Is(err, ctx.Err())
+	if !cancelled && !shutdown {
+		return err // the end, or somebody else takes over
+	}
+	// It must not leave the server locked, also when ctx is over.
+	live := context.WithoutCancel(ctx)
+	bounded := func(f func(ctx context.Context) error) func() error {
+		return func() error {
+			ectx, stop := context.WithTimeout(live, endTimeout)
+			defer stop()
+			return f(ectx)
+		}
+	}
+	if cancelled {
+		notice := step{way: last.way, typ: last.typ, say: "The " + a.event() + " was cancelled", seconds: noticeSeconds}
+		c.try(live, "announcement", false, bounded(func(ctx context.Context) error { return c.deliver(ctx, rd, notice) }))
+	}
+	c.try(live, "unlock", true, bounded(func(ctx context.Context) error { return Unlock(ctx, rd) }))
+	return err
+}
+
+// lastSaid is the latest announcement that was due when left was left, or the first one.
+func lastSaid(steps []step, left time.Duration) step {
+	last := step{way: "rcon"}
+	for _, st := range steps {
+		if st.say != "" && (last.say == "" || st.left >= left) {
+			last = st
+		}
+	}
+	return last
+}
+
+// count carries out the steps, each when its time has come, and waits for down.
+func (c Countdown) count(ctx context.Context, cmd Commander, a Announcement, steps []step, began, down time.Time, p Progress, last *step) error {
+	if p.Kicked {
+		steps = nil // nobody is left to tell
+	}
 	text := strings.TrimSpace(a.Text)
 	if text == "" {
 		text = "Server " + a.event()
 	}
-	// try runs f; a failure is logged and skipped, after one more try when again is set.
-	try := func(what string, again bool, f func() error) error {
-		err := f()
-		if err != nil && again && ctx.Err() == nil {
-			r.log("RCon %s failed (%v), connecting again", what, err)
-			err = f()
-		}
-		if cerr := ctx.Err(); cerr != nil {
-			return cerr
-		}
-		if err != nil {
-			r.log("RCon %s failed (%v), skipped", what, err)
-		}
-		return nil
-	}
-	locked := false
-	// The way of the last announcement, which a cancel notice goes out by as well.
-	last := step{way: "rcon"}
-	left := time.Duration(a.Minutes) * time.Minute
-	// debt is the time the announcements, the lock and the kick took beyond what the timeline
-	// planned; the next waits are shortened by it, so the restart stays at the time asked for.
-	var debt time.Duration
-	pay := func(gap time.Duration) time.Duration {
-		take := min(gap, debt)
-		debt -= take
-		return gap - take
-	}
-	for _, st := range a.timeline() {
-		if err := r.wait(ctx, c, pay(left-st.left), &locked, a.event(), func(text string) error {
-			return r.deliver(ctx, c, step{way: last.way, typ: last.typ, say: text, seconds: noticeSeconds})
-		}); err != nil {
+	locked := p.Locked
+	for _, st := range steps {
+		due := down.Add(-st.left)
+		if err := c.wait(ctx, due); err != nil {
 			return err
 		}
-		left = st.left
-		began := r.now()
-		lock := func() error {
-			err := Lock(ctx, c)
-			if err == nil {
-				locked = true
+		// What was due when the countdown began is not late because the login to RCon took a while.
+		at := c.now()
+		if !due.After(began) {
+			at = began
+		}
+		late := at.Sub(due) > lateLimit
+		if (st.lock || st.kick) && !locked {
+			if locked = c.try(ctx, "lock", true, func() error { return Lock(ctx, cmd) }); locked {
+				c.reached("locked")
 			}
+			if err := c.check(ctx); err != nil {
+				return err
+			}
+		}
+		if st.say != "" && !late {
+			*last = st
+			c.try(ctx, "announcement", false, func() error { return c.deliver(ctx, cmd, st) })
+		}
+		if st.kick && c.try(ctx, "kick", true, func() error { return KickAll(ctx, cmd, text, 3) }) {
+			c.reached("kicked")
+		}
+	}
+	return c.wait(ctx, down)
+}
+
+// wait sleeps until t in short pieces and asks after each whether the countdown goes on, at least
+// once.
+func (c Countdown) wait(ctx context.Context, t time.Time) error {
+	for {
+		if err := c.check(ctx); err != nil {
 			return err
 		}
-		if st.lock && !locked {
-			if err := try("lock", true, lock); err != nil {
-				return err
-			}
+		d := t.Sub(c.now())
+		if d <= 0 {
+			return nil
 		}
-		if st.say != "" {
-			last = st
-			if err := try("announcement", false, func() error { return r.deliver(ctx, c, st) }); err != nil {
-				return err
-			}
-		}
-		if st.kick {
-			if !locked {
-				if err := try("lock", true, lock); err != nil {
-					return err
-				}
-			}
-			if err := try("kick", true, func() error { return KickAll(ctx, c, text, 3) }); err != nil {
-				return err
-			}
-		}
-		debt += r.now().Sub(began)
+		c.sleep(ctx, min(d, pollInterval))
 	}
-	return r.wait(ctx, c, pay(left), &locked, a.event(), func(text string) error {
-		return r.deliver(ctx, c, step{way: last.way, typ: last.typ, say: text, seconds: noticeSeconds})
-	})
+}
+
+// check reports why the countdown must end now, if it must.
+func (c Countdown) check(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if c.Poll != nil {
+		return c.Poll()
+	}
+	return nil
+}
+
+// try runs f and reports whether it worked; a failure is logged and skipped, after one more try when
+// again is set.
+func (c Countdown) try(ctx context.Context, what string, again bool, f func() error) bool {
+	err := f()
+	if err != nil && again && ctx.Err() == nil {
+		c.log("RCon %s failed (%v), connecting again", what, err)
+		err = f()
+	}
+	if err != nil && ctx.Err() == nil {
+		c.log("RCon %s failed (%v), skipped", what, err)
+	}
+	return err == nil
 }
 
 // deliver sends a step's announcement the way the step says. A way that needs the game server's
 // notification system falls back to RCon "say" when Notify is not set or fails: the players get the
 // words either way.
-func (r Restarter) deliver(ctx context.Context, c Commander, st step) error {
-	if st.way != "rcon" && st.way != "" && r.Notify != nil {
+func (c Countdown) deliver(ctx context.Context, cmd Commander, st step) error {
+	if st.way != "rcon" && st.way != "" && c.Notify != nil {
 		nctx, cancel := context.WithTimeout(ctx, notifyTimeout)
-		err := r.Notify(nctx, st.way, st.typ, st.say, st.seconds)
+		err := c.Notify(nctx, st.way, st.typ, st.say, st.seconds)
 		cancel()
 		if err == nil {
 			return nil
 		}
 		if ctx.Err() == nil {
-			r.log("announcement by %s failed (%v), using RCon say", st.way, err)
+			c.log("announcement by %s failed (%v), using RCon say", st.way, err)
 		}
 	}
-	return Announce(ctx, c, st.say)
+	return Announce(ctx, cmd, st.say)
 }
 
-// wait sleeps for d in steps of at most a minute, so that a cancelled restart ends quickly. A
-// cancelled restart unlocks the server again.
-func (r Restarter) wait(ctx context.Context, c Commander, d time.Duration, locked *bool, event string, say func(text string) error) error {
-	for d > 0 {
-		step := d
-		if step > time.Minute {
-			step = time.Minute
-		}
-		r.sleep(step)
-		d -= step
-		if err := ctx.Err(); err != nil {
-			_ = Unlock(context.Background(), c) // a cancelled restart must not leave the server locked
-			return err
-		}
-		if r.Cancelled != nil && r.Cancelled() {
-			_ = say("The " + event + " was cancelled")
-			_ = Unlock(ctx, c)
-			return ErrCancelled
-		}
+func (c Countdown) now() time.Time {
+	if c.Now != nil {
+		return c.Now()
 	}
-	return nil
+	return time.Now()
+}
+
+func (c Countdown) sleep(ctx context.Context, d time.Duration) {
+	if c.Sleep != nil {
+		c.Sleep(ctx, d)
+		return
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+	case <-ctx.Done():
+	}
+}
+
+func (c Countdown) log(format string, a ...any) {
+	if c.Log != nil {
+		c.Log(format, a...)
+	}
+}
+
+func (c Countdown) reached(phase string) {
+	if c.Reached != nil {
+		c.Reached(phase)
+	}
 }

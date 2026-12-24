@@ -143,7 +143,8 @@ type notifyCall struct {
 func countdownRestarter(t testing.TB, cmd *recCommander, notify func(context.Context, string, string, string, int) error) Restarter {
 	t.Helper()
 	lc, _ := fakeSystemctl(t, true)
-	return Restarter{Lifecycle: lc, Dial: func(context.Context) (Commander, error) { return cmd, nil }, Sleep: func(time.Duration) {}, Notify: notify}
+	clk := newFakeClock()
+	return Restarter{Lifecycle: lc, Dial: func(context.Context) (Commander, error) { return cmd, nil }, Now: clk.Now, Sleep: clk.add, Notify: notify}
 }
 
 func TestNotificationStepsGoThroughNotify(t *testing.T) {
@@ -203,14 +204,9 @@ func TestACancelNoticeUsesTheWayOfTheCountdown(t *testing.T) {
 	assert.Equal(t, "The restart was cancelled", last.text, "calls = %v", calls)
 }
 
-type fakeClock struct{ t time.Time }
-
-func (c *fakeClock) now() time.Time      { return c.t }
-func (c *fakeClock) add(d time.Duration) { c.t = c.t.Add(d) }
-
 func TestSlowNotificationsDoNotDelayTheRestart(t *testing.T) {
 	cmd := &recCommander{}
-	clk := &fakeClock{t: time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)}
+	clk := newFakeClock()
 	start := clk.t
 	r := countdownRestarter(t, cmd, func(ctx context.Context, way, typ, text string, seconds int) error {
 		dl, ok := ctx.Deadline()
@@ -219,7 +215,7 @@ func TestSlowNotificationsDoNotDelayTheRestart(t *testing.T) {
 		clk.add(5 * time.Second) // the API and the mod take their time
 		return nil
 	})
-	r.Now = clk.now
+	r.Now = clk.Now
 	r.Sleep = clk.add
 	err := r.Restart(t.Context(), "x", Announcement{Minutes: 3}, nil)
 	require.NoError(t, err)
