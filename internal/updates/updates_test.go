@@ -710,13 +710,27 @@ func TestMinRestartIntervalCountsEveryRestart(t *testing.T) {
 	assert.Equal(t, "waiting", o.Action)
 	assert.Contains(t, o.Reason, "min_restart_interval")
 
-	// without a history the old state counts
-	ev = newEnv(t, cfg)
-	ev.mod("g2")
-	require.NoError(t, State{Instances: map[string]*InstanceState{"x": {LastRestartAt: ev.now.Add(-10 * time.Minute)}}}.Save(StatePath(ev.cfg)))
-	o = ev.outcome(ev.check(true))
-	assert.Equal(t, "waiting", o.Action)
-	assert.Contains(t, o.Reason, "min_restart_interval")
+	// The restart of a dzo without a history counts until the history has one.
+	for name, h := range map[string][]jobs.Entry{
+		"none":             nil,
+		"a stop":           {entry(jobs.KindStop, jobs.ReasonManual, jobs.PhaseDone, ev.now.Add(-5*time.Minute))},
+		"a failed restart": {entry(jobs.KindRestart, jobs.ReasonScheduled, jobs.PhaseFailed, ev.now.Add(-5*time.Minute))},
+		"a restart":        {entry(jobs.KindRestart, jobs.ReasonManual, jobs.PhaseDone, ev.now.Add(-5*time.Hour))},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ev := newEnv(t, cfg)
+			ev.mod("g2")
+			ev.history["x"] = h
+			require.NoError(t, State{Instances: map[string]*InstanceState{"x": {LastRestartAt: ev.now.Add(-10 * time.Minute)}}}.Save(StatePath(ev.cfg)))
+			o := ev.outcome(ev.check(true))
+			if name == "a restart" {
+				assert.Equal(t, "launched", o.Action, "the history knows better")
+				return
+			}
+			assert.Equal(t, "waiting", o.Action)
+			assert.Contains(t, o.Reason, "min_restart_interval")
+		})
+	}
 }
 
 func TestStateIsSavedAfterEachServer(t *testing.T) {

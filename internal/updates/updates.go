@@ -56,7 +56,7 @@ type InstanceState struct {
 	LastCheck     time.Time `json:"last_check,omitzero"`
 	Pending       []string  `json:"pending,omitempty"`
 	PendingSince  time.Time `json:"pending_since,omitzero"`
-	LastRestartAt time.Time `json:"last_restart_at,omitzero"` // only read, for a server without a history
+	LastRestartAt time.Time `json:"last_restart_at,omitzero"` // only read, for a server without a restart in its history
 	Notified      string    `json:"notified,omitempty"`       // the pending set the admins were told about
 	Decision      string    `json:"decision,omitempty"`
 	DecidedAt     time.Time `json:"decided_at,omitzero"` // Decision does not know what happened after it
@@ -514,7 +514,7 @@ func (e *Engine) restart(ctx context.Context, is *InstanceState, inst *resolve.I
 		PendingSince: is.PendingSince, LastRestartAt: jobs.LastRestart(history), Now: e.now(),
 		Lead: time.Duration(countdown.Minutes) * time.Minute,
 	}
-	if len(history) == 0 {
+	if in.LastRestartAt.IsZero() {
 		in.LastRestartAt = is.LastRestartAt // of a dzo without a history
 	}
 	if inst.Updates.ApplyWithScheduledRestart && e.NextScheduledRestart != nil {
