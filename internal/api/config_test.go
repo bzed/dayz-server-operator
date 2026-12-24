@@ -142,6 +142,26 @@ func TestConfigStateOfAPerson(t *testing.T) {
 	assert.Equal(t, []string{"web:" + steamC}, f.applied)
 }
 
+// The person who applied last has a name, for operators of all servers. The others learn no more than before.
+func TestConfigStateNamesWhoApplied(t *testing.T) {
+	w := newWebEnv(t)
+	f := &fakeControl{states: map[string]jobs.State{}, config: changedConfig()}
+	f.config.Last.Actor = "web:" + steamA
+	w.srv.Control = f
+	tok := w.webToken(RoleAdmin)
+	w.login(steamA, g("alpha", RoleViewer))
+	for want, person := range map[string]string{
+		"P1": w.login(steamB, g("*", RoleOperator)), "an admin": w.login(steamC, g("*", RoleViewer), g("alpha", RoleAdmin)),
+	} {
+		code, b := w.as("GET", statePath, tok, person, "")
+		require.Equal(t, 200, code)
+		assert.Equal(t, want, configResult(t, b).Last.Actor)
+		assert.NotContains(t, string(b), steamA)
+		assert.Equal(t, want == "P1", strings.Contains(string(b), "P1"))
+	}
+	assert.Equal(t, "web:"+steamA, f.config.Last.Actor, "the state of Control stays")
+}
+
 func TestApplyRoute(t *testing.T) {
 	e, f := newControlEnv(t)
 	for name, tok := range map[string]string{

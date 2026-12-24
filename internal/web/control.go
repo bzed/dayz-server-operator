@@ -84,7 +84,8 @@ type countdownForm struct {
 	Dialog   bool
 }
 
-const notANumber = "Minutes, lock and kick must be whole numbers of minutes."
+// maxCountdown is the longest countdown that jobs.Timeline.Validate takes, in minutes.
+const maxCountdown = 1440
 
 func (f *countdownForm) prefill(t jobs.Timeline, unknown bool, whose string) {
 	f.Timeline, f.Unknown = t, unknown
@@ -107,17 +108,21 @@ func (s *Server) restartForm(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	verb := upperFirst(string(kind))
+	verb, part := upperFirst(string(kind)), r.URL.Query().Get("part")
 	f := countdownForm{Title: verb + " " + inst, Kind: verb, Stop: kind == jobs.KindStop, Dialog: true}
 	st, err := c.Status(r.Context(), inst)
 	switch {
 	case err != nil:
-		f.Err = said(inst, err)
+		f.Err = unread("the server", err)
 	case !canOn(r, inst).Control:
 		http.Error(w, "your role cannot do this", http.StatusForbidden)
 		return
 	case st.Restart == nil:
 		f.Err = "This dzo serve is too old for it."
+	}
+	if f.Err != "" && part != "" { // the open form keeps what it has
+		http.Error(w, f.Err, http.StatusBadGateway)
+		return
 	}
 	if f.Err != "" {
 		s.render(w, "countdownform", f)
@@ -126,7 +131,7 @@ func (s *Server) restartForm(w http.ResponseWriter, r *http.Request) {
 	f.Action = "/b/" + b.Name + "/i/" + inst + "/" + string(kind)
 	f.Part = "/b/" + b.Name + "/i/" + inst + "/restart/form?kind=" + string(kind) + "&part=now"
 	f.Confirm = fmt.Sprintf("%s %s now? %s", verb, inst, online(r, c, []admin.Status{st}))
-	if r.URL.Query().Get("part") == "now" {
+	if part == "now" {
 		s.render(w, "nowbutton", f)
 		return
 	}
@@ -198,12 +203,27 @@ func countdownBody(r *http.Request, stop bool) (api.CountdownBody, error) {
 	if b.Now {
 		return b, nil
 	}
-	for name, to := range map[string]**int{"minutes": &b.Minutes, "lock": &b.Lock, "kick": &b.Kick} {
-		n, err := strconv.Atoi(strings.TrimSpace(r.PostFormValue(name)))
+	fields := []struct {
+		name, label string
+		to          **int
+	}{{"minutes", "Countdown", &b.Minutes}, {"lock", "Lock", &b.Lock}, {"kick", "Kick", &b.Kick}}
+	for _, f := range fields {
+		n, err := strconv.Atoi(strings.TrimSpace(r.PostFormValue(f.name)))
 		if err != nil {
-			return b, formError(notANumber)
+			return b, formError("Countdown, Lock and Kick must be whole numbers of minutes.")
 		}
-		*to = &n
+		*f.to = &n
+	}
+	longer, most := "", 0 // the field before
+	for _, f := range fields {
+		n := **f.to
+		if n < 0 || n > maxCountdown {
+			return b, formError(fmt.Sprintf("%s must be from 0 to %d minutes, it is %d.", f.label, maxCountdown, n))
+		}
+		if longer != "" && n > most {
+			return b, formError(fmt.Sprintf("%s cannot be more than %s (%d), it is %d.", f.label, longer, most, n))
+		}
+		longer, most = f.label, n
 	}
 	if *b.Minutes == 0 {
 		verb := "Restart"
@@ -225,36 +245,61 @@ func how(b api.CountdownBody) string {
 
 // ---- the actions ----
 
-// said is what an error of the API says, as a sentence.
-func said(instance string, err error) string {
+// cause is what an error of a call says. A body that is not from the API, such as the page of a proxy, is not shown.
+func cause(err error) string {
+	var answer *apiclient.Error
+	switch {
+	case !errors.As(err, &answer):
+		return err.Error()
+	case answer.Foreign:
+		return strings.TrimSpace(fmt.Sprintf("%d %s", answer.Status, http.StatusText(answer.Status)))
+	}
+	return strings.TrimSuffix(strings.TrimSpace(answer.Message), ".")
+}
+
+// unread says why something cannot be shown.
+func unread(what string, err error) string {
+	return "The state of " + what + " cannot be read: " + cause(err) + "."
+}
+
+// failed is the flash of an action that did not go as wanted: it was refused, or it is not known what came of it.
+func failed(instance string, err error) flash {
 	var (
-		refused *apiclient.Error
-		form    formError
+		answer *apiclient.Error
+		form   formError
 	)
 	switch {
 	case errors.As(err, &form):
-		return string(form)
-	case errors.As(err, &refused):
-		text := strings.TrimSpace(refused.Message)
-		if instance == "" || !strings.HasPrefix(text, instance+" ") {
-			text = upperFirst(text)
-		}
-		return strings.TrimSuffix(text, ".") + "."
+		return flash{Text: string(form)}
+	case !errors.As(err, &answer) || answer.Foreign && (answer.Status < 400 || answer.Status >= 500):
+		return flash{Open: true, Text: "There was no answer, so the outcome is open: look at the state before you try again. (" + cause(err) + ")"}
+	case answer.Foreign:
+		return flash{Text: "It was refused: " + cause(err) + "."}
 	}
-	return "There was no answer, so the outcome is open: look at the state before you try again. (" + err.Error() + ")"
+	text := cause(err)
+	if instance == "" || !strings.HasPrefix(text, instance+" ") {
+		text = upperFirst(text)
+	}
+	return flash{Text: text + "."}
 }
 
-// did answers an action with a flash. On success it goes to the flash of the page, and the form closes; an error
-// goes where the form wants it. The page then looks at the servers again, see restart.js.
-func (s *Server) did(w http.ResponseWriter, instance, text string, err error) {
-	if err != nil {
-		w.Header().Set("HX-Trigger", "dzo:refused")
-		s.render(w, "flash", flash{Text: said(instance, err)})
-		return
+// refused answers an action that failed. The flash goes where the form wants it, and the form stays. The page then looks
+// at the servers again, see restart.js: once, or as after an action if there may have been one.
+func (s *Server) refused(w http.ResponseWriter, instance string, err error) {
+	f := failed(instance, err)
+	w.Header().Set("HX-Trigger", "dzo:refused")
+	if f.Open {
+		w.Header().Set("HX-Trigger", "dzo:acted")
 	}
+	s.render(w, "flash", f)
+}
+
+// taken answers an action that dzo serve has taken, also when it goes on with it. The flash goes to that of the page, and
+// the form closes.
+func (s *Server) taken(w http.ResponseWriter, f flash) {
 	w.Header().Set("HX-Retarget", "#flash")
 	w.Header().Set("HX-Trigger", "dzo:acted, dzo:close")
-	s.render(w, "flash", flash{OK: true, Text: text})
+	s.render(w, "flash", f)
 }
 
 // onBackend is an action on a backend: the CSRF check and the form come first.
@@ -270,7 +315,7 @@ func (s *Server) onBackend(do func(w http.ResponseWriter, r *http.Request, b *Ba
 			return
 		}
 		if err := r.ParseForm(); err != nil {
-			s.did(w, "", "", formError("The form cannot be read."))
+			s.refused(w, "", formError("The form cannot be read."))
 			return
 		}
 		do(w, r, b, s.client(b, r))
@@ -282,15 +327,15 @@ func (s *Server) onServer(do func(r *http.Request, c *apiclient.Client, inst str
 	return s.onBackend(func(w http.ResponseWriter, r *http.Request, _ *Backend, c *apiclient.Client) {
 		inst := r.PathValue("instance")
 		res, text, err := do(r, c, inst)
-		if err == nil && res.Pending {
-			text = openOutcome(inst)
+		switch {
+		case err != nil:
+			s.refused(w, inst, err)
+		case res.Pending:
+			s.taken(w, flash{Open: true, Text: "It takes long, and the outcome is open: dzo goes on with it. Look at the state of " + inst + " before you try again."})
+		default:
+			s.taken(w, flash{OK: true, Text: text})
 		}
-		s.did(w, inst, text, err)
 	})
-}
-
-func openOutcome(inst string) string {
-	return "It takes long, and the outcome is open: dzo goes on with it. Look at the state of " + inst + " in a moment."
 }
 
 func doRestart(r *http.Request, c *apiclient.Client, inst string) (res api.JobResult, text string, err error) {
@@ -329,6 +374,10 @@ func doCancel(r *http.Request, c *apiclient.Client, inst string) (api.JobResult,
 func doMaintenance(r *http.Request, c *apiclient.Client, inst string) (api.JobResult, string, error) {
 	again := r.PostFormValue("reboot") != ""
 	_, err := c.SetStartAfterReboot(r.Context(), inst, again)
+	var answer *apiclient.Error
+	if errors.As(err, &answer) && !answer.Foreign && answer.Status == http.StatusGatewayTimeout {
+		return api.JobResult{Pending: true}, "", nil // this route has no other word for it
+	}
 	if again {
 		return api.JobResult{}, inst + " starts again after a host reboot.", err
 	}
@@ -398,7 +447,7 @@ func (s *Server) stopAllPage(w http.ResponseWriter, r *http.Request) {
 	}
 	v := stopAllView{Backend: b.Name}
 	if err != nil {
-		v.Err = said("", err)
+		v.Err = unread("the servers", err)
 	}
 	for _, st := range servers {
 		callMe(infoOf(r), st.Restart)
@@ -426,21 +475,53 @@ type resultRow struct {
 	Bad, Open      bool
 }
 
-// resultsOf also returns how many servers did not take the stop.
-func resultsOf(res []api.JobResult) (out []resultRow, bad int) {
-	out = make([]resultRow, len(res))
+// stopResults is what came of a stop of all servers. How is when they go down.
+type stopResults struct {
+	How       string
+	Rows      []resultRow
+	Bad, Open int // so many of them
+}
+
+// Title claims no more than what is known.
+func (v stopResults) Title() string {
+	n := len(v.Rows)
+	switch {
+	case v.Bad > 0 && v.Open > 0:
+		return fmt.Sprintf("There was an error for %d of %d servers, and the outcome is open for %d", v.Bad, n, v.Open)
+	case v.Bad > 0:
+		return fmt.Sprintf("There was an error for %d of %d servers", v.Bad, n)
+	case v.Open > 0:
+		return fmt.Sprintf("The outcome is open for %d of %d servers", v.Open, n)
+	}
+	return "All servers stop " + v.How
+}
+
+// Others says what the servers do that are not in the title.
+func (v stopResults) Others() string {
+	switch n := len(v.Rows) - v.Bad - v.Open; {
+	case n == 0 || n == len(v.Rows):
+		return ""
+	case n == 1:
+		return "The other one stops " + v.How + "."
+	}
+	return "The others stop " + v.How + "."
+}
+
+func resultsOf(res []api.JobResult, how string) stopResults {
+	v := stopResults{How: how, Rows: make([]resultRow, len(res))}
 	for i, x := range res {
 		row := resultRow{Instance: x.Instance, Text: "the stop is sent"}
 		switch {
 		case x.Error != "":
 			row.Text, row.Bad = x.Error, true
-			bad++
+			v.Bad++
 		case x.Pending:
-			row.Text, row.Open = "the outcome is open: dzo goes on with it", true
+			row.Text, row.Open = "the outcome is open", true
+			v.Open++
 		}
-		out[i] = row
+		v.Rows[i] = row
 	}
-	return out, bad
+	return v
 }
 
 func (s *Server) stopAll(w http.ResponseWriter, r *http.Request, _ *Backend, c *apiclient.Client) {
@@ -450,27 +531,22 @@ func (s *Server) stopAll(w http.ResponseWriter, r *http.Request, _ *Backend, c *
 		res, err = c.StopAll(r.Context(), body)
 	}
 	if err != nil {
-		s.did(w, "", "", err)
+		s.refused(w, "", err)
 		return
 	}
-	rows, bad := resultsOf(res)
 	w.Header().Set("HX-Retarget", "#stopall")
 	w.Header().Set("HX-Trigger", "dzo:acted")
-	s.render(w, "stopresults", struct {
-		How  string
-		Bad  int
-		Rows []resultRow
-	}{how(body), bad, rows})
+	s.render(w, "stopresults", resultsOf(res, how(body)))
 }
 
 func (s *Server) startAll(w http.ResponseWriter, r *http.Request, _ *Backend, c *apiclient.Client) {
 	res, err := c.StartAll(r.Context())
 	if err != nil {
-		s.did(w, "", "", err)
+		s.refused(w, "", err)
 		return
 	}
 	if len(res) == 0 {
-		s.did(w, "", "Every server runs already.", nil)
+		s.taken(w, flash{OK: true, Text: "Every server runs already."})
 		return
 	}
 	starts, open, bad := 0, []string(nil), []string(nil)
@@ -479,7 +555,7 @@ func (s *Server) startAll(w http.ResponseWriter, r *http.Request, _ *Backend, c 
 		case x.Error != "":
 			bad = append(bad, x.Instance+": "+strings.TrimSuffix(x.Error, ".")+".")
 		case x.Pending:
-			open = append(open, openOutcome(x.Instance))
+			open = append(open, x.Instance)
 		default:
 			starts++
 		}
@@ -491,12 +567,10 @@ func (s *Server) startAll(w http.ResponseWriter, r *http.Request, _ *Backend, c 
 	case starts > 1:
 		parts = append(parts, fmt.Sprintf("%d servers start, one after another.", starts))
 	}
-	text := strings.Join(append(append(parts, open...), bad...), " ")
-	if len(bad) > 0 {
-		s.did(w, "", "", formError(text))
-		return
+	if len(open) > 0 {
+		parts = append(parts, "The outcome is open for "+strings.Join(open, ", ")+": dzo goes on with it.")
 	}
-	s.did(w, "", text, nil)
+	s.taken(w, flash{OK: len(open)+len(bad) == 0, Open: len(bad) == 0, Text: strings.Join(append(parts, bad...), " ")})
 }
 
 // ---- the configuration ----
@@ -527,8 +601,8 @@ func (s *Server) configNotice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	st, err := s.client(b, r).ConfigState(r.Context())
-	var refused *apiclient.Error
-	if errors.As(err, &refused) && (refused.Status == http.StatusNotFound || refused.Status == http.StatusServiceUnavailable) {
+	var answer *apiclient.Error
+	if errors.As(err, &answer) && (answer.Status == http.StatusNotFound || answer.Message == api.NoControl) {
 		err = nil // this dzo serve does not know
 	}
 	if err != nil {
@@ -546,7 +620,11 @@ func (s *Server) configNotice(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) apply(w http.ResponseWriter, r *http.Request, _ *Backend, c *apiclient.Client) {
-	s.did(w, "", "The configuration is being applied.", c.ApplyConfig(r.Context()))
+	if err := c.ApplyConfig(r.Context()); err != nil {
+		s.refused(w, "", err)
+		return
+	}
+	s.taken(w, flash{OK: true, Text: "The configuration is being applied."})
 }
 
 // controlRoutes registers the routes that restart, stop and start servers and apply the configuration.

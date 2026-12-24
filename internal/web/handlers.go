@@ -549,8 +549,10 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 
 // ---- actions ----
 
+// flash is the answer to an action. It is an error unless it is OK or Open.
 type flash struct {
 	OK   bool
+	Open bool // it is not known what came of it
 	Text string
 }
 

@@ -5,6 +5,8 @@ package apiclient_test
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -92,6 +94,7 @@ func TestControlRoundTrip(t *testing.T) {
 
 	_, err = c.Start(ctx, "alpha")
 	require.ErrorAs(t, err, &ae)
+	assert.False(t, ae.Foreign)
 	assert.Equal(t, 409, ae.Status)
 
 	res, err = c.Stop(ctx, "alpha", api.CountdownBody{Now: true, StartAfterReboot: &no})
@@ -131,4 +134,28 @@ func TestControlRoundTrip(t *testing.T) {
 	_, err = c.Restarts(ctx, "nope", 7)
 	require.ErrorAs(t, err, &ae)
 	assert.Equal(t, 404, ae.Status)
+}
+
+// Something between the client and the API can answer in its place.
+func TestErrorsThatAreNotOfTheAPI(t *testing.T) {
+	for body, want := range map[string]apiclient.Error{
+		"<html>504 Gateway Time-out</html>":   {Status: 504, Message: "<html>504 Gateway Time-out</html>", Foreign: true},
+		"":                                    {Status: 504, Foreign: true},
+		`{"message":"upstream"}`:              {Status: 504, Message: `{"message":"upstream"}`, Foreign: true},
+		`{"error":"systemd does not answer"}`: {Status: 504, Message: "systemd does not answer"},
+	} {
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusGatewayTimeout)
+			_, _ = w.Write([]byte(body))
+		}))
+		c := apiclient.New(ts.URL, "x")
+		_, get := c.ConfigState(t.Context())
+		_, post := c.Start(t.Context(), "alpha")
+		ts.Close()
+		for _, err := range []error{get, post} {
+			var ae *apiclient.Error
+			require.ErrorAs(t, err, &ae)
+			assert.Equal(t, want, *ae)
+		}
+	}
 }

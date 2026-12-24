@@ -781,8 +781,11 @@ func TestStopFormOffersTheRebootOption(t *testing.T) {
 func TestRestartFormErrors(t *testing.T) {
 	e, d := doerEnv(t, api.RoleOperator)
 	for _, tc := range []struct{ minutes, lock, kick, text, want string }{
-		{"5", "9", "1", "", "1440 &gt;= minutes &gt;= lock &gt;= kick &gt;= 0"},
-		{"5", "", "1", "", "whole numbers"},
+		{"5", "9", "1", "", "Lock cannot be more than Countdown (5), it is 9."},
+		{"5", "2", "3", "", "Kick cannot be more than Lock (2), it is 3."},
+		{"1441", "2", "1", "", "Countdown must be from 0 to 1440 minutes, it is 1441."},
+		{"5", "2", "-1", "", "Kick must be from 0 to 1440 minutes, it is -1."},
+		{"5", "", "1", "", "Countdown, Lock and Kick must be whole numbers of minutes."},
 		{"five", "2", "1", "", "whole numbers"},
 		{"0", "0", "0", "", "use Restart now"},
 		{"5", "2", "1", strings.Repeat("ä", 201), "at most 400"},
@@ -795,6 +798,8 @@ func TestRestartFormErrors(t *testing.T) {
 		assert.NotContains(t, hdr.Get("HX-Trigger"), "dzo:close")
 	}
 	assert.Empty(t, d.asked())
+	require.NoError(t, jobs.Timeline{Minutes: maxCountdown}.Validate())
+	require.Error(t, jobs.Timeline{Minutes: maxCountdown + 1}.Validate(), "the limit of the form is that of a job")
 
 	d.set(func(d *doer) {
 		d.launch = func(jobs.Request) error {
@@ -813,46 +818,143 @@ func TestRestartFormErrors(t *testing.T) {
 	assert.Equal(t, "dzo:acted, dzo:close", hdr.Get("HX-Trigger"))
 }
 
+// between puts something between dzo web and the API: it answers what answer writes, and lets through what answer
+// returns false for.
+func (e *env) between(answer func(w http.ResponseWriter, r *http.Request) bool) {
+	e.t.Helper()
+	e.get("/")
+	rest := e.toAPI()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !answer(w, r) {
+			rest.ServeHTTP(w, r)
+		}
+	}))
+	e.t.Cleanup(ts.Close)
+	e.srv.backend("main").Client.Base = ts.URL
+}
+
+func answerWith(code int, contentType, body string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", contentType)
+		w.WriteHeader(code)
+		_, _ = w.Write([]byte(body))
+	}
+}
+
+const gatewayPage = "<html><head><title>504 Gateway Time-out</title></head></html>"
+
 // An outcome that is open is told as that, neither as done nor as failed.
 func TestRestartWithAnOpenOutcome(t *testing.T) {
 	e, _ := doerEnv(t, api.RoleAdmin)
-	e.get("/")
-	rest := e.toAPI()
-	var cut atomic.Bool
-	between := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	var now atomic.Value // of http.HandlerFunc
+	e.between(func(w http.ResponseWriter, r *http.Request) bool {
 		if r.Method == http.MethodGet {
-			rest.ServeHTTP(w, r)
-			return
+			return false
 		}
-		if cut.Load() {
-			panic(http.ErrAbortHandler)
-		}
-		w.Header().Set("Content-Type", "application/json")
-		if r.URL.Path == "/api/v1/instances/stop" {
-			_, _ = w.Write([]byte(`[{"instance":"alpha","pending":true},{"instance":"beta"}]`))
-			return
-		}
-		w.WriteHeader(http.StatusAccepted)
-		_, _ = w.Write([]byte(`{"instance":"alpha","pending":true}`))
-	}))
-	t.Cleanup(between.Close)
-	e.srv.backend("main").Client.Base = between.URL
+		now.Load().(http.HandlerFunc)(w, r)
+		return true
+	})
 	form := url.Values{"minutes": {"5"}, "lock": {"2"}, "kick": {"1"}, "id": {"x"}}
-	for _, what := range []string{"/restart", "/stop", "/start", "/job/cancel"} {
-		cut.Store(false)
-		_, body := e.post("/b/main/i/alpha"+what, form, nil)
-		assert.Contains(t, body, "flash ok", what)
-		assert.Contains(t, strip(body), "outcome is open", what)
-		cut.Store(true)
-		_, body = e.post("/b/main/i/alpha"+what, form, nil)
-		assert.Contains(t, body, "flash err", what)
-		assert.Contains(t, strip(body), "outcome is open", what)
+	const isOpen, isError = `class="flash open"`, `class="flash err"`
+	const asJSON = "application/json"
+	one := []string{"/i/alpha/restart", "/i/alpha/stop", "/i/alpha/start", "/i/alpha/job/cancel"}
+	all := append([]string{"/i/alpha/maintenance", "/stop-all", "/start-all", "/apply"}, one...)
+	for name, tc := range map[string]struct {
+		answer            http.HandlerFunc
+		on                []string
+		class, text, does string
+	}{
+		"pending":                   {answerWith(202, asJSON, `{"instance":"alpha","pending":true}`), one, isOpen, "the outcome is open: dzo goes on with it", "dzo:acted, dzo:close"},
+		"pending mark":              {answerWith(504, asJSON, `{"error":"it takes long, look at the state of the server later"}`), all[:1], isOpen, "the outcome is open: dzo goes on with it", "dzo:acted, dzo:close"},
+		"no answer":                 {func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, all, isOpen, "There was no answer, so the outcome is open", "dzo:acted"},
+		"gateway":                   {answerWith(504, "text/html", gatewayPage), all, isOpen, "so the outcome is open: look at the state before you try again. (504 Gateway Timeout)", "dzo:acted"},
+		"gateway without a body":    {answerWith(502, "text/plain", ""), all, isOpen, "(502 Bad Gateway)", "dzo:acted"},
+		"refused by the gateway":    {answerWith(413, "text/html", "<html>too large</html>"), all, isError, "It was refused: 413 Request Entity Too Large.", "dzo:refused"},
+		"refused by the API":        {answerWith(503, asJSON, `{"error":"dzo serve is shutting down"}`), all, isError, "Dzo serve is shutting down.", "dzo:refused"},
+		"systemd does not answer":   {answerWith(504, asJSON, `{"error":"systemd-run: deadline"}`), one, isError, "Systemd-run: deadline.", "dzo:refused"},
+		"an answer that is no JSON": {answerWith(200, "text/html", "<html>hello</html>"), all, isOpen, "outcome is open", "dzo:acted"},
+	} {
+		now.Store(tc.answer)
+		for _, what := range tc.on {
+			if what == "/apply" && name == "an answer that is no JSON" {
+				continue // it reads no body
+			}
+			code, body, hdr := e.postAnswer("/b/main"+what, form)
+			assert.Equal(t, 200, code, "%s: %s", name, what)
+			assert.Contains(t, body, tc.class, "%s: %s", name, what)
+			assert.Contains(t, strip(body), tc.text, "%s: %s", name, what)
+			assert.NotContains(t, body, "html&gt;", "%s: %s", name, what)
+			assert.Equal(t, tc.does, hdr.Get("HX-Trigger"), "%s: %s", name, what)
+			assert.Equal(t, strings.Contains(tc.does, "close"), hdr.Get("HX-Retarget") == "#flash", "%s: %s: only what is done with the form leaves it", name, what)
+		}
 	}
-	cut.Store(false)
-	_, body := e.post("/b/main/stop-all", form, nil)
-	assert.Contains(t, strip(body), "All servers stop in 5 min")
-	assert.Contains(t, strip(body), "alpha the outcome is open")
-	assert.Equal(t, 1, strings.Count(body, "fa-check"), "an open outcome is no success")
+
+	const done, open, bad = `{"instance":"a"}`, `{"instance":"b","pending":true}`, `{"instance":"c","error":"no disk"}`
+	for _, tc := range []struct {
+		results        []string
+		heading, after string
+		checks         int
+	}{
+		{[]string{done, done}, "All servers stop in 5 min", "The list above", 2},
+		{[]string{open, open}, "The outcome is open for 2 of 2 servers", "dzo goes on with it. Look at the list above before you try again.", 0},
+		{[]string{done, open, open, done}, "The outcome is open for 2 of 4 servers", "The others stop in 5 min.", 2},
+		{[]string{done, bad}, "There was an error for 1 of 2 servers", "The other one stops in 5 min.", 1},
+		{[]string{bad, bad}, "There was an error for 2 of 2 servers", "The list above", 0},
+		{[]string{done, bad, open, open, done}, "There was an error for 1 of 5 servers, and the outcome is open for 2", "The others stop in 5 min.", 2},
+		{[]string{bad, open}, "There was an error for 1 of 2 servers, and the outcome is open for 1", "dzo goes on with it.", 0},
+	} {
+		now.Store(answerWith(200, asJSON, "["+strings.Join(tc.results, ",")+"]"))
+		_, body, _ := e.postAnswer("/b/main/stop-all", form)
+		text := strip(body)
+		assert.True(t, strings.HasPrefix(text, tc.heading+" "), "%v: %s", tc.results, text)
+		assert.Contains(t, text, tc.after, "%v", tc.results)
+		assert.Equal(t, tc.checks, strings.Count(body, "fa-check"), "%v: an open outcome is no success", tc.results)
+		assert.Equal(t, tc.checks > 0, strings.Contains(text, "in 5 min"), "%v: %s", tc.results, text)
+	}
+	for _, tc := range []struct{ results, class, text string }{
+		{done + "," + open, isOpen, "1 server starts. The outcome is open for b: dzo goes on with it."},
+		{open + "," + bad, isError, "The outcome is open for b: dzo goes on with it. c: no disk."},
+	} {
+		now.Store(answerWith(200, asJSON, "["+tc.results+"]"))
+		_, body, hdr := e.postAnswer("/b/main/start-all", nil)
+		assert.Contains(t, body, tc.class, tc.results)
+		assert.Contains(t, strip(body), tc.text)
+		assert.Contains(t, hdr.Get("HX-Trigger"), "dzo:acted", "the page looks at what the others do")
+	}
+}
+
+// Who only looked changed nothing: that it failed says nothing about an outcome.
+func TestFailedReadsAreNoOutcome(t *testing.T) {
+	e, _ := doerEnv(t, api.RoleAdmin)
+	var now atomic.Value // of http.HandlerFunc
+	e.between(func(w http.ResponseWriter, r *http.Request) bool {
+		now.Load().(http.HandlerFunc)(w, r)
+		return true
+	})
+	for name, tc := range map[string]struct {
+		answer http.HandlerFunc
+		why    string
+	}{
+		"no answer": {func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, "cannot be read: Get "},
+		"gateway":   {answerWith(504, "text/html", gatewayPage), "cannot be read: 504 Gateway Timeout."},
+		"API":       {answerWith(503, "application/json", `{"error":"dzo serve is shutting down"}`), "cannot be read: dzo serve is shutting down."},
+	} {
+		now.Store(tc.answer)
+		for path, what := range map[string]string{restartForm: "The state of the server ", stopForm: "The state of the server ", "/b/main/stop-all": "The state of the servers "} {
+			code, body, _ := e.get(path)
+			assert.Equal(t, 200, code, "%s: %s", name, path)
+			assert.Contains(t, body, `class="flash err"`, "%s: %s", name, path)
+			assert.Contains(t, strip(body), what+tc.why, "%s: %s", name, path)
+			assert.NotContains(t, body, "outcome", "%s: %s", name, path)
+			assert.NotContains(t, body, "html&gt;", "%s: %s", name, path)
+			assert.NotContains(t, body, "hx-post=\"/b/", "%s: %s", name, path)
+		}
+		for _, part := range []string{restartForm + "&part=now", stopForm + "&part=now", "/b/main/stop-all?part=now", "/b/main/stop-all?part=servers"} {
+			code, body, _ := e.get(part)
+			assert.Equal(t, 502, code, "%s: %s: an open form keeps what it has", name, part)
+			assert.NotContains(t, body, "<h2", "%s: %s", name, part)
+		}
+	}
 }
 
 func TestStopAllListsEveryServer(t *testing.T) {
@@ -904,7 +1006,7 @@ func TestStopAllListsEveryServer(t *testing.T) {
 	_, body, hdr := e.postAnswer("/b/main/stop-all", url.Values{"minutes": {"10"}, "lock": {"5"}, "kick": {"1"}, "text": {"Bye"}, "reboot": {"1"}})
 	assert.Equal(t, "#stopall", hdr.Get("HX-Retarget"))
 	text := strip(body)
-	assert.Contains(t, text, "1 of 5 servers did not take the stop") // no claim that all of them stop
+	assert.Contains(t, text, "There was an error for 1 of 5 servers") // no claim that all of them stop
 	assert.NotContains(t, text, "All servers stop")
 	assert.Contains(t, text, "alpha the stop is sent")
 	assert.Contains(t, text, "gamma &lt;b&gt;no&lt;/b&gt; disk")
@@ -1213,8 +1315,18 @@ func TestApplyNotice(t *testing.T) {
 	d.set(func(d *doer) { d.configErr = errors.New("away") })
 	code, _, _ := e.get("/b/main/config")
 	assert.Equal(t, 502, code)
+	d.set(func(d *doer) { d.configErr = context.Canceled }) // it stops: a 503 too
+	code, _, _ = e.get("/b/main/config")
+	assert.Equal(t, 502, code)
+	d.set(func(d *doer) { d.configErr = nil })
 	code, _, _ = e.get("/b/nope/config")
 	assert.Equal(t, 404, code)
+	e.between(func(w http.ResponseWriter, r *http.Request) bool {
+		answerWith(503, "text/html", "<html>away</html>")(w, r)
+		return true
+	})
+	code, _, _ = e.get("/b/main/config")
+	assert.Equal(t, 502, code, "a proxy")
 }
 
 func TestTextIsSentLiterally(t *testing.T) {

@@ -73,7 +73,7 @@
     <div id="cd-err" role="alert"></div>
     <div class="btns">
       <button><i class="fa fa-{{if .Stop}}stop{{else}}refresh{{end}}" aria-hidden="true"></i>{{.Kind}}</button>
-      <span class="cdnow" hx-get="{{.Part}}" hx-trigger="every 15s" data-live>{{template "nowbutton" .}}</span>
+      <span class="cdnow" hx-get="{{.Part}}" hx-trigger="every 15s, dzo:look" data-live>{{template "nowbutton" .}}</span>
       {{if .Dialog}}<button type="button" class="quiet" data-dialog-close>Close</button>{{end}}
     </div>
   </fieldset>
@@ -81,7 +81,7 @@
 </form>{{end}}{{end}}
 
 {{/* Its question names who is online, so an open form fetches it again. */}}
-{{define "nowbutton"}}<button class="danger" name="now" value="1" formnovalidate data-confirm="{{.Confirm}}">{{.Kind}} now</button>{{end}}
+{{define "nowbutton"}}<button class="danger" name="now" value="1" formnovalidate data-confirm="{{.Confirm}}">{{.Kind}} now</button> <span class="rstale">The list of players online is not current.</span>{{end}}
 
 {{/* All servers at once. */}}
 {{define "stopall"}}{{template "head" .}}
@@ -107,8 +107,8 @@
   </tbody>
 </table>{{end}}
 
-{{define "stopresults"}}<h2 tabindex="-1" data-focus>{{if .Bad}}{{.Bad}} of {{len .Rows}} servers did not take the stop{{else}}All servers stop {{.How}}{{end}}</h2>
-<p>{{if and .Bad (lt .Bad (len .Rows))}}The others stop {{.How}}. {{end}}The list above goes on to show what they do.</p>
+{{define "stopresults"}}<h2 tabindex="-1" data-focus>{{.Title}}</h2>
+<p>{{with .Others}}{{.}} {{end}}{{if .Open}}Where the outcome is open, dzo goes on with it. Look at the list above before you try again.{{else}}The list above goes on to show what they do.{{end}}</p>
 <ul class="results">{{range .Rows}}
   <li{{if .Bad}} class="bad"{{end}}><i class="fa fa-{{if .Bad}}exclamation-triangle{{else if .Open}}clock-o{{else}}check{{end}}" aria-hidden="true"></i><strong>{{.Instance}}</strong> {{.Text}}</li>{{end}}
 </ul>{{end}}

@@ -615,7 +615,7 @@ and apply it.
 
    {
      "changed": ["dzo-restart-chernarus.timer", "instances/chernarus/instance.yaml"],
-     "last": {"time": "2026-12-24T18:48:00+01:00", "ok": true, "output": "units are up to date\n", "actor": "web:76561198000000000"},
+     "last": {"time": "2026-12-24T18:48:00+01:00", "ok": true, "output": "units are up to date\n", "actor": "anna"},
      "announce": {"minutes": 30, "lock": 10, "kick": 3, "text": "Scheduled restart"}
    }
 
@@ -666,6 +666,9 @@ What you see depends on your role:
   the errors of that instance. In place of all other errors there is the text ``the configuration has an error, ask an admin``.
 * ``output``, the name in ``actor`` and the text in ``announce`` are for an ``operator`` or ``admin`` on ``*``. For others, ``actor``
   is ``an admin``.
+
+A person who used the web interface has their name in ``actor``, as in the state of the restarts (:ref:`restart-state`).
+A person without a name stays ``<token name>:<Steam ID>``.
 
 ``POST /config/apply`` runs ``dzo units sync`` as the systemd unit ``dzo-apply@site.service``. It has no body and needs
 ``config.apply`` (``admin`` on ``*``). It writes the units and the timers, and ``dzo serve`` reads the site again. It does not

@@ -158,11 +158,14 @@
   }
   function look() { document.querySelectorAll('[data-live]').forEach(function (el) { htmx.trigger(el, 'dzo:look'); }); }
   document.addEventListener('dzo:refused', look);
+  function lookLater() {
+    setTimeout(look, settles + 50);
+    setTimeout(look, 2.5 * settles);
+  }
   document.addEventListener('dzo:acted', function (e) {
     var group = e.target.closest && e.target.closest('.rctl');
     if (group) { group.dzoHeld = Date.now() + settles; }
-    setTimeout(look, settles + 50);
-    setTimeout(look, 2.5 * settles);
+    lookLater();
   });
 
   // focusOn puts the focus back on what had it, else on its group: the button can be gone, or another one is there now.
@@ -179,14 +182,16 @@
     if (group && nowhere() && !(dialog && dialog.open)) { focusOn(el.matches('form') ? el.querySelector('button') : el, group.id); }
   });
 
-  // The answers in #flash go away by themselves. They lie over the page.
+  // The answers in #flash go away by themselves. They lie over the page. What did not simply work stays longer.
   var gone = 0;
+  function goesAway(box) {
+    clearTimeout(gone);
+    gone = setTimeout(function () { box.textContent = ''; }, box.querySelector('.ok') ? 8000 : 30000);
+  }
   document.addEventListener('htmx:afterSwap', function (e) {
     if (e.detail.target.id !== 'flash') { return; }
     clearTimeout(gone);
-    var box = e.detail.target;
-    if (!e.detail.requestConfig.elt.closest('.rctl, .cdform')) { return; }
-    gone = setTimeout(function () { box.textContent = ''; }, box.querySelector('.err') ? 30000 : 8000);
+    if (e.detail.requestConfig.elt.closest('.rctl, .cdform')) { goesAway(e.detail.target); }
   });
 
   // ---- the form of a restart or a stop ----
@@ -241,18 +246,23 @@
     }
     if (field && field.isConnected && nowhere()) { field.focus(); }
   });
-  // htmx shows no answer that is an error, and a connection that breaks gives none.
+  // htmx shows no answer that is an error, and a connection that breaks gives none. After a request that only reads,
+  // nothing has happened. After another one that is not known, unless dzo web refused it.
   function noAnswer(e) {
     var el = e.detail.elt, form = el.closest('.cdform');
     if (live(e) || !(form || el.closest('.rctl'))) { return; }
     var box = form && !(dialog && dialog.contains(form) && !dialog.open) ? form.querySelector('#cd-err') : document.getElementById('flash');
     if (!box) { return; }
+    var status = e.detail.xhr.status, reads = e.detail.requestConfig.verb === 'get', open = !reads && !(status >= 400 && status < 500);
     var p = document.createElement('div');
-    p.className = 'flash err';
+    p.className = 'flash ' + (open ? 'open' : 'err');
     p.setAttribute('role', 'status');
-    p.textContent = e.detail.xhr.status === 403 ? 'It was refused. Load the page again.' : 'There was no answer, so the outcome is open: look at the state before you try again.';
+    p.textContent = open ? 'There was no answer, so the outcome is open: look at the state before you try again.' :
+      status >= 400 && status < 500 ? 'It was refused. Load the page again.' : 'The state of the server cannot be read.';
     box.replaceChildren(p);
+    if (box.id === 'flash') { goesAway(box); }
     look();
+    if (open) { lookLater(); }
   }
   document.addEventListener('htmx:sendError', noAnswer);
   document.addEventListener('htmx:responseError', noAnswer);

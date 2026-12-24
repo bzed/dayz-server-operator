@@ -88,6 +88,9 @@ func (c *Client) ForPoll() *Client {
 type Error struct {
 	Status  int
 	Message string
+	// Foreign means that the body is not an error of the API: something in between answered, as a reverse proxy does
+	// when dzo serve is away or slow. Message is the body then.
+	Foreign bool
 }
 
 func (e *Error) Error() string { return fmt.Sprintf("api: %d %s", e.Status, e.Message) }
@@ -148,7 +151,7 @@ func apiErr(status int, b []byte) error {
 		Error string `json:"error"`
 	}
 	if json.Unmarshal(b, &e) != nil || e.Error == "" {
-		e.Error = strings.TrimSpace(string(b))
+		return &Error{Status: status, Message: strings.TrimSpace(string(b)), Foreign: true}
 	}
 	return &Error{Status: status, Message: e.Error}
 }

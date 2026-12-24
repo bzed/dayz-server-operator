@@ -48,7 +48,7 @@
 </body>
 </html>
 {{end}}
-{{define "flash"}}<div class="flash {{if .OK}}ok{{else}}err{{end}}" role="status">{{.Text}}</div>{{end}}
+{{define "flash"}}<div class="flash {{if .OK}}ok{{else if .Open}}open{{else}}err{{end}}" role="status">{{.Text}}</div>{{end}}
 {{define "instbar"}}<div class="instbar">
   <div class="instid"><strong>{{.Instance}}</strong> <span class="mute">{{.Backend}}</span>{{template "facts" .}}<span class="conn">connection lost, retrying</span></div>
   <div id="restartbar" class="restartbar" hx-get="/b/{{.Backend}}/i/{{.Instance}}/restart/bar" hx-trigger="dzo:restart from:body, every 15s, dzo:look, visibilitychange from:document" data-live>{{with .Restart}}{{template "restartline" .}}{{end}}</div>

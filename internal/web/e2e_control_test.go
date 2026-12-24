@@ -6,10 +6,13 @@
 package web
 
 import (
+	"net/http"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/chromedp"
 	"github.com/chromedp/chromedp/kb"
 	"github.com/stretchr/testify/assert"
@@ -91,7 +94,7 @@ func TestE2ERestartAndCancel(t *testing.T) {
 	b.run(t, chromedp.Evaluate(`document.activeElement.select()`, nil))
 	b.key(t, "5")
 	b.key(t, kb.Enter)
-	b.shows(t, "#cd-err", "minutes >= lock", "a lock before the countdown is refused beside the fields")
+	b.shows(t, "#cd-err", "Lock cannot be more than Countdown (5), it is 7.", "a lock before the countdown is refused beside the fields")
 	require.True(t, b.truth(`document.querySelector('#ctl input[name=minutes]').value === '5' && document.querySelector('#ctl input[name=text]').value === 'Back "soon"'`), "what was typed stays")
 	b.focusOn(t, `#ctl input[name=minutes]`, "after the refusal")
 	b.key(t, kb.Tab)
@@ -144,6 +147,91 @@ func TestE2ERestartNowAsks(t *testing.T) {
 	require.Len(t, got, 1)
 	assert.Equal(t, jobs.Timeline{}, got[0].Timeline)
 	assert.True(t, got[0].StartAfterReboot)
+}
+
+// offline breaks the connection between the browser and dzo web, or repairs it.
+func (b *browser) offline(t *testing.T, yes bool) {
+	t.Helper()
+	b.expect("ERR_INTERNET_DISCONNECTED")
+	b.expect("htmx:sendError")
+	b.expect("htmx:afterRequest") // htmx logs it as an error when the connection breaks
+	b.run(t, network.Enable(), network.EmulateNetworkConditions(yes, 0, -1, -1))
+}
+
+const unanswered = "There was no answer, so the outcome is open"
+
+// Without an answer to a form nobody knows what came of it. The form stays and can be sent again.
+func TestE2EFormWithoutAnAnswer(t *testing.T) {
+	t.Parallel()
+	e, d := controlE2E(t)
+	b := newBrowser(t)
+	b.ready(t, e, "/", "#restart-alpha")
+	b.offline(t, true)
+	b.run(t, chromedp.Click("#restart-alpha", chromedp.ByQuery))
+	b.shows(t, "#flash .err", "The state of the server cannot be read.", "a form that does not open")
+	b.offline(t, false)
+	b.clickUntil(t, "#restart-alpha", func() bool { return b.truth(`document.querySelector('#ctl').open`) })
+	b.run(t, chromedp.WaitVisible("#ctl form", chromedp.ByQuery), chromedp.SetValue("#ctl input[name=text]", "half a mess", chromedp.ByQuery))
+	b.offline(t, true)
+	b.run(t, chromedp.Click("#ctl .btns button", chromedp.ByQuery))
+	b.shows(t, "#cd-err .open", unanswered, "the form")
+	require.True(t, b.truth(`document.querySelector('#ctl').open && !document.querySelector('#ctl fieldset').disabled && document.querySelector('#ctl input[name=text]').value === 'half a mess'`))
+	require.Empty(t, d.asked())
+	b.offline(t, false)
+	b.run(t, chromedp.Click("#ctl .btns button", chromedp.ByQuery))
+	b.shows(t, "#flash .ok", "alpha restarts in 30 min", "sent again")
+	require.Len(t, d.asked(), 1)
+}
+
+func TestE2ECancelWithoutAnAnswer(t *testing.T) {
+	t.Parallel()
+	e, d := controlE2E(t)
+	e.hub.SetRestart(inMinutes(12))
+	b := newBrowser(t)
+	b.ready(t, e, "/", "#ctl-alpha form button")
+	b.offline(t, true)
+	b.run(t, chromedp.Click("#ctl-alpha form button", chromedp.ByQuery))
+	b.shows(t, "#flash .open", unanswered, "Cancel")
+	require.False(t, b.disabled("#ctl-alpha form button"))
+	b.focusOn(t, "#ctl-alpha form button", "it can be sent again")
+	require.Never(t, func() bool { return b.count("#flash .open") == 0 }, 9*time.Second, 500*time.Millisecond, "it stays longer than a success")
+	b.offline(t, false)
+	b.run(t, chromedp.Click("#ctl-alpha form button", chromedp.ByQuery))
+	b.shows(t, "#flash .ok", "being cancelled", "sent again")
+	require.Len(t, d.cancelled(), 1)
+}
+
+// An open form asks again who is online. If that fails, it keeps its button and says that the names are old.
+func TestE2EFormAfterAFailedRefresh(t *testing.T) {
+	t.Parallel()
+	e, _ := controlE2E(t)
+	var away atomic.Bool
+	e.between(func(w http.ResponseWriter, r *http.Request) bool {
+		if !away.Load() {
+			return false
+		}
+		answerWith(504, "text/html", gatewayPage)(w, r)
+		return true
+	})
+	b := newBrowser(t)
+	b.expect("Failed to load resource")
+	b.expect("Response Status Error Code")
+	b.ready(t, e, "/", "#restart-alpha")
+	b.clickUntil(t, "#restart-alpha", func() bool { return b.truth(`document.querySelector('#ctl').open`) })
+	b.run(t, chromedp.WaitVisible("#ctl .cdnow button", chromedp.ByQuery))
+	refresh := chromedp.Evaluate(`htmx.trigger(document.querySelector('.cdnow'), 'dzo:look')`, nil)
+	old := `document.querySelector('.cdnow .rstale').checkVisibility()`
+	require.False(t, b.truth(old))
+	away.Store(true)
+	b.run(t, refresh)
+	require.Eventually(t, func() bool { return b.truth(old) }, 5*time.Second, 20*time.Millisecond)
+	require.Equal(t, 1, b.count("#ctl .cdnow button.danger"))
+	require.Equal(t, 1, b.count("#ctl h2"))
+	require.Equal(t, 1, b.count("#ctl [data-dialog-close]"))
+	require.NotContains(t, b.textOf("#ctl"), "outcome")
+	away.Store(false)
+	b.run(t, refresh)
+	require.Eventually(t, func() bool { return !b.truth(old) }, 5*time.Second, 20*time.Millisecond)
 }
 
 func TestE2EStopAll(t *testing.T) {

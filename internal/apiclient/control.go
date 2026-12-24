@@ -13,8 +13,8 @@ import (
 )
 
 // The calls below that change something answer when the job is launched, not when it has ended. If the result
-// is Pending, or the error is not an *Error (the API was not reached, or did not answer in time), the outcome
-// is open: the state of the server says what happens.
+// is Pending, or the error is not an *Error (the API was not reached, or did not answer in time), or it is a
+// Foreign one with a status of 500 or more, the outcome is open: the state of the server says what happens.
 
 // Restart restarts a server after a countdown.
 func (c *Client) Restart(ctx context.Context, name string, b api.CountdownBody) (out api.JobResult, err error) {

@@ -109,7 +109,13 @@ func (s *Server) configState(w http.ResponseWriter, r *http.Request, c *call, ct
 		fail(w, code, "%s", text)
 		return
 	}
-	writeJSON(w, http.StatusOK, configAs(st, c.who))
+	st = configAs(st, c.who)
+	if st.Last != nil {
+		last := *st.Last // the state of Control stays
+		last.Actor = s.namesIn(ctx).of(last.Actor)
+		st.Last = &last
+	}
+	writeJSON(w, http.StatusOK, st)
 }
 
 // applyConfig begins to apply the configuration. What comes of it is in the state later.

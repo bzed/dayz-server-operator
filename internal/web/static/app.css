@@ -93,6 +93,7 @@ button:disabled { opacity: .5; cursor: not-allowed; filter: none; }
 
 .flash { padding: .45rem .75rem; border-radius: var(--r); margin: .4rem 0; border: 1px solid var(--ink); background: var(--surface); border-left-width: 5px; border-left-color: var(--online); }
 .flash.err { border-left-color: var(--flare); }
+.flash.open { border-left-color: var(--signal); } /* not known what came of it */
 .panel { border: 1px solid var(--line); border-radius: var(--r); padding: .25rem 1rem 1rem; margin-top: .8rem; background: var(--surface); }
 
 .dot { display: inline-block; width: .6rem; height: .6rem; border-radius: 50%; background: transparent; border: 2px solid var(--muted); margin-right: .35rem; }
@@ -213,6 +214,8 @@ section .cdform { max-width: 30rem; }
 .cdform .btns { display: flex; flex-wrap: wrap; justify-content: flex-start; gap: .5rem; margin-top: .8rem; }
 .cdform .btns button { margin: 0; }
 .cdform .btns [data-dialog-close] { margin-left: auto; }
+.cdnow { display: contents; }
+.cdnow .rstale { order: 1; flex-basis: 100%; } /* below the buttons */
 .cdwait { visibility: hidden; margin: .4rem 0 0; color: var(--muted); font-size: .9rem; }
 .htmx-request > .cdwait { visibility: visible; }
 .stoplist .name { font: 600 1.25rem/1.2 var(--display); }
@@ -223,6 +226,7 @@ main:has(.results) .stoplist :is(th, td):nth-child(3) { display: none; } /* it i
 .results li { padding: .4rem 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 .results .fa { width: 1.4em; color: var(--online); }
 .results .bad, .results .bad .fa { color: var(--flare); }
+.results .fa-clock-o { color: var(--signal); }
 @media (max-width: 700px) {
   .rboth .rctl, .rboth .rctl .check { justify-content: flex-start; text-align: left; }
   .stoplist, .stoplist tbody { display: block; }

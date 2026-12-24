@@ -408,7 +408,8 @@ you must fill in the numbers.
 
 **Restart now** and **Stop now** have no countdown and ignore the numbers. The browser asks first. The question names
 the players who are online, at most ten of them. An open form refreshes the names every 15 seconds. If the mod is not
-connected, the question says that it is not known who is online.
+connected, the question says that it is not known who is online. ``The list of players online is not
+current`` below the buttons means that the last refresh failed: the names can be old.
 
 **Cancel** ends the countdown at once and does not ask. The instance bar has this button too, so that you can cancel from
 the map and the events page. It cancels only the countdown that the page shows. If another countdown runs in the
@@ -418,8 +419,11 @@ meantime, the answer is an error, and nothing is cancelled.
 
 The answer shows at the top of the page and goes away after some seconds. If dzo refuses a form, the form stays open
 with your input and shows the reason. The buttons are disabled until the answer is there, which can take half a minute.
-A text such as ``the outcome is open`` means that dzo did not see the end of the action in time, or that there was no
-answer. The action can still take effect. Look at the state of the server before you try again.
+
+The colour at the edge of the answer is green for success and red for an error. Yellow means that the outcome is open:
+dzo did not see the end of the action in time, or there was no answer, for example because a connection or a reverse proxy
+failed. The action can still take effect. Look at the state of the server before you try again. When dzo
+goes on with the action, the form closes. When there was no answer, the form stays open with your input.
 
 Stop all servers and start all servers
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -429,8 +433,8 @@ These buttons are on the dashboard, beside the name of the installation. They ne
 
 **Stop all...** opens a page. It lists every server with its state, the number of its players and what the stop does to
 it. The form below the list has one countdown for all servers. It starts with the ``restarts.announce`` of
-``site.yaml``. After you send it, the page shows the result for each server. An error on one server does not
-stop the others.
+``site.yaml``. After you send it, the page shows the result for each server. The title says how many servers had an
+error and for how many the outcome is open. An error on one server does not stop the others.
 
 **Start all** shows only when a server is in maintenance. It starts all servers that do not run, one after another.
 This includes a server that is down without maintenance.

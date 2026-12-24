@@ -189,11 +189,15 @@ type outcome struct {
 	open bool
 }
 
+// NoControl is the error of the routes that need Control when there is none. It tells this 503 from that of a dzo serve
+// that ends.
+const NoControl = "restarts are not available: this dzo serve does not control the servers"
+
 // controlled is a route that needs Control. answer is when the client gets its answer at the latest.
 func (s *Server) controlled(h func(w http.ResponseWriter, r *http.Request, c *call, ctl Control, answer <-chan time.Time)) handler {
 	return func(w http.ResponseWriter, r *http.Request, c *call) {
 		if s.Control == nil {
-			fail(w, http.StatusServiceUnavailable, "restarts are not available: this dzo serve does not control the servers")
+			fail(w, http.StatusServiceUnavailable, NoControl)
 			return
 		}
 		wait := s.controlWait
