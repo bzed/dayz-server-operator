@@ -649,6 +649,7 @@ func TestStopAllReportsEveryServer(t *testing.T) {
 		assert.Equal(t, jobs.KindStop, got[i].Kind)
 		assert.Equal(t, want, got[i].Timeline)
 		assert.False(t, got[i].StartAfterReboot)
+		assert.True(t, got[i].KeepMark, "somebody may have stopped one before, for good")
 		assert.False(t, got[i].Stagger, "they go down together")
 	}
 }

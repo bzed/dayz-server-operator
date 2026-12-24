@@ -185,11 +185,16 @@ func TestStopAll(t *testing.T) {
 	for _, n := range []string{"x", "y"} {
 		assert.Equal(t, jobs.KindStop, e.request(n).Kind, n)
 		assert.Equal(t, jobs.Timeline{}, e.request(n).Timeline, n)
+		assert.True(t, e.request(n).KeepMark, n)
 	}
+	_, err = e.run("stop", "x")
+	require.NoError(t, err)
+	assert.False(t, e.request("x").KeepMark, "a stop of this server replaces the mark")
 	_, err = e.run("stop", "--all", "--graceful")
 	require.NoError(t, err)
 	for _, n := range []string{"x", "y"} {
 		assert.Equal(t, 30, e.request(n).Minutes, "%s counts down", n)
+		assert.True(t, e.request(n).KeepMark, n)
 	}
 }
 

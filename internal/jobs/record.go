@@ -146,10 +146,12 @@ type Request struct {
 	Actor     string `json:"actor,omitempty"`
 	Source    string `json:"source,omitempty"`
 	Timeline
-	Check            bool      `json:"check,omitempty"`
-	StartAfterReboot bool      `json:"start_after_reboot,omitempty"`
-	Stagger          bool      `json:"stagger,omitempty"`
-	Created          time.Time `json:"created,omitzero"`
+	Check            bool `json:"check,omitempty"`
+	StartAfterReboot bool `json:"start_after_reboot,omitempty"`
+	// KeepMark is for a stop of all servers: one that is in maintenance already keeps its mark, see stopMark.
+	KeepMark bool      `json:"keep_mark,omitempty"`
+	Stagger  bool      `json:"stagger,omitempty"`
+	Created  time.Time `json:"created,omitzero"`
 }
 
 // Record is the state of the last job of a server.

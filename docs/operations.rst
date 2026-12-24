@@ -312,6 +312,10 @@ A server that ``dzo stop`` stopped is in maintenance. dzo writes a mark for it,
   gets an alert, and you start the server with ``dzo start``. If the watchdog cannot launch the job, it tries again every
   minute. Then there is no alert, but the reason is in ``journalctl --user -u dzo-watchdog``. In the :doc:`container
   appliance <container>`, only a reboot of the host ends the maintenance. A restart of the appliance does not.
+* ``dzo stop --all`` and **Stop all** of the web do not replace the mark of a server that is in maintenance already. The
+  time, the person and the message stay. A server that was to stay stopped after a reboot still does so. With
+  ``--no-start-after-reboot``, all servers stay stopped after a reboot, also those. A stop of one server
+  (``dzo stop <name>``) replaces its mark, and only its own options count.
 * If a server runs although it has a mark, the watchdog removes the mark.
 
 A server that is down after a crash or a failed render is not in maintenance. The next scheduled restart tries to

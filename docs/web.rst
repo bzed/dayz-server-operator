@@ -450,7 +450,8 @@ These buttons are on the dashboard, beside the name of the installation. They ne
 **Stop all...** opens a page. It lists every server with its state, the number of its players and what the stop does to
 it. The form below the list has one countdown for all servers. It starts with the ``restarts.announce`` of
 ``site.yaml``. After you send it, the page shows the result for each server. The title says how many servers had an
-error and for how many the outcome is open. An error on one server does not stop the others.
+error and for how many the outcome is open. An error on one server does not stop the others. A server that is in
+maintenance already keeps its time, person and message (see :ref:`maintenance <maintenance>`).
 
 **Start all** shows only when a server is in maintenance. It starts all servers that do not run, one after another.
 This includes a server that is down without maintenance.

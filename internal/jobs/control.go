@@ -125,9 +125,13 @@ func (j *job) takeOver(next Phase) bool {
 	j.endTurn() // this job starts nothing any more
 	// Before the record: after a crash in between the control is still there, and this runs again.
 	j.addHistory(old)
+	stop := *c.Stop
+	if stop.KeepMark && old.Kind == KindStop { // the mark that this one would have left, see stopMark
+		stop.StartAfterReboot = stop.StartAfterReboot && old.StartAfterReboot
+	}
 	j.update(func(r *Record) {
 		*r = Record{
-			Request: *c.Stop, LaunchID: r.LaunchID, Began: j.now(), BootID: j.BootID,
+			Request: stop, LaunchID: r.LaunchID, Began: j.now(), BootID: j.BootID,
 			Points: r.Points, Installed: r.Installed,
 		}
 		r.enter(next, j.now())

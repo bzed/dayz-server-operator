@@ -157,6 +157,21 @@ func (f *watched) launched() (r jobs.Request, ok bool) {
 	return r, err == nil
 }
 
+// The end of a stop of all servers that died, twice.
+func TestWatchdogKeepsTheMark(t *testing.T) {
+	for _, stays := range []bool{false, true} {
+		f := newWatched(t, "inactive")
+		require.NoError(t, f.store.SetMark("x", jobs.Mark{Since: at, By: "bob", BootID: lastBoot, StartAfterReboot: !stays}))
+		f.has(jobs.KindStop, jobs.PhaseStopping, func(r *jobs.Record) {
+			r.Relaunched, r.KeepMark, r.StartAfterReboot, r.Actor = true, true, stays, "anna"
+		})
+		require.NoError(t, f.check())
+		m, _, err := f.store.Mark("x")
+		require.NoError(t, err)
+		assert.Equal(t, jobs.Mark{Since: at, By: "bob", BootID: "boot"}, jobs.Mark{Since: m.Since.UTC(), By: m.By, BootID: m.BootID, StartAfterReboot: m.StartAfterReboot})
+	}
+}
+
 func TestWatchdog(t *testing.T) {
 	type want struct {
 		phase    jobs.Phase // of the record
@@ -269,6 +284,15 @@ func TestWatchdog(t *testing.T) {
 		{name: "stop, another boot, to stay down", state: "active", kind: jobs.KindStop, phase: jobs.PhaseStopping,
 			change: func(r *jobs.Record) { r.BootID, r.StartAfterReboot = lastBoot, false },
 			want:   want{phase: jobs.PhaseStopping, alert: "started again", relaunch: true}},
+		{name: "stop of all, another boot, server down", state: "inactive", kind: jobs.KindStop, phase: jobs.PhaseStopping,
+			change: func(r *jobs.Record) { rebooted(r); r.KeepMark = true }, set: func(f *watched) { f.mark(lastBoot, true) },
+			want: want{phase: jobs.PhaseInterrupted, text: "restarted", alert: "restarted", launch: true, marked: true}},
+		{name: "stop of all, another boot, the server was to stay down", state: "inactive", kind: jobs.KindStop, phase: jobs.PhaseStopping,
+			change: func(r *jobs.Record) { rebooted(r); r.KeepMark = true }, set: func(f *watched) { f.mark(lastBoot, false) },
+			want: want{phase: jobs.PhaseStopping, alert: "started again", relaunch: true, marked: true}},
+		{name: "stop of all, another boot, the server was to stay down, for the second time", state: "inactive", kind: jobs.KindStop, phase: jobs.PhaseStopping,
+			change: func(r *jobs.Record) { rebooted(r); again(r); r.KeepMark = true }, set: func(f *watched) { f.mark(lastBoot, false) },
+			want: want{phase: jobs.PhaseFailed, text: "in maintenance", alert: "in maintenance", marked: true}},
 
 		{name: "mark, server runs", state: "active", kind: jobs.KindStop, phase: jobs.PhaseDone,
 			set: func(f *watched) { f.mark("boot", true) }, want: want{phase: jobs.PhaseDone}},

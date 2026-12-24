@@ -192,6 +192,9 @@ func (j *job) cancelled(by string, err error) Phase {
 
 // stop stops the server, whatever its state looks like.
 func (j *job) stop(ctx context.Context) (Phase, error) {
+	if j.record().KeepMark && j.markIsVoid(ctx) {
+		_ = j.clearMark() // logged; else the stop would keep what is in it
+	}
 	_, err := j.beside(ctx, nil, func(ctx context.Context) error { return j.Server.Stop(ctx, j.name) })
 	if ctx.Err() != nil {
 		return "", ctx.Err()
@@ -452,16 +455,35 @@ func (j *job) endTurn() {
 
 // setMark puts the stopped server into maintenance.
 func (j *job) setMark() error {
-	err := j.Store.SetMark(j.name, j.record().mark(j.now(), j.BootID))
+	err := j.Store.SetMark(j.name, j.Store.stopMark(j.record(), j.now(), j.BootID))
 	if err != nil {
 		j.log("%v", err)
 	}
 	return err
 }
 
-// mark is the maintenance mark that a stop leaves.
-func (r Record) mark(since time.Time, bootID string) Mark {
-	return Mark{Since: since, By: r.Actor, Message: r.Text, BootID: bootID, StartAfterReboot: r.StartAfterReboot}
+// markIsVoid reports whether a mark of the server says nothing, because the server came up after it.
+func (j *job) markIsVoid(ctx context.Context) bool {
+	state, err := j.state(ctx)
+	return err == nil && !instance.Down(state) && state != instance.StateQueued
+}
+
+// stopMark is the maintenance mark that the stop of a record leaves. With KeepMark, a server that has one keeps
+// it: somebody stopped it for a reason. It then starts after a reboot only if both say so.
+func (s Store) stopMark(r Record, since time.Time, bootID string) Mark {
+	m := Mark{Since: since, By: r.Actor, Message: r.Text, BootID: bootID, StartAfterReboot: r.StartAfterReboot}
+	if !r.KeepMark {
+		return m
+	}
+	old, found, err := s.Mark(r.Instance)
+	switch {
+	case err != nil:
+		m.StartAfterReboot = false // the unreadable one may say so
+	case found:
+		m.Since, m.By, m.Message = old.Since, old.By, old.Message
+		m.StartAfterReboot = m.StartAfterReboot && old.StartAfterReboot
+	}
+	return m
 }
 
 func (j *job) clearMark() error {

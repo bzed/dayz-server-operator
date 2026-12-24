@@ -98,6 +98,95 @@ func TestStopWritesTheMarkAfterTheStop(t *testing.T) {
 	assert.Len(t, b.history(), 1)
 }
 
+// A stop of all servers also stops those that somebody has stopped before, for a reason of their own.
+func TestAStopThatKeepsTheMark(t *testing.T) {
+	old := jobs.Mark{Since: at.Add(-48 * time.Hour), By: "bob", Message: "disk", BootID: "last boot", StartAfterReboot: true}
+	for _, tc := range []struct {
+		name            string
+		state           string
+		old, keep, stop bool // start_after_reboot of the mark, KeepMark, start_after_reboot of the stop
+		start           bool // start_after_reboot after it
+		fresh           bool // a mark of its own
+	}{
+		{name: "both start", state: "inactive", old: true, keep: true, stop: true, start: true},
+		{name: "the mark stays down", state: "inactive", keep: true, stop: true},
+		{name: "the stop stays down", state: "failed", old: true, keep: true},
+		{name: "neither starts", state: "inactive", keep: true},
+		{name: "a start of systemd waits", state: instance.StateQueued, keep: true, stop: true},
+		{name: "a stop of this server", state: "inactive", stop: true, start: true, fresh: true},
+		{name: "a stop of this server, to stay down", state: "inactive", old: true, fresh: true},
+		// The mark is void then, only the watchdog did not come to it yet.
+		{name: "the server runs", state: "active", keep: true, stop: true, start: true, fresh: true},
+		{name: "the server starts", state: "activating", keep: true, stop: true, start: true, fresh: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newBench(t)
+			b.setState(tc.state)
+			m := old
+			m.StartAfterReboot = tc.old
+			require.NoError(t, b.store.SetMark("x", m))
+			r := b.run(b.ask(jobs.KindStop, func(r *jobs.Request) {
+				r.KeepMark, r.StartAfterReboot, r.Timeline = tc.keep, tc.stop, jobs.Timeline{Text: "all"}
+			}))
+			assert.Equal(t, jobs.PhaseDone, r.Phase, r.Error)
+			got, found, err := b.store.Mark("x")
+			require.NoError(t, err)
+			require.True(t, found)
+			want := m
+			if tc.fresh {
+				want.Since, want.By, want.Message = got.Since, "anna", "all"
+				assert.True(t, got.Since.After(m.Since))
+			}
+			// The boot is this one: a reboot before the stop must not start the server after it.
+			want.BootID, want.StartAfterReboot = "boot", tc.start
+			assert.Equal(t, want, got)
+		})
+	}
+	t.Run("no mark", func(t *testing.T) {
+		b := newBench(t)
+		b.run(b.ask(jobs.KindStop, func(r *jobs.Request) { r.KeepMark = true }))
+		m, _, err := b.store.Mark("x")
+		require.NoError(t, err)
+		assert.Equal(t, "anna", m.By)
+		assert.True(t, m.StartAfterReboot)
+	})
+	t.Run("a mark that cannot be read", func(t *testing.T) {
+		b := newBench(t)
+		b.setState("inactive")
+		require.NoError(t, b.store.SetMark("x", jobs.Mark{}))
+		require.NoError(t, os.WriteFile(b.store.MarkPath("x"), []byte("{"), 0o600))
+		b.run(b.ask(jobs.KindStop, func(r *jobs.Request) { r.KeepMark = true }))
+		m, _, err := b.store.Mark("x")
+		require.NoError(t, err)
+		assert.Equal(t, "anna", m.By)
+		assert.False(t, m.StartAfterReboot, "it may have been one that stays down")
+	})
+	t.Run("a crash after the mark", func(t *testing.T) {
+		b := newBench(t)
+		b.setState("inactive")
+		m := old
+		m.StartAfterReboot = false
+		require.NoError(t, b.store.SetMark("x", m))
+		b.run(b.has(jobs.KindStop, jobs.PhaseStopping, func(r *jobs.Record) { r.KeepMark = true }))
+		got, _, err := b.store.Mark("x")
+		require.NoError(t, err)
+		assert.Equal(t, "bob", got.By)
+		assert.False(t, got.StartAfterReboot)
+	})
+	t.Run("beside a stop that counts down", func(t *testing.T) {
+		b := newBench(t)
+		id := b.ask(jobs.KindStop, func(r *jobs.Request) { r.StartAfterReboot = false })
+		b.at[jobs.PhaseAnnouncing] = func() {
+			stop := jobs.Request{ID: jobs.NewID(), Instance: "x", Kind: jobs.KindStop, Reason: jobs.ReasonManual, StartAfterReboot: true, KeepMark: true}
+			require.NoError(t, b.store.PutControl("x", jobs.Control{JobID: id, Stop: &stop}))
+		}
+		b.run(id)
+		m, _, err := b.store.Mark("x")
+		require.NoError(t, err)
+		assert.False(t, m.StartAfterReboot, "the first one was to stay down")
+	})
+}
+
 func TestStopThatCannotWriteTheMarkSaysSo(t *testing.T) {
 	b := newBench(t)
 	require.NoError(t, os.MkdirAll(b.store.Dir, 0o750))

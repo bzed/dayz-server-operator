@@ -123,7 +123,8 @@ func newStopCmd() *cobra.Command {
 			"cannot be launched, the server is stopped at once, without a countdown and without maintenance. --cancel " +
 			"ends a countdown and unlocks the server. --all takes every instance of the site: the stops run at the same " +
 			"time, so every server stops together, and each one counts down with its own restarts.announce values " +
-			"(the flags override them for every instance). An instance that fails does not stop the others; the " +
+			"(the flags override them for every instance). A server that is in maintenance already keeps the time, the person and " +
+			"the message of its maintenance, and also that it stays stopped after a reboot. An instance that fails does not stop the others; the " +
 			"command fails with the number of the instances that failed.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -159,7 +160,7 @@ func newStopCmd() *cobra.Command {
 			}
 			request := func(name string) (jobs.Request, error) {
 				r := byHand(name, jobs.KindStop)
-				r.StartAfterReboot = !stayDown
+				r.StartAfterReboot, r.KeepMark = !stayDown, all
 				if !counting {
 					return r, nil
 				}

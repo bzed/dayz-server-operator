@@ -681,7 +681,7 @@ func (s *Server) restarts(w http.ResponseWriter, r *http.Request, c *call, ctl C
 }
 
 // stopAll stops every server of the installation, all at the same time. One that is down gets a stop too,
-// which puts it into maintenance.
+// which puts it into maintenance. If it is in maintenance already, it keeps its mark.
 func (s *Server) stopAll(w http.ResponseWriter, r *http.Request, c *call, ctl Control, answer <-chan time.Time) {
 	var b CountdownBody
 	if r.ContentLength != 0 && !decode(w, r, &b) {
@@ -698,6 +698,7 @@ func (s *Server) stopAll(w http.ResponseWriter, r *http.Request, c *call, ctl Co
 	defer cancel()
 	spread(len(names), func(i int) {
 		reqs[i], errs[i] = countdownRequest(ctx, ctl, c, names[i], jobs.KindStop, b)
+		reqs[i].KeepMark = true
 	})
 	deeds := make([]deed, len(names))
 	for i, name := range names {

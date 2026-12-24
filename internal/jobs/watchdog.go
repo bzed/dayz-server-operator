@@ -245,7 +245,9 @@ func (w Watchdog) goesOn(f *found) bool {
 }
 
 // stopIsVoid reports whether a reboot has ended the maintenance that a stop was about to begin.
-func (w Watchdog) stopIsVoid(r Record) bool { return w.rebooted(r.BootID) && r.StartAfterReboot }
+func (w Watchdog) stopIsVoid(r Record) bool {
+	return w.rebooted(r.BootID) && w.Store.stopMark(r, r.Updated, r.BootID).StartAfterReboot
+}
 
 // settle decides about an unfinished record. locked is the error of the unlock. The lock of the record is
 // held, so it waits for nothing but short answers of systemd. what is the alert, "" for none. start means
@@ -277,7 +279,7 @@ func (w Watchdog) settle(ctx context.Context, j *job, f *found, locked error) (w
 		return what, false, err
 	case r.Kind == KindStop && w.stopIsVoid(r) && down:
 		// The mark that the stop did not come to write. As long as it is there, every run tries the start.
-		if err := w.Store.SetMark(j.name, r.mark(j.now(), r.BootID)); err != nil {
+		if err := w.Store.SetMark(j.name, w.Store.stopMark(r, j.now(), r.BootID)); err != nil {
 			return "", false, err
 		}
 		what, _, err = end(PhaseInterrupted, "the host was restarted, the server is started")
@@ -285,7 +287,7 @@ func (w Watchdog) settle(ctx context.Context, j *job, f *found, locked error) (w
 	case r.Kind == KindStop && w.stopIsVoid(r):
 		return end(PhaseInterrupted, "the host was restarted, the server runs", j.clearMark())
 	case r.Kind == KindStop && down:
-		return end(PhaseFailed, "the server is down and in maintenance", w.Store.SetMark(j.name, r.mark(j.now(), w.BootID)))
+		return end(PhaseFailed, "the server is down and in maintenance", w.Store.SetMark(j.name, w.Store.stopMark(r, j.now(), w.BootID)))
 	case r.Kind == KindStop:
 		return end(PhaseFailed, "the job was started again before, the server was not stopped")
 	case !down:

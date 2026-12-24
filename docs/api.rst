@@ -529,7 +529,8 @@ These routes do the same as ``dzo restart``, ``dzo stop`` and ``dzo start`` (:do
        new state of the restarts (see :ref:`restart-state`). ``409`` when the server is not in maintenance, or while a
        job runs for it
    * - ``POST /instances/stop`` (the body of a stop)
-     - stop all servers of the installation, all at the same time
+     - stop all servers of the installation, all at the same time. A server that is in maintenance already keeps
+       ``since``, ``by`` and ``message``. Its ``start_after_reboot`` can only change from ``true`` to ``false``
    * - ``POST /instances/start``
      - start all servers that do not run, one after another. A server that runs is not in the answer. You cannot
        name servers in a body: a body other than ``{}`` answers ``400``
