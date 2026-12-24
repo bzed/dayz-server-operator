@@ -293,6 +293,6 @@
   });
   document.addEventListener('htmx:afterSettle', function (e) {
     var tables = e.target.querySelectorAll && e.target.querySelectorAll('table');
-    if (tables) tables.forEach(applySort);
+    if (tables) tables.forEach(function (t) { if (!t.hasAttribute('data-unsorted')) applySort(t); }); // data-unsorted: the order of the server
   });
 })();

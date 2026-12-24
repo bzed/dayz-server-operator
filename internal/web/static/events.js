@@ -54,11 +54,12 @@
       });
   }
 
-  var src = new EventSource(log.getAttribute('data-stream'));
-  src.addEventListener('feed', fetchRows);
-  // Every (re)connect fetches what came in meanwhile: before the first connect, or while the stream was down.
-  src.onopen = function () { conn.classList.remove('on'); fetchRows(); };
-  src.onerror = function () { conn.classList.add('on'); };
+  dzoStream(log.getAttribute('data-stream'), {
+    feed: fetchRows,
+    // Every (re)connect fetches what came in meanwhile: before the first connect, or while the stream was down.
+    open: function () { conn.classList.remove('on'); fetchRows(); },
+    error: function () { conn.classList.add('on'); }
+  });
 
   fresh.addEventListener('click', toBottom);
   log.addEventListener('scroll', function () { if (atBottom()) { unseen = 0; fresh.hidden = true; } });

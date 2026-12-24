@@ -44,13 +44,13 @@ func TestEventsPage(t *testing.T) {
 	require.Contains(t, body, `href="/b/main/i/alpha/map?x=7500&amp;z=7600&amp;label=`, "a position links to the map")
 	require.Contains(t, body, `data-kind="kill"`)
 	require.Contains(t, body, "123 m")
-	require.Contains(t, body, `data-stream="/b/main/i/alpha/stream?only=feed"`)
+	require.Contains(t, body, `data-stream="/b/main/i/alpha/stream?only=feed,status"`)
 	require.Contains(t, body, `data-last="3"`)
 	require.Contains(t, body, `src="/static/events.js"`)
 	require.NotContains(t, body, "<script>", "CSP: no inline scripts")
 	c, js, _ := e.get("/static/events.js")
 	require.Equal(t, 200, c)
-	require.Contains(t, js, "EventSource")
+	require.Contains(t, js, "dzoStream(")
 }
 
 // A repair reads like a build: what was repaired and of what (the part is the object, the target the type).

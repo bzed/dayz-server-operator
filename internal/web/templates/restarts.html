@@ -1,0 +1,38 @@
+{{/* SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de> */}}
+{{/* SPDX-License-Identifier: AGPL-3.0-or-later */}}
+
+{{/* The line of the instance bar. On a phone the reason is cut, never the time. */}}
+{{define "restartline"}}{{if .Text}}<p class="rline{{with .Tone}} r-{{.}}{{end}}"><i class="fa fa-{{.Icon}}" aria-hidden="true"></i>{{template "restarttext" .}}
+{{if .Failed}}<span class="rwhy rfailed" title="{{.Failed}}">{{.Failed}}</span>{{else if .Short}}<span class="rwhy" title="{{.Long}}">{{.Short}}</span>{{end}} <span class="rstale">not current</span></p>{{end}}{{end}}
+
+{{/* The dashboard and the overview: everything, with the countdown line. */}}
+{{define "restartfull"}}<div class="rfull{{with .Tone}} r-{{.}}{{end}}">
+  <p class="rhead"><i class="fa fa-{{.Icon}}" aria-hidden="true"></i>{{template "restarttext" .}} {{with .Long}}<span class="rwhy">{{.}}</span>{{end}} <span class="rstale">not current</span></p>
+  {{if not .Down.IsZero}}<div class="cd" role="img" aria-label="{{.Countdown}}" data-begin="{{template "rfc" .Begin}}" data-down="{{template "rfc" .Down}}">
+    <div class="cd-line"><i class="cd-done" style="width:{{.Done}}"></i>{{range .Keys}}{{if .Label}}<i class="cd-tick" style="left:{{.Left}}"></i>{{end}}{{end}}</div>
+    <div class="cd-keys"><span>{{.Begin.Format "15:04"}}</span>{{range .Keys}}<span>{{with .Label}}{{.}} {{end}}{{.Clock}}</span>{{end}}</div>
+  </div>{{end}}
+  {{with .Waiting}}<p class="rwait">{{upper .}}</p>{{end}}
+  {{with .Failed}}<p class="rfailed">{{upper .}}</p>{{end}}
+</div>{{end}}
+
+{{define "restarttext"}}{{if .At.IsZero}}<span class="rtext">{{template "restartcount" .}}</span>{{else}}<time class="rtext" datetime="{{template "rfc" .At}}">{{template "restartcount" .}}</time>{{end}}{{end}}
+
+{{define "restartcount"}}{{.Stem}}{{if not .Since.IsZero}}<span data-since="{{template "rfc" .Since}}">{{.Left}}</span>{{else if .Left}}<span data-until="{{template "rfc" .At}}"{{if .ShortLeft}} data-short{{end}}>{{.Left}}</span>{{end}}{{end}}
+
+{{define "rfc"}}{{.Format "2006-01-02T15:04:05Z07:00"}}{{end}}
+
+{{/* The part of the overview. */}}
+{{define "restarts"}}{{template "restartfull" .}}
+{{if .Mods}}<p class="rmods">{{join .Mods ", "}}</p>{{end}}
+{{with .Why}}<p class="rmods">No extra restart for them: {{.}}</p>{{end}}
+{{if .History}}{{if .HistErr}}<p class="rmods">{{.HistErr}}</p>
+{{else if not .Rows}}<p class="rmods">No restart is recorded yet.</p>
+{{else}}<details id="rhist" class="rhist"><summary>Last restarts{{with index .Rows 0}} <span class="mute">{{.When}}, {{.What}}, {{.Why}}{{with .Result}}, {{.}}{{end}}</span>{{end}}</summary>
+  <div class="scroll"><table data-unsorted>
+    <thead><tr><th>Time</th><th>What</th><th>Reason</th><th>Result</th></tr></thead>
+    <tbody>{{range .Rows}}
+      <tr class="rh"><td><time datetime="{{template "rfc" .Time}}">{{.When}}</time></td><td>{{.What}}</td><td>{{.Why}}</td><td{{if .Bad}} class="rfailed"{{end}}>{{.Result}}{{if .Err}}{{if .Result}}: {{end}}{{.Err}}{{end}}</td></tr>{{end}}
+    </tbody>
+  </table></div>
+</details>{{end}}{{end}}{{end}}

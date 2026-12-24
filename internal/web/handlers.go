@@ -29,7 +29,29 @@ type backendView struct {
 	Err       string
 }
 
+// serversView is the part of the dashboard that is refreshed.
+type serversView struct {
+	Backends []backendView
+	Now      time.Time
+}
+
 func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
+	s.render(w, "dashboard", s.page(r, "Dashboard", "", "", "dashboard", s.serversOf(r)))
+}
+
+// servers answers with the part of the dashboard that is refreshed. A page keeps what it shows when the API
+// does not answer, so that is an error here.
+func (s *Server) servers(w http.ResponseWriter, r *http.Request) {
+	v, code := s.serversOf(r), http.StatusOK
+	for _, b := range v.Backends {
+		if b.Err != "" {
+			code = http.StatusBadGateway
+		}
+	}
+	s.renderCode(w, code, "servers", v)
+}
+
+func (s *Server) serversOf(r *http.Request) serversView {
 	var views []backendView
 	for _, b := range s.backends {
 		v := backendView{Name: b.Name}
@@ -41,10 +63,13 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 			if v.Instances, err = c.Instances(r.Context()); err != nil {
 				v.Err = err.Error()
 			}
+			for _, st := range v.Instances {
+				callMe(infoOf(r), st.Restart)
+			}
 		}
 		views = append(views, v)
 	}
-	s.render(w, "dashboard", s.page(r, "Dashboard", "", "", "dashboard", views))
+	return serversView{Backends: views, Now: s.now()}
 }
 
 // target resolves the backend and instance of a request, or answers 404.
@@ -66,6 +91,7 @@ type instView struct {
 	Expansion         bool // the mod reports Expansion: its notification types are offered
 	Rcon              bool // the broadcast form may use RCon say
 	Bases             bool // the role sees the operator markers: the page shows the base list
+	Restarts          restartsView
 }
 
 func (s *Server) instance(w http.ResponseWriter, r *http.Request) {
@@ -77,12 +103,15 @@ func (s *Server) instance(w http.ResponseWriter, r *http.Request) {
 	var err error
 	if v.Status, err = c.Status(r.Context(), inst); err != nil {
 		v.Err = err.Error()
+	} else {
+		callMe(infoOf(r), v.Status.Restart)
+		v.Restarts = s.restartsOf(r, c, b.Name, v.Status)
 	}
 	v.Role, v.Can = roleOn(infoOf(r), inst), canOn(r, inst)
 	v.Expansion, v.Rcon = v.Status.Hello.Has("expansion"), true
 	v.Bases = v.Role.Rank() >= api.RoleOperator.Rank()
 	pg := s.page(r, inst, b.Name, inst, "overview", v)
-	pg.setFacts(v.Status, err)
+	pg.setFacts(r, v.Status, err)
 	s.render(w, "instance", pg)
 }
 
@@ -437,7 +466,7 @@ func (s *Server) mapPage(w http.ResponseWriter, r *http.Request) {
 	}
 	v.Role = roleOn(infoOf(r), inst)
 	pg := s.page(r, inst+" map", b.Name, inst, "map", v)
-	pg.setFacts(st, err)
+	pg.setFacts(r, st, err)
 	pg.Class = "map"
 	s.render(w, "map", pg)
 }
@@ -685,10 +714,11 @@ func (s *Server) flag(w http.ResponseWriter, r *http.Request) {
 
 // setFacts fills the instance bar from an instance's status; without one (the request failed) the bar has the
 // name and the tabs only.
-func (p *page) setFacts(st admin.Status, err error) {
+func (p *page) setFacts(r *http.Request, st admin.Status, err error) {
 	if err != nil {
 		return
 	}
-	f := factsOf(st, p.Now)
-	p.Facts = &f
+	callMe(infoOf(r), st.Restart)
+	f, v := factsOf(st, p.Now), restartOf(st, p.Now)
+	p.Facts, p.Restart = &f, &v
 }

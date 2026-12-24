@@ -30,12 +30,11 @@ func TestSpanMatchesTheMap(t *testing.T) {
 
 func TestFactsOfAConnectedInstance(t *testing.T) {
 	now := time.Date(2026, 10, 22, 12, 0, 0, 0, time.UTC)
-	next := now.Add(47 * time.Minute)
 	f := factsOf(admin.Status{
-		Connected: true, Players: 12, GameTime: "14:05", NextRestart: &next,
+		Connected: true, Players: 12, GameTime: "14:05",
 		Hello: &admin.Hello{World: "chernarusplus", ModVersion: "0.6.0", Since: now.Add(-3*time.Hour - 12*time.Minute)},
 	}, now)
-	assert.Equal(t, factsView{Connected: true, World: "chernarusplus", Mod: "0.6.0", Clock: "14:05", Day: true, Players: 12, Up: "up 3h 12m", Restart: "restart in 47m", RestartAt: next}, f)
+	assert.Equal(t, factsView{Connected: true, World: "chernarusplus", Mod: "0.6.0", Clock: "14:05", Day: true, Players: 12, Up: "up 3h 12m"}, f)
 }
 
 func TestFactsAtNightAndWithoutAClock(t *testing.T) {
@@ -46,27 +45,19 @@ func TestFactsAtNightAndWithoutAClock(t *testing.T) {
 
 func TestFactsWithoutTheMod(t *testing.T) {
 	now := time.Now()
-	next := now.Add(59*time.Minute + 30*time.Second)
-	f := factsOf(admin.Status{Connected: false, GameTime: "14:05", NextRestart: &next}, now)
+	f := factsOf(admin.Status{Connected: false, GameTime: "14:05"}, now)
 	assert.False(t, f.Connected)
 	assert.Empty(t, f.Up)
 	assert.Empty(t, f.Clock)
-	assert.Equal(t, "restart in 59m", f.Restart, "the schedule is known without the mod")
-}
-
-func TestRestartOverdueSaysNow(t *testing.T) {
-	now := time.Now()
-	past := now.Add(-time.Minute)
-	assert.Equal(t, "restart now", factsOf(admin.Status{Connected: true, NextRestart: &past, Hello: &admin.Hello{}}, now).Restart)
 }
 
 func TestDashboardShowsTheFacts(t *testing.T) {
 	e := newEnv(t, "admin")
-	next := time.Now().Add(47*time.Minute + 30*time.Second)
+	next := time.Now().Add(47 * time.Minute)
 	e.hub.SetRestart(jobs.State{Next: &next})
 	e.hub.Sync(admin.SyncRequest{Proto: 1, Has: []string{"clock"}, Clock: 14*60 + 5, Players: []admin.Player{{SteamID: "1", Name: "a"}}})
 	_, body, _ := e.get("/")
-	for _, want := range []string{"enoch", "14:05", "restart in 47m", "0.1.0", "up &lt;1m"} {
+	for _, want := range []string{"enoch", "14:05", "next restart ", next.Format("15:04"), "0.1.0", "up &lt;1m"} {
 		assert.Contains(t, body, want)
 	}
 }

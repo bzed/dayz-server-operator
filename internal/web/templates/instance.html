@@ -9,6 +9,11 @@
 </p>
 <div id="flash"></div>
 
+{{if .Restarts.Text}}<section>
+  <h2><i class="fa fa-clock-o" aria-hidden="true"></i>Restarts</h2>
+  <div hx-get="/b/{{.Backend}}/i/{{.Instance}}/restart/full" hx-trigger="every 5s, visibilitychange from:document" data-live>{{template "restarts" .Restarts}}</div>
+</section>{{end}}
+
 {{if .Can.Broadcast}}<section>
   <h2><i class="fa fa-bullhorn" aria-hidden="true"></i>Broadcast</h2>
   <form hx-post="/b/{{.Backend}}/i/{{.Instance}}/message" hx-target="#flash" data-reset>

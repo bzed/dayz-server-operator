@@ -69,14 +69,16 @@ th { font-weight: 600; color: var(--muted); font-size: .9rem; }
 td:last-child, th:last-child { padding-right: 0; text-align: right; white-space: nowrap; }
 tr.err td { color: var(--flare); }
 
-/* Instance list on the dashboard: one ruled row per instance. A server that
-   is down gets a flare edge. */
+/* Instance list on the dashboard: per instance a row of facts and, below it, what is known about its
+   restarts, ruled as one. An instance without its mod gets a flare edge. */
 .rows td { padding-block: .7rem; }
+.rows tbody tr:not(:last-child) td { border-bottom: 0; padding-bottom: .3rem; }
+.rows .rst td { padding-top: 0; text-align: left; white-space: normal; }
 .rows .name { font: 600 1.45rem/1 var(--display); }
 .rows .name a { text-decoration: none; }
 .rows .name a:hover { text-decoration: underline; }
-.rows tr.off td:first-child { box-shadow: inset 4px 0 0 var(--flare); padding-left: .75rem; }
-.rows tr.off .state { color: var(--flare); }
+.rows .off td:first-child { box-shadow: inset 4px 0 0 var(--flare); padding-left: .75rem; }
+.rows .off .state { color: var(--flare); }
 
 input, select, button, .btn, summary.btn { font: inherit; padding: .35rem .6rem; border: 1px solid var(--ink); border-radius: var(--r); background: var(--surface); color: var(--ink); margin: .15rem .1rem; min-height: 2.2rem; }
 input::placeholder { color: var(--muted); opacity: .8; }
@@ -125,6 +127,7 @@ header nav a[aria-current] { text-decoration: underline; text-underline-offset: 
 .instbar .stats { display: flex; flex-wrap: wrap; gap: .1rem .9rem; font-size: .95rem; }
 .instbar .stats [hidden] { display: none; }
 .instbar .stats .fa { margin-right: .3em; }
+.restartbar { flex: 1 1 16rem; min-width: 0; padding-bottom: .35rem; font-size: .95rem; }
 .tabs { display: flex; gap: 1.1rem; }
 .tabs a { padding: .45rem .1rem .4rem; text-decoration: none; border-bottom: 3px solid transparent; font: 600 1.05rem/1.2 var(--display); }
 .tabs a:hover { border-bottom-color: var(--line); }
@@ -132,9 +135,57 @@ header nav a[aria-current] { text-decoration: underline; text-underline-offset: 
 .tabs .fa { margin-right: .4em; }
 @media (max-width: 700px) {
   .instbar { padding-inline: .75rem; }
+  .restartbar { flex-basis: 100%; }
   .tabs { width: 100%; gap: 0; }
   .tabs a { flex: 1; text-align: center; }
 }
+
+/* ---- the restarts of a server ---- */
+.rline, .rhead, .rwait, .rmods, .rfull .rfailed { margin: 0; font-variant-numeric: tabular-nums; }
+/* The line of the instance bar is one line at every width: the reason is cut, the time never. */
+.rline { display: flex; align-items: baseline; white-space: nowrap; }
+.rline .fa, .rhead .fa { flex: none; margin-right: .4em; }
+.rline .rtext { flex: none; margin-right: .7em; }
+.rline .rwhy { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.rwhy, .rmods, .r-stale .rtext { color: var(--muted); }
+.r-soon .rtext { font-weight: 600; }
+.r-down .rtext, .r-down .fa, .rfailed, .rwhy.rfailed { color: var(--flare); }
+.r-down .rtext { font-weight: 600; }
+.rstale { display: none; flex: none; color: var(--signal); font-weight: 600; }
+.rline .rstale { margin-left: .7em; }
+.stale .rstale { display: inline; }
+.rfull { display: grid; gap: .35rem; }
+.rhead { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 .7rem; }
+.rhead .fa { margin-right: -.3rem; }
+.rhead .rtext { display: inline-block; font: 600 1.25rem/1.25 var(--display); }
+.rhead .rtext::first-letter { text-transform: uppercase; }
+.rhead .rwhy, .rmods, .rfailed { min-width: 0; overflow-wrap: anywhere; }
+.rows .rfailed { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.rmods { max-width: 80ch; margin-top: .2rem; }
+/* The countdown is a scale bar, as on the edge of a map: the filled part is over, the ticks are the lock and
+   the kick. */
+.cd { max-width: 32rem; margin: .1rem 0; }
+.cd-line { position: relative; height: 8px; border: 1px solid var(--ink); background: var(--surface); }
+.cd-done { position: absolute; inset: 0 auto 0 0; background: var(--ink); }
+.cd-tick { position: absolute; top: -4px; bottom: -4px; width: 0; border-left: 2px solid var(--signal); }
+.cd-keys { display: flex; gap: .9rem; margin-top: .15rem; color: var(--muted); font-size: .9rem; line-height: 1.3; font-variant-numeric: tabular-nums; }
+.cd-keys span:first-child { margin-right: auto; }
+.cd-keys span:last-child { color: var(--ink); font-weight: 600; }
+.rhist { margin-top: .5rem; }
+.rhist summary { cursor: pointer; }
+.rhist td:last-child, .rhist th:last-child { text-align: left; white-space: normal; overflow-wrap: anywhere; min-width: 12rem; }
+.rhist td:first-child { white-space: nowrap; }
+.rhist summary .mute { display: inline-block; }
+/* On a phone every restart is a block: when and what, then the reason, then the result. */
+@media (max-width: 700px) {
+  .rhist thead { display: none; }
+  .rhist table, .rhist tbody { display: block; }
+  .rhist .rh { display: grid; grid-template-columns: auto 1fr; gap: 0 .7rem; padding-block: .4rem; border-bottom: 1px solid var(--line); }
+  .rhist .rh td { padding: 0; border: 0; min-width: 0; }
+  .rhist .rh td:first-child { font-weight: 600; }
+  .rhist .rh td:nth-child(n+3) { grid-column: 1 / -1; }
+}
+
 #flash { position: absolute; z-index: 1100; top: 10px; left: 50%; transform: translateX(-50%); width: min(26rem, calc(100% - 20px)); pointer-events: none; }
 #flash .flash { pointer-events: auto; }
 main > .flash.err { margin: 1rem; }

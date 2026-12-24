@@ -943,10 +943,10 @@
     });
   }
 
-  // ---- statistics in the title: players online, uptime, next scheduled restart ----
+  // ---- statistics in the title: players online, uptime. The restarts beside them are those of restart.js ----
 
   var stats = document.getElementById('stats');
-  var st = { clock: '', online: null, since: null, next: null, connected: true };
+  var st = { clock: '', online: null, since: null, connected: true };
   function span(d) {
     if (d < 60) { return '<1m'; }
     var m = Math.floor(d / 60) % 60, h = Math.floor(d / 3600) % 24, days = Math.floor(d / 86400);
@@ -956,17 +956,12 @@
     if (!stats) { return; }
     var now = Date.now();
     var up = st.connected && st.since ? span((now - st.since) / 1000) : '';
-    var nx = '';
-    if (st.next) {
-      nx = st.next <= now ? 'now' : 'in ' + span((st.next - now) / 1000);
-      stats.querySelector('.st-restart').title = new Date(st.next).toLocaleString();
-    }
     var ck = stats.querySelector('.st-clock');
     ck.hidden = !st.connected || !st.clock;
     ck.lastChild.textContent = st.clock;
     var hr = parseInt(st.clock, 10);
     ck.firstChild.className = 'fa fa-' + (hr >= 6 && hr < 18 ? 'sun-o' : 'moon-o');
-    [['.st-players', st.online === null ? '' : st.online + ' online'], ['.st-up', up && 'up ' + up], ['.st-restart', nx && 'restart ' + nx]].forEach(function (x) {
+    [['.st-players', st.online === null ? '' : st.online + ' online'], ['.st-up', up && 'up ' + up]].forEach(function (x) {
       var s = stats.querySelector(x[0]);
       s.textContent = x[1];
       s.hidden = !x[1];
@@ -976,7 +971,6 @@
     st.connected = !!s.connected;
     st.clock = s.game_time || '';
     st.since = s.hello && s.hello.since ? Date.parse(s.hello.since) : null;
-    st.next = s.next_restart ? Date.parse(s.next_restart) : null;
     if (st.online === null) { st.online = s.players; }
     drawStats();
   }
@@ -1115,12 +1109,12 @@
   })();
 
   var handlers = { players: onPlayers, vehicles: onVehicles, events: onEvents, markers: onMarkers, status: onStatus };
-  var es = new EventSource(el.dataset.stream);
-  es.addEventListener('error', function () { document.querySelector('main').classList.add('stale'); });
+  var on = { error: function () { document.querySelector('main').classList.add('stale'); } };
   Object.keys(handlers).forEach(function (kind) {
-    es.addEventListener(kind, function (e) {
+    on[kind] = function (e) {
       document.querySelector('main').classList.remove('stale');
       handlers[kind](JSON.parse(e.data) || []);
-    });
+    };
   });
+  dzoStream(el.dataset.stream, on);
 })();

@@ -289,9 +289,70 @@ the installation's instances, with a dot for the connection state of the mod. Es
 outside closes it. The header also has the links **Players**, **Bans**,
 **Audit log**, **People** (admins on every instance only) and **docs**, and your account. Pages of an
 instance (**Overview**, **Map**, **Events**) share an *instance bar* under the header. It shows the
-instance's name, its live facts and the three tabs, and the current tab is underlined. When the
+instance's name, its live facts, the restarts (see :ref:`web-restarts`) and the three tabs. The current tab is
+underlined. When the
 installation cannot be reached, the switcher marks it ``unreachable``; the page still works.
 The list in the switcher is kept for 15 seconds.
+
+.. _web-restarts:
+
+Restarts
+--------
+
+The dashboard, the overview and the instance bar show what ``dzo serve`` knows about the restarts of a server.
+It does not matter who or what started a restart: the schedule, an update, a person or the command line.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 35 65
+
+   * - Text
+     - Meaning
+   * - ``Next restart 20:00``, ``Scheduled``
+     - The next restart of the ``restarts.schedule``. The time comes from systemd.
+   * - ``Restart 18:00, in 12 min``
+     - A countdown runs. The reason is beside it, for example ``Mod update: RevGuns, VPP`` or ``By anna``. A stop
+       looks the same and starts with ``Stop``.
+   * - ``Checking the configuration``, ``Stopping``, ``Installing 2 mod updates``, ``Starting``
+     - The step that runs now.
+   * - ``In maintenance since 15:02``
+     - A person stopped the server. It stays off until a person starts it.
+   * - ``Server is down``
+     - The server does not run, and it is not in maintenance.
+   * - ``No restart scheduled``
+     - The instance has no schedule, and no restart runs.
+   * - ``Restart time unknown``
+     - ``dzo serve`` cannot find out the time. The text beside it gives the cause, for example
+       ``Systemd does not answer``.
+
+The dashboard and the overview also show these parts:
+
+* **The countdown line.** The filled part of the line is over. The two marks are the times when the server is locked
+  and when the players are kicked. The end of the line is the restart. A countdown of 0 minutes has no line.
+* **The mod updates that wait**, for example ``2 mod updates waiting, install at 20:00``. The next start of the server
+  installs them. The overview also lists the mods. If the update check does not restart the server for them, the
+  overview gives the reason.
+* **The last failure**, in red, for example ``The restart failed``. It stays until a later restart, stop or start.
+  The details of the error need the ``operator`` role.
+
+The overview also has the list **Last restarts**. Open it to see the last ten restarts, stops and starts with the
+time, the reason and the result.
+
+The instance bar shows the time and a short reason in one line. On a narrow screen the reason is cut, but the time is
+always complete.
+
+The times are in the time zone of the host of the server. A date or ``tomorrow`` is added when the time is not
+today. Hold the pointer over a time to see it in the time zone of your browser.
+
+The texts refresh themselves. You do not have to reload the page. The dashboard and the overview ask for them every 5
+seconds. The instance bar asks every 15 seconds. On the map and the events page, the live connection also tells the
+bar about a change at once. The minutes count down in the browser. A hidden browser tab does not ask, and it refreshes
+when you show it again. If a refresh fails, the page keeps the last text and marks it as ``not current``.
+
+A role below ``operator`` does not see who did something: the pages show ``an admin``. Others see the name. A person
+who used the web interface is shown with their Steam ID, and you see your own name for what you did yourself.
+
+An older ``dzo serve`` reports only the time of the next restart. The pages then show only this time.
 
 Pages
 -----
@@ -299,15 +360,14 @@ Pages
 Dashboard
    The instances of the installation. The page shows the dzo-admin connection state, the world,
    the in-game time (sun or moon) and the players online. It also shows the vehicles, how long the
-   game server has been up and the version of the dzo-admin mod. It also shows the time to the next
-   restart (``now`` when it is overdue). This is the restart that runs at the moment, or else the next
-   scheduled one. The time of the schedule comes from systemd, and it is left out when systemd does not
-   answer. An instance whose mod is not connected shows the next restart only. On a phone the table keeps the
-   instance, the state, the players and the next restart. The
+   game server has been up and the version of the dzo-admin mod. A second line below each instance shows its
+   restarts: the time, the reason, the countdown and the mod updates that wait (see :ref:`web-restarts`). It also
+   shows them when the mod is not connected. The page refreshes itself every 5 seconds. On a phone the table keeps
+   the instance, the state, the players and the restarts. The
    map icon after an instance's name opens its map.
 
 Instance
-   The page shows three things. Broadcast message is one: you can send to everyone, by chat colour,
+   The page starts with the restarts of the server (see :ref:`web-restarts`). Below them it shows three things. Broadcast message is one: you can send to everyone, by chat colour,
    on screen or with RCon ``say``. When ``dzo-admin`` reports DayZ Expansion, you can also send it
    as an Expansion notification of a type you pick, with an optional title and duration. The player
    list (refreshed every 5 seconds) is another: it has a panel of actions per player. The actions
@@ -667,11 +727,12 @@ Live map
    reports. The marker layers include the rebuilt houses and wells with the time until decay wears
    them down. They also include an active sandstorm as a thin sand-coloured wash. A player's icon
    goes from red to green with the player's health (a thick red ring: unconscious, dashed: dead).
-   The instance bar is also on the overview and the events page, as a snapshot there. It shows the
+   The instance bar shows the
    in-game time (with a sun or moon), the players online and the uptime (since ``dzo serve`` last
-   saw the mod start). If the instance has a ``restarts.schedule``, it also shows the time to the
-   next scheduled restart. The bar sits on the map's satellite imagery if you built it (see
-   :doc:`admin-map`). The map always fits the window and zooms in to a few
+   saw the mod start). These facts are live on the map. On the overview and the events page they are from the
+   moment when the page opened. The restarts in the bar are live on all three pages (see :ref:`web-restarts`).
+   The map shows satellite imagery if you built it (see
+   :doc:`admin-map`). It always fits the window and zooms in to a few
    pixels per metre; ``Fit`` shows the whole world again. Icons sit exactly on
    their position. **Drag a player's icon** and drop it to teleport the player
    there. The icon stays under the pointer and at the drop point until you answer (see
