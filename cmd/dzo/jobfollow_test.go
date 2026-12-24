@@ -323,6 +323,106 @@ func TestScheduledRestartSkipsARunningJob(t *testing.T) {
 	assert.ErrorContains(t, err, "dzo stop x --cancel")
 }
 
+// Nobody reads the output of the timer.
+func TestScheduledRestartThatCannotBegin(t *testing.T) {
+	setup := func(t *testing.T) (e *cliEnv, alerts func() string) {
+		e = newCLIEnv(t, announcingSite(t))
+		alerts = e.alerted()
+		return e, alerts
+	}
+	scheduled := []string{"restart", "x", "--scheduled", "--minutes", "20", "--lock", "5", "--kick", "2"}
+	failed := func(e *cliEnv, alerts func() string, why string) {
+		t := e.t
+		t.Helper()
+		h, err := e.store.History("x", 0)
+		require.NoError(t, err)
+		require.Len(t, h, 1)
+		assert.False(t, h[0].Time.IsZero())
+		h[0].Time = time.Time{}
+		assert.Contains(t, h[0].Error, why)
+		h[0].Error = ""
+		assert.Equal(t, jobs.Entry{Kind: jobs.KindRestart, Reason: jobs.ReasonScheduled, Source: "cli", Result: jobs.PhaseFailed}, h[0])
+		assert.Equal(t, 1, strings.Count(alerts(), "job restart of x failed: "), alerts())
+		assert.Contains(t, alerts(), why)
+	}
+	for name, breaks := range map[string]string{"x": "x", "another server": "y"} {
+		t.Run("the site does not load because of "+name, func(t *testing.T) {
+			e, _ := setup(t)
+			writeFile(t, filepath.Join(e.data, "site", "instances", breaks, "instance.yaml"), "name: x\nbogus: [\n")
+			out, err := e.run(scheduled...)
+			require.NoError(t, err, out)
+			r := e.request("x")
+			assert.Equal(t, jobs.Timeline{Minutes: 20, Lock: 5, Kick: 2}, r.Timeline, "the numbers of the timer")
+			assert.True(t, r.Check, "the job looks at the site before it does anything, and tells")
+			assert.Equal(t, jobs.ReasonScheduled, r.Reason)
+			assert.Contains(t, out, "warning")
+		})
+	}
+	t.Run("the site does not load, and there are no numbers", func(t *testing.T) {
+		e, alerts := setup(t)
+		writeFile(t, filepath.Join(e.data, "site", "instances", "y", "instance.yaml"), "name: y\nbogus: [\n")
+		_, err := e.run("restart", "x", "--scheduled")
+		require.Error(t, err)
+		assert.Empty(t, e.read("args"), "if the site loads again meanwhile, that would be a restart at once")
+		failed(e, alerts, "not about this server")
+		h, err := e.store.History("x", 0)
+		require.NoError(t, err)
+		assert.NotContains(t, h[0].Error, "instances/y")
+	})
+	t.Run("the launch fails", func(t *testing.T) {
+		e, alerts := setup(t)
+		e.put("fails-x", "")
+		_, err := e.run(scheduled...)
+		require.ErrorContains(t, err, "no bus")
+		assert.Equal(t, 1, exitCode(err))
+		failed(e, alerts, "no bus")
+	})
+	t.Run("the job does not begin", func(t *testing.T) {
+		e, alerts := setup(t)
+		e.put("systemd-run", "#!/bin/sh\nexit 0\n")
+		_, err := e.run(scheduled...)
+		require.ErrorContains(t, err, "ended before it began")
+		failed(e, alerts, "ended before it began")
+	})
+	t.Run("the mark cannot be read", func(t *testing.T) {
+		e, alerts := setup(t)
+		writeFile(t, e.store.MarkPath("x"), "{")
+		_, err := e.run(scheduled...)
+		require.Error(t, err)
+		assert.Empty(t, e.read("args"))
+		failed(e, alerts, "maintenance")
+	})
+	t.Run("the history cannot be written", func(t *testing.T) {
+		e, alerts := setup(t)
+		e.put("fails-x", "")
+		writeFile(t, filepath.Join(e.store.Dir, "restarts"), "in the way")
+		out, err := e.run(scheduled...)
+		require.ErrorContains(t, err, "no bus")
+		assert.Contains(t, out, "the history was not written")
+		assert.Contains(t, alerts(), "no bus")
+	})
+	t.Run("not when a job runs", func(t *testing.T) {
+		e, alerts := setup(t)
+		e.running("x", jobs.KindRestart, jobs.PhaseLocked)
+		_, err := e.run(scheduled...)
+		require.NoError(t, err)
+		h, err := e.store.History("x", 0)
+		require.NoError(t, err)
+		assert.Empty(t, h)
+		assert.Empty(t, alerts())
+	})
+	t.Run("not by hand", func(t *testing.T) {
+		e, alerts := setup(t)
+		e.put("fails-x", "")
+		_, err := e.run("restart", "x", "--minutes", "20")
+		require.Error(t, err)
+		h, err := e.store.History("x", 0)
+		require.NoError(t, err)
+		assert.Empty(t, h)
+		assert.Empty(t, alerts())
+	})
+}
+
 func TestPlainStopWithABrokenConfig(t *testing.T) {
 	e := newCLIEnv(t, announcingSite(t))
 	writeFile(t, e.cfgPath, "paths: [\n")

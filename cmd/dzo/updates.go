@@ -398,13 +398,7 @@ func newRestartCmd() *cobra.Command {
 				return silent(cmd, cancelCountdown(ctx, cmd, l, name))
 			}
 			if scheduled {
-				switch _, marked, err := l.Store.Mark(name); {
-				case err != nil:
-					return err
-				case marked:
-					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s is in maintenance, skipped\n", name)
-					return nil
-				}
+				return scheduledRestart(cmd, cfg, l, name, &countdown)
 			}
 			inst, err := siteInstance(cfg, name)
 			if err != nil {
@@ -412,17 +406,7 @@ func newRestartCmd() *cobra.Command {
 			}
 			r := byHand(name, jobs.KindRestart)
 			r.Timeline = countdown.timeline(cmd, inst.Restarts.Announce, inst.Restarts.Announce.Text)
-			if !scheduled {
-				return launchAndFollow(cmd, cfg, configPath, r)
-			}
-			r.Reason, r.Actor = jobs.ReasonScheduled, ""
-			_, err = launchJob(cmd.Context(), cfg, l, r)
-			var busy *jobs.BusyError
-			if errors.As(err, &busy) { // which installs the waiting updates too, or keeps the server down
-				say(cmd.ErrOrStderr(), name, "the scheduled restart is skipped: %v", busy)
-				return nil
-			}
-			return err
+			return launchAndFollow(cmd, cfg, configPath, r)
 		},
 	}
 	configFlag(cmd, &configPath)
@@ -433,6 +417,64 @@ func newRestartCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&scheduled, "scheduled", false, "the restart timer gives this: skip a server in maintenance or with a job, and do not follow")
 	_ = cmd.Flags().MarkHidden("scheduled") // it fails only for an unknown flag
 	return cmd
+}
+
+// scheduledRestart launches the restart of the timer, and does not follow it. Nobody reads what it prints: a
+// restart that does not take place has to be in the history and in an alert. While there is a job, that does it.
+func scheduledRestart(cmd *cobra.Command, cfg *config.Config, l jobs.Launcher, name string, countdown *countdownFlags) error {
+	r := byHand(name, jobs.KindRestart)
+	r.Reason, r.Actor = jobs.ReasonScheduled, ""
+	switch _, marked, err := l.Store.Mark(name); {
+	case err != nil:
+		return notBegun(cmd, cfg, r, nil, fmt.Errorf("the maintenance mark cannot be read, the server was not restarted: %w", err))
+	case marked:
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s is in maintenance, skipped\n", name)
+		return nil
+	}
+	inst, err := siteInstance(cfg, name)
+	switch {
+	case err == nil:
+		r.Timeline = countdown.timeline(cmd, inst.Restarts.Announce, inst.Restarts.Announce.Text)
+	case !cmd.Flags().Changed("minutes"):
+		// If the site loads again when the job looks at it, that would be a restart without a countdown.
+		return notBegun(cmd, cfg, r, nil, err)
+	default:
+		// The timer gives the numbers. The job checks the site before it tells the players anything, and fails.
+		say(cmd.ErrOrStderr(), name, "warning: the configuration does not load, the job looks at it again: %v", err)
+		r.Timeline, r.Check = countdown.timeline(cmd, site.Announce{}, ""), true
+	}
+	_, err = launchJob(cmd.Context(), cfg, l, r)
+	var busy *jobs.BusyError
+	switch {
+	case errors.As(err, &busy): // which installs the waiting updates too, or keeps the server down
+		say(cmd.ErrOrStderr(), name, "the scheduled restart is skipped: %v", busy)
+		return nil
+	case err != nil && cmd.Context().Err() == nil:
+		return notBegun(cmd, cfg, r, inst, err)
+	}
+	return err
+}
+
+// notBegun does for a job that never was what a job does when it fails: the entry in the history and the alert. It
+// returns err. inst is nil if it is not known.
+func notBegun(cmd *cobra.Command, cfg *config.Config, r jobs.Request, inst *resolve.Instance, err error) error {
+	logf := func(f string, a ...any) { say(cmd.ErrOrStderr(), r.Instance, f, a...) }
+	text := recordError(cfg, r.Instance, "the journal of dzo-restart-"+r.Instance, logf)(err).Error()
+	if herr := (jobs.Store{Dir: cfg.Paths.DB}).Append(r.Instance, jobs.Entry{
+		Time: time.Now(), Kind: r.Kind, Reason: r.Reason, Actor: r.Actor, Source: r.Source, Result: jobs.PhaseFailed, Error: text,
+	}); herr != nil {
+		logf("the history was not written: %v", herr)
+	}
+	if send := newNotifier(cfg); send != nil {
+		ev := notify.Event{Kind: notify.KindJobFailed, Instance: r.Instance, Data: map[string]any{"Job": string(r.Kind) + " of " + r.Instance, "Error": text}}
+		if inst != nil {
+			ev.Targets = inst.Notify.Discord
+		}
+		if nerr := send(cmd.Context(), ev); nerr != nil {
+			logf("notification failed: %v", nerr)
+		}
+	}
+	return err
 }
 
 func newUnitsCmd() *cobra.Command {

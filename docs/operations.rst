@@ -372,6 +372,11 @@ effect until the next ``dzo instance apply`` or ``dzo units sync``. So the resta
 The ``text`` is not in the service: the restart reads it when it starts. The timer fires with an accuracy of one
 second.
 
+If a scheduled restart cannot take place, the server keeps running, the restart history has a ``failed`` entry with the
+reason, and Discord gets an alert. This occurs if the configuration does not load, if dzo cannot read the
+:ref:`maintenance <maintenance>` mark, or if systemd does not start the job. A restart that dzo skips, because the server
+is in maintenance or a job runs, is not in the history.
+
 For a one-off restart ("today at 18:30"), run ``dzo restart <name>`` at that time, for example with
 ``systemd-run --user --on-calendar='2026-12-24 18:30' dzo restart <name>``. Give the full date: a
 time alone (``18:30``) repeats every day. The countdown begins at that time. The web interface cannot schedule restarts yet.
