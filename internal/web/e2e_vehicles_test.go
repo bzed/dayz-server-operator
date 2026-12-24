@@ -27,13 +27,9 @@ func (b *browser) openVehiclePanel(t *testing.T, e *env) {
 		chromedp.Poll(`document.querySelector(`+jsString(btn)+`) !== null`, nil))
 	// The tables above load by polling and push the rows down, so a click at the coordinates of the button can
 	// land on another vehicle's row: click the element itself, until htmx has bound it.
-	require.Eventually(t, func() bool {
-		if b.count(vehiclePanel) == 1 {
-			return true
-		}
+	repeatUntil(t, func() bool { return b.count(vehiclePanel) == 1 }, func() {
 		_ = chromedp.Run(b.ctx, chromedp.Evaluate(`(document.querySelector(`+jsString(btn)+`)||{click:function(){}}).click()`, nil))
-		return false
-	}, 15*time.Second, 300*time.Millisecond, "the vehicle panel opens")
+	}, "the vehicle panel opens")
 	require.Equal(t, 1, b.count(vehiclePanel+` button[hx-post$="/vehicles/1.2.3.4/flip"]`), "the panel is the OffroadHatchback's")
 }
 
@@ -254,13 +250,9 @@ func TestE2EVehicleUncoverSendsTheCommand(t *testing.T) {
 	const btn = `button[hx-get$="/vehicles/c1.2.3/panel"]`
 	b.run(t, chromedp.Navigate(e.url("/b/main/i/alpha")),
 		chromedp.Poll(`document.querySelector(`+jsString(btn)+`) !== null`, nil))
-	require.Eventually(t, func() bool {
-		if b.count(vehiclePanel) == 1 {
-			return true
-		}
+	repeatUntil(t, func() bool { return b.count(vehiclePanel) == 1 }, func() {
 		_ = chromedp.Run(b.ctx, chromedp.Evaluate(`(document.querySelector(`+jsString(btn)+`)||{click:function(){}}).click()`, nil))
-		return false
-	}, 15*time.Second, 300*time.Millisecond, "the vehicle panel opens")
+	}, "the vehicle panel opens")
 	require.Contains(t, b.textOf(vehiclePanel), "The cover holds a Sedan_02", "the panel names the cover")
 	require.Zero(t, b.count(vehiclePanel+` button[hx-post$="/flip"]`), "a covered vehicle is not flipped")
 

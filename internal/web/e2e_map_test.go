@@ -260,7 +260,7 @@ func TestE2EMapPlayerNoteShowsMarkupAsText(t *testing.T) {
 func TestE2EMapDoesNotZoomToAPlayerOfAnotherInstance(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
-	aliceOnly(e, true, 7500, 7600)
+	aliceOnly(e, true, 1500, 1500) // far from the middle of the whole map
 	b := mapOnPlayer(t, e, "player=76561198000000099&name=Ghost")
 	require.Eventually(t, func() bool { shown, _ := b.note(); return shown }, 10*time.Second, 100*time.Millisecond, "the note is shown")
 	require.Eventually(t, func() bool { return b.count(".pm-wrap") == 1 }, 10*time.Second, 100*time.Millisecond, "the other player is on the map")

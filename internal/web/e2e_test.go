@@ -191,18 +191,31 @@ func (b *browser) run(t *testing.T, actions ...chromedp.Action) {
 
 func (e *env) url(path string) string { return e.web.URL + path }
 
-// clickUntil clicks sel until done reports the click's effect. htmx binds the elements it has just swapped in
-// a moment after they are visible, and a click before that does nothing; the clicks it is used for are
-// idempotent (opening a panel, a dialog, answering a dismissed confirmation).
+// clickAgain is how long a click has for its effect before it is repeated.
+const clickAgain = 2 * time.Second
+
+// clickUntil clicks sel until done reports the click's effect.
 func (b *browser) clickUntil(t *testing.T, sel string, done func() bool) {
 	t.Helper()
+	repeatUntil(t, done, func() { _ = chromedp.Run(b.ctx, chromedp.Click(sel, chromedp.ByQuery)) }, "clicking %s had no effect", sel)
+}
+
+// repeatUntil clicks until done reports the click's effect. htmx binds the elements it has just swapped in a moment
+// after they are visible, and a click before that does nothing. A click whose effect only takes its time must not be
+// repeated: the second one closes the panel that the first one opens, or sends a command twice.
+func repeatUntil(t *testing.T, done func() bool, click func(), msgAndArgs ...any) {
+	t.Helper()
+	var clicked time.Time
 	require.Eventually(t, func() bool {
 		if done() {
 			return true
 		}
-		_ = chromedp.Run(b.ctx, chromedp.Click(sel, chromedp.ByQuery))
+		if time.Since(clicked) >= clickAgain {
+			click()
+			clicked = time.Now()
+		}
 		return false
-	}, 15*time.Second, 50*time.Millisecond, "clicking %s had no effect", sel)
+	}, 20*time.Second, 50*time.Millisecond, msgAndArgs...)
 }
 
 // followLink waits until the link sel is visible and clicks it. The look-up and the click are one step in the
