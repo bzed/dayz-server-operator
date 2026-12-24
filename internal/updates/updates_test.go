@@ -348,6 +348,23 @@ func TestRefreshAndApplyFailures(t *testing.T) {
 	assert.Empty(t, mustState(t, ev).Instances["x"].LastError)
 }
 
+func TestALaunchThatKeepsFailingIsToldOnce(t *testing.T) {
+	ev := newEnv(t, "updates: {policy: auto}\n")
+	ev.mod("g2")
+	fails := func(why string) string {
+		ev.events = nil
+		// As from jobs.Store.PutRequest: the temporary file has another name each time.
+		ev.launchErr = fmt.Errorf("jobs: safefs: openat jobs/requests/.tmp-%s: %s", jobs.NewID(), why)
+		require.Equal(t, "failed", ev.outcome(ev.check(true)).Action)
+		assert.Equal(t, ev.launchErr.Error(), mustState(t, ev).Instances["x"].LastError)
+		ev.advance(time.Hour)
+		return ev.kinds()
+	}
+	assert.Equal(t, "job_failed", fails("no space left on device"))
+	assert.Empty(t, fails("no space left on device"), "the same error, an hour later")
+	assert.Equal(t, "job_failed", fails("read-only file system"), "another error")
+}
+
 func TestAnInstanceThatDoesNotResolveDoesNotStopTheOthers(t *testing.T) {
 	ev := newEnv(t, "")
 	write(t, filepath.Join(ev.data, "site", "instances", "bad", "instance.yaml"), "name: bad\nproduct: nope\nmap: m\nmission_source: {git: g, ref: r, path: p}\nports: {game: 1}\nnetwork: host\n")
