@@ -406,8 +406,8 @@ func (c *Client) Stream(ctx context.Context, name string, fn func(kind string, d
 	return c.StreamOnly(ctx, name, "", fn)
 }
 
-// StreamOnly is Stream limited to one kind of event ("feed"): no snapshot of the rest. An empty only is
-// the whole stream.
+// StreamOnly is Stream limited to the kinds of events in only: "feed", "status" (which starts with the present
+// one) or "feed,status". There is no snapshot of the rest. An empty only is the whole stream.
 func (c *Client) StreamOnly(ctx context.Context, name, only string, fn func(kind string, data json.RawMessage)) error {
 	path := inst(name) + "/stream"
 	if only != "" {

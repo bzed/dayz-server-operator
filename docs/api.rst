@@ -289,9 +289,11 @@ All paths start with ``/api/v1``. Responses are JSON. The one exception is ``GET
    * - ``GET /``
      - installation name, dzo version, API version, your role
    * - ``GET /instances``
-     - instances you can see, each with the mod's connection state and counts
+     - instances you can see, each with the mod's connection state and counts, and the state of its restarts
+       (see :ref:`restart-state`)
    * - ``GET /instances/<i>``
-     - one instance's state, with ``next_restart`` when the instance has a ``restarts.schedule``
+     - one instance's state, as in the list. ``restart`` is the state of its restarts, updates and maintenance, and
+       ``next_restart`` is the time of the next restart (see :ref:`restart-state`)
    * - ``GET /instances/<i>/players``
      - online players: Steam ID, name, position, health, ping, vehicle. With Expansion, three more fields
        (see :ref:`affiliations`): ``faction`` with ``faction_set`` (the AI faction; ``faction_set`` is false when the
@@ -321,7 +323,10 @@ All paths start with ``/api/v1``. Responses are JSON. The one exception is ``GET
    * - ``GET /instances/<i>/stream``
      - server-sent events ``status``, ``players``, ``vehicles``, ``markers``,
        ``events``, ``result`` and ``feed``; the current state first, then every change.
-       ``?only=feed`` sends just the ``feed`` events and no snapshot
+       ``only`` limits the stream to some kinds of events: ``feed``, ``status`` or ``feed,status``. Any other value
+       answers ``400``. With ``status``, the first event is the present status, at once. ``?only=feed``
+       has no first state. A ``status`` event has the same content as ``GET /instances/<i>``. dzo sends one when
+       the state of the restarts changes, also for a server that is down or has no mod
    * - ``GET /instances/<i>/feed[?after=<id>&limit=<n>]``
      - the game events (see :ref:`event-feed`), oldest first: those with an ``id`` above ``after``
        (at most ``limit``), or the newest ``limit`` without ``after``. A reader that remembers the last
@@ -331,6 +336,114 @@ All paths start with ``/api/v1``. Responses are JSON. The one exception is ``GET
      - audit entries, newest first (``admin`` role)
 
 Players are identified by their Steam ID only.
+
+.. _restart-state:
+
+The state of the restarts
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The status of an instance has the part ``restart``. ``dzo serve`` takes it from the files of the restart jobs, from
+systemd and from the update check. It does not need the mod: a server that is down or has no ``dzo-admin`` has
+this part too. This example shows a server that restarts for a mod update:
+
+.. code-block:: json
+
+   {
+     "server": "active",
+     "job": {
+       "id": "9f2c41d07be6a835", "instance": "chernarus", "kind": "restart", "reason": "update",
+       "mods": ["@CF"], "source": "cli",
+       "minutes": 15, "lock": 5, "kick": 1, "text": "Update of the mods",
+       "began": "2026-12-24T12:00:00Z", "lock_at": "2026-12-24T12:10:00Z",
+       "kick_at": "2026-12-24T12:14:00Z", "down_at": "2026-12-24T12:15:00Z",
+       "phase": "announcing", "updated": "2026-12-24T12:00:01Z"
+     },
+     "next": "2026-12-24T20:00:00+01:00",
+     "waiting": ["@CF"],
+     "waiting_at": "2026-12-24T20:00:00+01:00",
+     "last": {"time": "2026-12-24T03:00:00Z", "kind": "restart", "reason": "scheduled", "result": "done", "seconds": 95},
+     "announce": {"minutes": 30, "lock": 10, "kick": 3, "text": "Scheduled restart"}
+   }
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 75
+
+   * - Field
+     - Meaning
+   * - ``server``
+     - the state of the systemd unit of the server: ``active``, ``reloading``, ``inactive``, ``failed``,
+       ``activating`` or ``deactivating``. ``queued`` means that systemd has a start or stop job for a unit that is
+       down, and the unit waits for it. It is empty when systemd did not answer
+   * - ``job``
+     - the job that runs, or the last job when it failed or was interrupted. It is left out in all other cases: a job
+       that is done or cancelled is only in ``last``
+   * - ``next``
+     - the next scheduled restart, in the time zone of the host. It is the time when the server goes down, not
+       the start of the countdown. It comes from the systemd timer, not from the ``restarts.schedule`` of the site: a
+       change of the site shows after ``dzo units sync``. Without ``next`` and without ``next_unknown``, no
+       restart is scheduled
+   * - ``next_unknown``
+     - ``true`` when dzo does not know the next scheduled restart, for example because systemd did not answer
+   * - ``waiting``
+     - the mods with an installed update that the server does not use yet. The next start of the server uses them
+   * - ``waiting_at``
+     - the scheduled restart that takes these updates into use. It is left out when there is none, or when it is
+       not known
+   * - ``waiting_why``
+     - why the update check did not restart the server for the updates. The check runs once an hour. The field is
+       left out when a restart ran or the server started after the last check: the reason can be wrong then
+   * - ``maintenance``
+     - the server is stopped for maintenance: ``since``, ``by``, ``message`` and ``start_after_reboot``. The schedule
+       skips such a server, so ``next`` and ``waiting_at`` are left out. Only ``start_after_reboot`` is there when
+       dzo cannot read the mark of the maintenance
+   * - ``last``
+     - the newest entry of the restart history: ``id``, ``time``, ``kind``, ``reason``, ``mods``, ``build``,
+       ``actor``, ``source``, ``result`` (a final phase), ``error``, ``ended_by`` and ``seconds``
+   * - ``announce``
+     - the countdown that a restart of this server has by default: ``minutes``, ``lock``, ``kick`` and ``text``
+
+A job has these fields. Fields without a value are left out.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 75
+
+   * - Field
+     - Meaning
+   * - ``kind``
+     - ``restart``, ``stop`` or ``start``
+   * - ``reason``
+     - ``scheduled``, ``update``, ``manual``, ``upgrade``, ``reboot`` or ``crash``
+   * - ``phase``
+     - ``checking``, ``announcing``, ``locked``, ``kicked``, ``stopping``, ``deploying`` or ``starting`` while the
+       job runs. ``failed`` or ``interrupted`` when it ended. A job whose process died without a word is
+       ``interrupted`` too, and ``error`` names the phase
+   * - ``queued``
+     - ``true`` while the job waits for the start of another server
+   * - ``began``, ``lock_at``, ``kick_at``, ``down_at``
+     - when the job began, and when it locks the server, kicks the players and takes the server down
+   * - ``minutes``, ``lock``, ``kick``, ``text``
+     - the countdown and its message
+   * - ``mods``, ``build``, ``prev_build``, ``installed``
+     - the updates that the job is for, the build of the server that it installs and the one before, and the updates
+       that it installed
+   * - ``actor``, ``source``, ``ended_by``
+     - who asked for the job and from where, and who ended it
+   * - ``note``, ``error``
+     - what the job says about itself, and why it failed
+   * - ``id``, ``instance``, ``updated``
+     - the id of the job, its server, and since when the job has this state
+
+``next_restart`` in the status is ``down_at`` of the restart that runs, or else ``next``. It is left out when
+neither is known.
+
+A role below ``operator`` does not see who did something: ``actor``, ``by`` and ``ended_by`` are ``an admin``
+(``ended_by`` stays ``system shutdown`` when no person ended the job). For it the messages (``text`` and ``message``), ``error`` and ``note`` are left out too.
+
+dzo looks at the files of the jobs once a second. It asks systemd once a minute, and also after a change of these
+files and after a reload of the site. So a change of a job shows after about a second, and a change of a
+timer after a minute at most.
 
 Acting
 ------

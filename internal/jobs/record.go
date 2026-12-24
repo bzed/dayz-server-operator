@@ -72,6 +72,21 @@ type Timeline struct {
 	Text    string `json:"text,omitempty"`
 }
 
+// Configured is a countdown of the configuration in the form that a job takes: the text on one line, without
+// control characters and cut to the limit, and the numbers fitted.
+func Configured(minutes, lock, kick int, text string) Timeline {
+	text = strings.Map(func(r rune) rune { // which also replaces invalid UTF-8
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, strings.Join(strings.Fields(text), " "))
+	if len(text) > maxText {
+		text = strings.ToValidUTF8(text[:maxText], "")
+	}
+	return Timeline{Minutes: minutes, Lock: lock, Kick: kick, Text: text}.Fitted(false, false)
+}
+
 // Fitted lowers the lock and the kick to the other numbers, unless they were given. The lock is never
 // later than the kick, which locks the server too. It is how the numbers of the configuration become a
 // countdown, on the command line and in the units.

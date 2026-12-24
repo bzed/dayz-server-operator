@@ -316,6 +316,7 @@ mission_source: {git: https://example.invalid/m.git, ref: main, path: x}
 ports: {game: 2302}
 network: host
 `)
+	pathSystemctl(t, showState("active"))
 	out := runUntil(t, "mod endpoint on", "serve", "--config", cfg)
 	require.Contains(t, out, "api on 127.0.0.1:")
 	_, err := runCmd(t, "serve", "--config", filepath.Join(t.TempDir(), "nope.yaml"))

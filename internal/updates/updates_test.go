@@ -204,6 +204,7 @@ func TestAutoLaunchesOneAnnouncedJob(t *testing.T) {
 	assert.Equal(t, jobs.Timeline{Minutes: 5, Lock: 3, Kick: 3, Text: "MOD UPDATE"}, ev.countdown, "fitted: the lock is not later than the kick")
 	assert.Empty(t, ev.kinds(), "the job sends the notifications")
 	assert.Equal(t, "an update restart was started", mustState(t, ev).Instances["x"].Decision)
+	assert.True(t, mustState(t, ev).Instances["x"].DecidedAt.Equal(ev.now), "it can be compared with what happened later")
 	ev.advance(time.Hour)
 	o = ev.outcome(ev.check(true))
 	assert.Equal(t, "none", o.Action, "after the update nothing is pending")
@@ -739,6 +740,7 @@ func TestAPausedCheckSaysWhyUpdatesWait(t *testing.T) {
 	is := mustState(t, ev).Instances["x"]
 	assert.Equal(t, []string{"@tools"}, is.Pending)
 	assert.Equal(t, "update restarts are paused until `dzo steam login` succeeds", is.Decision)
+	assert.True(t, is.DecidedAt.Equal(ev.now))
 }
 
 func TestCrashesDoNotStartMaxDelayAgain(t *testing.T) {

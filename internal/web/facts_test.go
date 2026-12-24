@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"github.com/bzed/dayz-server-operator/internal/admin"
+	"github.com/bzed/dayz-server-operator/internal/jobs"
 )
 
 func TestSpanMatchesTheMap(t *testing.T) {
@@ -61,7 +62,8 @@ func TestRestartOverdueSaysNow(t *testing.T) {
 
 func TestDashboardShowsTheFacts(t *testing.T) {
 	e := newEnv(t, "admin")
-	e.hub.NextRestart = func(t time.Time) time.Time { return t.Add(47*time.Minute + 30*time.Second) }
+	next := time.Now().Add(47*time.Minute + 30*time.Second)
+	e.hub.SetRestart(jobs.State{Next: &next})
 	e.hub.Sync(admin.SyncRequest{Proto: 1, Has: []string{"clock"}, Clock: 14*60 + 5, Players: []admin.Player{{SteamID: "1", Name: "a"}}})
 	_, body, _ := e.get("/")
 	for _, want := range []string{"enoch", "14:05", "restart in 47m", "0.1.0", "up &lt;1m"} {

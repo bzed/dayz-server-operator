@@ -5,11 +5,13 @@ package web
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -471,25 +473,33 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	only := r.URL.Query().Get("only")
-	if only != "" && only != "feed" {
-		http.Error(w, "only must be feed", http.StatusBadRequest)
+	kinds, err := api.StreamKinds(only)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Accel-Buffering", "no")
 	started := false
-	if only != "" {
-		// A feed stream has no snapshot to start with: open it now, so the browser knows it is connected.
-		started = true
-		w.WriteHeader(http.StatusOK)
-		fl.Flush()
+	relay := func(only string) error {
+		if only == "feed" {
+			// A feed stream has no snapshot to start with: open it now, so the browser knows it is connected.
+			started = true
+			w.WriteHeader(http.StatusOK)
+			fl.Flush()
+		}
+		return c.StreamOnly(r.Context(), inst, only, func(kind string, data json.RawMessage) {
+			started = true
+			_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", kind, data)
+			fl.Flush()
+		})
 	}
-	err := c.StreamOnly(r.Context(), inst, only, func(kind string, data json.RawMessage) {
-		started = true
-		_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", kind, data)
-		fl.Flush()
-	})
+	err = relay(only)
+	var refused *apiclient.Error
+	if errors.As(err, &refused) && refused.Status == http.StatusBadRequest && slices.Contains(kinds, "feed") && !started {
+		err = relay("feed") // an older dzo serve has no status beside the feed
+	}
 	if err != nil && !started {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 	}

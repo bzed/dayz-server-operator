@@ -59,6 +59,7 @@ type InstanceState struct {
 	LastRestartAt time.Time `json:"last_restart_at,omitzero"` // only read, for a server without a history
 	Notified      string    `json:"notified,omitempty"`       // the pending set the admins were told about
 	Decision      string    `json:"decision,omitempty"`
+	DecidedAt     time.Time `json:"decided_at,omitzero"` // Decision does not know what happened after it
 	LastError     string    `json:"last_error,omitempty"`
 }
 
@@ -304,6 +305,7 @@ func (e *Engine) Check(ctx context.Context, apply bool) (Report, error) {
 
 	for _, n := range names {
 		var out Outcome
+		st.inst(n).DecidedAt = e.now()
 		if inst := insts[n]; inst != nil {
 			out = e.act(ctx, &st, inst, apply)
 		} else {
@@ -387,6 +389,7 @@ func byPolicy(p site.UpdatePolicy) (reason, decision string, ok bool) {
 // pause tells that Steam wants a login, and notes for every server why its updates wait.
 func (e *Engine) pause(ctx context.Context, st *State, names []string, insts map[string]*resolve.Instance, now time.Time, reason string) {
 	for _, name := range names {
+		st.inst(name).DecidedAt = now
 		inst := insts[name]
 		if inst == nil {
 			unresolved(st.inst(name))

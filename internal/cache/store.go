@@ -140,7 +140,7 @@ func (s *Store) Generations() ([]string, error) {
 // Current resolves the "current" symlink and returns the generation id it
 // points to, or "" if none is set.
 func (s *Store) Current() (string, error) {
-	link := filepath.Join(s.Root, currentLinkName)
+	link := s.CurrentLink()
 	target, err := os.Readlink(link)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -151,6 +151,9 @@ func (s *Store) Current() (string, error) {
 	return filepath.Base(target), nil
 }
 
+// CurrentLink is the link that says which generation is the current one; SetCurrent replaces it.
+func (s *Store) CurrentLink() string { return filepath.Join(s.Root, currentLinkName) }
+
 // SetCurrent atomically points "current" at generation id (create-and-
 // rename, so readers never observe a missing or half-written symlink).
 func (s *Store) SetCurrent(id string) error {
@@ -159,7 +162,7 @@ func (s *Store) SetCurrent(id string) error {
 		if _, err := os.Stat(target); err != nil {
 			return fmt.Errorf("cache: generation %q does not exist: %w", id, err)
 		}
-		link := filepath.Join(s.Root, currentLinkName)
+		link := s.CurrentLink()
 		tmp := link + ".tmp"
 		_ = os.Remove(tmp) // best-effort cleanup of a stale temp link; SetCurrent below still catches a real problem
 		if err := os.Symlink(id, tmp); err != nil {
@@ -197,7 +200,7 @@ func (s *Store) removeLocked(id string) error {
 }
 
 func (s *Store) currentLocked() (string, error) {
-	link := filepath.Join(s.Root, currentLinkName)
+	link := s.CurrentLink()
 	target, err := os.Readlink(link)
 	if err != nil {
 		if os.IsNotExist(err) {

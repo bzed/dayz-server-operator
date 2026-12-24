@@ -64,3 +64,23 @@ func TestWaitingIgnoresAModThatIsNotInstalled(t *testing.T) {
 	i.Mods[0].Generation = ""
 	assert.Empty(t, Waiting(i), "there is nothing to install")
 }
+
+func TestWaitingFilesAndStarted(t *testing.T) {
+	e := newEnv(t)
+	assert.True(t, Started(e.inst("x")).IsZero())
+	e.sync(false)
+	require.NoError(t, RecordRunning(e.inst("x"), GensOf(e.inst("x"))))
+	assert.False(t, Started(e.inst("x")).IsZero())
+	files := WaitingFiles(e.opts.Cfg, e.inst("x"))
+	require.Len(t, files, 3)
+	for _, f := range files {
+		_, err := os.Lstat(f)
+		require.NoError(t, err)
+	}
+	link, err := os.Readlink(files[2])
+	require.NoError(t, err)
+	assert.Equal(t, "g1", link)
+	i := e.inst("x")
+	i.Mods[0].Local, i.Mods[0].ID, i.Product.WorkshopAppID = "", 42, 7
+	assert.Contains(t, WaitingFiles(e.opts.Cfg, i)[2], "workshop/7/42/")
+}

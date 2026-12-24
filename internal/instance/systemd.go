@@ -16,6 +16,10 @@ import (
 // maxLeadMinutes bounds the countdown a restart timer may announce (a day).
 const maxLeadMinutes = 1440
 
+// showGrace is how long show waits for the end of the output after its context has ended and systemctl was
+// killed: a child of it may keep the output open.
+const showGrace = time.Second
+
 // show asks systemd about units in one call. It answers with one property map per unit, by Id.
 // The times must not depend on a time zone. systemd 262 prints epoch seconds with --timestamp=unix.
 // systemd 257 (Debian trixie) ignores that option for NextElapseUSecRealtime and prints a date in
@@ -29,6 +33,7 @@ func (l Lifecycle) show(ctx context.Context, units ...string) ([]map[string]stri
 	cmd := exec.CommandContext(ctx, l.command(), args...) //nolint:gosec // command/args are operator-configured or built from a validated instance name, not external input
 	// Added to the environment, not replacing it: --user needs XDG_RUNTIME_DIR.
 	cmd.Env = append(cmd.Environ(), "TZ=UTC", "LC_ALL=C")
+	cmd.WaitDelay = showGrace
 	// Output, not CombinedOutput: a warning on stderr is not a property.
 	out, err := cmd.Output()
 	if err != nil {
@@ -72,15 +77,11 @@ func (l Lifecycle) UnitCommand(ctx context.Context, unit string) (state, command
 	if err != nil {
 		return "", "", err
 	}
-	if len(blocks) == 0 || blocks[0]["ActiveState"] == "" {
+	if len(blocks) == 0 || stateOf(blocks[0]) == "" {
 		return "", "", fmt.Errorf("instance: systemd gave no state for %s", unit)
 	}
 	command, _ = execCommand(blocks[0]["ExecStart"])
-	state = blocks[0]["ActiveState"]
-	if job := blocks[0]["Job"]; Down(state) && job != "" && job != "0" {
-		state = StateQueued
-	}
-	return state, command, nil
+	return stateOf(blocks[0]), command, nil
 }
 
 // execCommand is the command line in an ExecStart property.
@@ -118,35 +119,15 @@ type Schedule struct {
 // NextRestart asks systemd when dzo-restart-<name>.timer fires next, and adds the countdown its
 // service was generated with (--minutes): the restart happens at the end of the countdown.
 func (l Lifecycle) NextRestart(ctx context.Context, name string) (Schedule, error) {
-	timer, service := "dzo-restart-"+name+".timer", "dzo-restart-"+name+".service"
-	blocks, err := l.show(ctx, timer, service)
+	timer, service := restartUnits(name)
+	u, err := l.Units(ctx, timer, service)
 	if err != nil {
 		return Schedule{}, err
 	}
-	units := map[string]map[string]string{}
-	for _, b := range blocks {
-		units[b["Id"]] = b
-	}
-	t, ok := units[timer]
-	if !ok {
+	if _, ok := u[timer]; !ok {
 		return Schedule{}, fmt.Errorf("instance: systemd gave no answer for %s", timer)
 	}
-	switch t["LoadState"] {
-	case "not-found":
-		return Schedule{Known: true}, nil
-	case "loaded":
-	default:
-		return Schedule{}, nil
-	}
-	next, ok := parseElapse(t["NextElapseUSecRealtime"])
-	if !ok {
-		return Schedule{}, nil
-	}
-	lead, ok := countdownLead(units[service]["ExecStart"])
-	if !ok {
-		return Schedule{}, nil
-	}
-	return Schedule{Next: next.Add(lead), Known: true}, nil
+	return u.NextRestart(name), nil
 }
 
 // parseElapse reads a time of systemd: "@<seconds>" (systemd 262), or the date systemd 257 prints

@@ -141,9 +141,6 @@ func AddHubs(reg *admin.Registry, cfg *config.Config, tree *site.Tree) error {
 		names = append(names, inst.Name)
 		h := admin.NewHub(inst.Name)
 		h.Allow, h.Deny, h.Kinds, h.MarkerDir = inst.Admin.AllowClasses, inst.Admin.DenyClasses, vehicleKinds(inst), admin.MarkerDir(inst.Paths.Profiles)
-		if sched := inst.Restarts.Schedule; len(sched) > 0 {
-			h.NextRestart = func(after time.Time) time.Time { return site.NextRestart(sched, after) }
-		}
 		h.Styles = map[string]admin.Layer{}
 		for _, w := range watchRules(inst) {
 			h.Styles[w.Layer] = admin.Layer{Name: w.Layer, Icon: w.Icon, Color: w.Color, Visibility: w.Visibility}
@@ -155,6 +152,15 @@ func AddHubs(reg *admin.Registry, cfg *config.Config, tree *site.Tree) error {
 	}
 	reg.Retain(names)
 	return nil
+}
+
+// Control keeps the state of the restarts of every server in the hubs (internal/control, which this package
+// cannot import).
+type Control interface {
+	// Reloaded gets the site at the start and after every reload, when every server has its hub.
+	Reloaded(tree *site.Tree)
+	// Watch returns when ctx ends.
+	Watch(ctx context.Context)
 }
 
 // Options are the parts of Run the caller can replace in tests.
@@ -172,6 +178,10 @@ type Options struct {
 	Lookups bool
 	// Notify posts the killfeed to Discord (cmd/dzo passes the notifier of config.yaml); nil posts nothing.
 	Notify func(context.Context, notify.Event) error
+	// Hubs is the registry that Run fills and serves, for a Control that works with it; nil makes one.
+	Hubs *admin.Registry
+	// Control tells the state of the restarts; without it (nil) the status has none.
+	Control Control
 }
 
 func newServer(h http.Handler) *http.Server {
@@ -255,7 +265,10 @@ func Run(ctx context.Context, cfg *config.Config, o Options) error {
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
-	reg := admin.NewRegistry(TokenDir(cfg))
+	reg := o.Hubs
+	if reg == nil {
+		reg = admin.NewRegistry(TokenDir(cfg))
+	}
 	reg.Logf = logf
 	tree, err := o.Load()
 	if err != nil {
@@ -266,6 +279,13 @@ func Run(ctx context.Context, cfg *config.Config, o Options) error {
 	}
 	reg.LogTokens()
 	go reg.Watch(ctx)
+	if o.Control != nil {
+		o.Control.Reloaded(tree)
+		cctx, ccancel := context.WithCancel(ctx)
+		var cwg sync.WaitGroup
+		cwg.Go(func() { o.Control.Watch(cctx) })
+		defer func() { ccancel(); cwg.Wait() }()
+	}
 	kctx, kcancel := context.WithCancel(ctx)
 	kf := &killfeed.Manager{Notify: o.Notify, Logf: logf}
 	defer func() { kcancel(); kf.Wait() }()
@@ -406,6 +426,9 @@ func Run(ctx context.Context, cfg *config.Config, o Options) error {
 			if err != nil {
 				logf("reload failed, keeping the old instances: %v", err)
 				continue
+			}
+			if o.Control != nil {
+				o.Control.Reloaded(t)
 			}
 			msgs.stop()
 			if msgs, err = startMessengers(ctx, cfg, t, reg, logf); err != nil {

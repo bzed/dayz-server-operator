@@ -78,3 +78,14 @@ func TestBootID(t *testing.T) {
 	assert.NotEmpty(t, id)
 	assert.Equal(t, strings.TrimSpace(id), id)
 }
+
+func TestConfigured(t *testing.T) {
+	got := jobs.Configured(30, 40, 3, " Restart\nsoon\x1b! ")
+	assert.Equal(t, jobs.Timeline{Minutes: 30, Lock: 30, Kick: 3, Text: "Restart soon!"}, got)
+	got = jobs.Configured(1, 0, 0, strings.Repeat("ä", 300)+"\xff")
+	require.NoError(t, got.Validate())
+	assert.Len(t, got.Text, 400)
+	got = jobs.Configured(1, 0, 0, "x"+strings.Repeat("ä", 300))
+	require.NoError(t, got.Validate())
+	assert.Len(t, got.Text, 399, "no half character")
+}

@@ -27,6 +27,7 @@ import (
 	"github.com/bzed/dayz-server-operator/internal/apiclient"
 	"github.com/bzed/dayz-server-operator/internal/auth"
 	"github.com/bzed/dayz-server-operator/internal/geoip/geoiptest"
+	"github.com/bzed/dayz-server-operator/internal/jobs"
 	"github.com/bzed/dayz-server-operator/internal/moderation"
 )
 
@@ -255,11 +256,12 @@ func demoEnv(t *testing.T) (url string) {
 
 	restart := now.Add(107 * time.Minute)
 	main := hubs.Add(admin.NewHub(demoInst))
-	main.NextRestart = func(time.Time) time.Time { return restart }
+	main.SetRestart(jobs.State{Next: &restart})
 	demoFeed(t, filepath.Join(dir, "feed.jsonl"), now)
 	require.NoError(t, main.UseFeedLog(&admin.FeedLog{Path: filepath.Join(dir, "feed.jsonl")}))
 	livonia := hubs.Add(admin.NewHub("livonia"))
-	livonia.NextRestart = func(time.Time) time.Time { return restart.Add(time.Hour) }
+	later := restart.Add(time.Hour)
+	livonia.SetRestart(jobs.State{Next: &later})
 	hubs.Add(admin.NewHub("sakhal-test"))
 
 	first := demoSync(t)

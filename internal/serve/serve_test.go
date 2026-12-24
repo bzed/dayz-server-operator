@@ -166,6 +166,65 @@ func TestRunEndToEnd(t *testing.T) {
 	_ = admin.ProtocolVersion
 }
 
+// fakeControl notes what Run tells it.
+type fakeControl struct {
+	hubs     *admin.Registry
+	reloaded chan []string // the names of the site, only of servers that have a hub
+	ended    chan struct{}
+}
+
+func (f *fakeControl) Reloaded(tree *site.Tree) {
+	var names []string
+	for _, n := range tree.InstanceNames() {
+		if _, ok := f.hubs.Hub(n); ok {
+			names = append(names, n)
+		}
+	}
+	f.reloaded <- names
+}
+
+func (f *fakeControl) Watch(ctx context.Context) {
+	<-ctx.Done()
+	close(f.ended)
+}
+
+func TestRunTellsTheControl(t *testing.T) {
+	cfg, tree := fixture(t)
+	reg := admin.NewRegistry(TokenDir(cfg))
+	ctl := &fakeControl{hubs: reg, reloaded: make(chan []string, 1), ended: make(chan struct{})}
+	smaller := *tree
+	smaller.Instances = map[string]site.Instance{"beta": tree.Instances["beta"]}
+	trees := make(chan *site.Tree, 3)
+	trees <- tree
+	trees <- nil // does not load
+	trees <- &smaller
+	reload := make(chan struct{})
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		done <- Run(ctx, cfg, Options{
+			Version: "test", Reload: reload, Hubs: reg, Control: ctl, Logf: t.Logf,
+			Load: func() (*site.Tree, error) {
+				if t := <-trees; t != nil {
+					return t, nil
+				}
+				return nil, os.ErrInvalid
+			},
+		})
+	}()
+	assert.Equal(t, []string{"alpha", "beta"}, <-ctl.reloaded)
+	reload <- struct{}{}
+	reload <- struct{}{}
+	assert.Equal(t, []string{"beta"}, <-ctl.reloaded)
+	cancel()
+	require.NoError(t, <-done)
+	select {
+	case <-ctl.ended:
+	default:
+		require.FailNow(t, "Run did not wait for the end of Watch")
+	}
+}
+
 // selfSigned writes a certificate for 127.0.0.1 and its key under dir and returns the paths.
 func selfSigned(t *testing.T, dir string) (cert, key string) {
 	t.Helper()

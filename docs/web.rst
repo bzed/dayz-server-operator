@@ -295,8 +295,9 @@ Dashboard
    The instances of the installation. The page shows the dzo-admin connection state, the world,
    the in-game time (sun or moon) and the players online. It also shows the vehicles, how long the
    game server has been up and the version of the dzo-admin mod. It also shows the time to the next
-   scheduled restart (``now`` when it is overdue). An instance whose mod is
-   not connected shows the schedule only. On a phone the table keeps the
+   restart (``now`` when it is overdue). This is the restart that runs at the moment, or else the next
+   scheduled one. The time of the schedule comes from systemd, and it is left out when systemd does not
+   answer. An instance whose mod is not connected shows the next restart only. On a phone the table keeps the
    instance, the state, the players and the next restart. The
    map icon after an instance's name opens its map.
 

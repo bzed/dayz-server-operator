@@ -38,7 +38,7 @@ func (f *countdownFlags) given(cmd *cobra.Command) bool {
 // another one was given. The text is also the reason of the kick, so it stays without a countdown.
 func (f *countdownFlags) timeline(cmd *cobra.Command, a site.Announce, text string) jobs.Timeline {
 	minutes, lock, kick := cmd.Flags().Changed("minutes"), cmd.Flags().Changed("lock"), cmd.Flags().Changed("kick")
-	t := configuredTimeline(a.Minutes, a.Lock, a.Kick, text)
+	t := jobs.Configured(a.Minutes, a.Lock, a.Kick, text)
 	if minutes {
 		t.Minutes = f.minutes
 	}
@@ -55,9 +55,4 @@ func (f *countdownFlags) timeline(cmd *cobra.Command, a site.Announce, text stri
 		return jobs.Timeline{Text: t.Text}
 	}
 	return t.Fitted(lock, kick)
-}
-
-// configuredTimeline is a countdown of the configuration, in the form that a job takes.
-func configuredTimeline(minutes, lock, kick int, text string) jobs.Timeline {
-	return jobs.Timeline{Minutes: minutes, Lock: lock, Kick: kick, Text: oneLine(text, maxAnnounceText)}.Fitted(false, false)
 }

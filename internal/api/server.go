@@ -10,12 +10,14 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/bzed/dayz-server-operator/internal/admin"
 	"github.com/bzed/dayz-server-operator/internal/auth"
 	"github.com/bzed/dayz-server-operator/internal/geoip"
+	"github.com/bzed/dayz-server-operator/internal/jobs"
 	"github.com/bzed/dayz-server-operator/internal/moderation"
 )
 
@@ -309,7 +311,9 @@ func (s *Server) Handler() http.Handler {
 	s.accountRoutes(route, base)
 	route("GET "+base+"/audit", PermAuditView, false, s.audit)
 	route("GET "+base+"/tiles/{map}/{rest...}", PermView, false, s.tile)
-	route("GET "+base+"/instances/{instance}", PermView, true, func(w http.ResponseWriter, _ *http.Request, c *call) { writeJSON(w, 200, c.hub.Status()) })
+	route("GET "+base+"/instances/{instance}", PermView, true, func(w http.ResponseWriter, _ *http.Request, c *call) {
+		writeJSON(w, 200, statusAs(c.hub.Status(), c.role()))
+	})
 	route("GET "+base+"/instances/{instance}/players", PermView, true, s.players)
 	route("GET "+base+"/instances/{instance}/vehicles", PermView, true, s.vehicles)
 	route("GET "+base+"/instances/{instance}/bases", PermView, true, s.bases)
@@ -530,7 +534,7 @@ func (s *Server) instances(w http.ResponseWriter, _ *http.Request, c *call) {
 	out := []admin.Status{}
 	for _, n := range s.Hubs.Names() {
 		if hub, ok := s.Hubs.Hub(n); ok && c.who.Allowed(n) {
-			out = append(out, hub.Status())
+			out = append(out, statusAs(hub.Status(), c.who.RoleOn(n)))
 		}
 	}
 	writeJSON(w, 200, out)
@@ -611,12 +615,12 @@ func (s *Server) feed(w http.ResponseWriter, r *http.Request, c *call) {
 	writeJSON(w, 200, c.hub.Feed(after, limit))
 }
 
-// stream is the SSE endpoint: the current state first, then every change. With only=feed it carries
-// just the feed events and no snapshot.
+// stream is the SSE endpoint: the current state first, then every change. With only it carries just these
+// kinds of events (see StreamKinds), and of the snapshot just the status.
 func (s *Server) stream(w http.ResponseWriter, r *http.Request, c *call) {
-	only := r.URL.Query().Get("only")
-	if only != "" && only != "feed" {
-		fail(w, http.StatusBadRequest, "only must be feed")
+	only, err := StreamKinds(r.URL.Query().Get("only"))
+	if err != nil {
+		fail(w, http.StatusBadRequest, "%v", err)
 		return
 	}
 	fl, ok := w.(http.Flusher)
@@ -637,13 +641,21 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request, c *call) {
 		fl.Flush()
 		return err == nil
 	}
-	if only == "" {
-		send("status", c.hub.Status())
+	var restart *jobs.State // what the client has, see the beat
+	sendStatus := func(st admin.Status) bool {
+		restart = st.Restart
+		return send("status", statusAs(st, c.role()))
+	}
+	wanted := func(kind string) bool { return len(only) == 0 || slices.Contains(only, kind) }
+	if wanted("status") {
+		sendStatus(c.hub.Status())
+	}
+	if len(only) == 0 {
 		send("players", c.hub.Players())
 		send("vehicles", c.hub.Vehicles())
 		send("markers", filterMarkers(c.hub.Markers(""), c.role()))
 		send("events", c.hub.Events())
-	} else {
+	} else if !wanted("status") {
 		// Headers go out now, so the client knows it is subscribed.
 		_, _ = fmt.Fprint(w, ": feed\n\n")
 		fl.Flush()
@@ -665,11 +677,21 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request, c *call) {
 				return
 			}
 			fl.Flush()
+			// A slow client misses events; a restart may be the last one for hours.
+			if st := c.hub.Status(); wanted("status") && st.Restart != restart && !sendStatus(st) {
+				return
+			}
 		case ev, open := <-ch:
 			if !open {
 				return
 			}
-			if only != "" && ev.Kind != only {
+			if !wanted(ev.Kind) {
+				continue
+			}
+			if st, ok := ev.Data.(admin.Status); ok {
+				if !sendStatus(st) {
+					return
+				}
 				continue
 			}
 			data := ev.Data

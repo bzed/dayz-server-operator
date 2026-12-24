@@ -11,7 +11,10 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
+	"github.com/bzed/dayz-server-operator/internal/config"
+	"github.com/bzed/dayz-server-operator/internal/product"
 	"github.com/bzed/dayz-server-operator/internal/resolve"
 )
 
@@ -75,4 +78,27 @@ func Waiting(inst *resolve.Instance) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// WaitingFiles are the files that Waiting comes from, beside the site: the records of the server, and the
+// link to the installed generation of each mod. Without a change of one of them its answer stays the same.
+func WaitingFiles(cfg *config.Config, inst *resolve.Instance) []string {
+	out := []string{runningFile(inst.Paths.Runtime), gensFile(inst.Paths.Runtime)}
+	for _, m := range inst.Mods {
+		s := product.ModStore(cfg.Paths.Cache, inst.Product.WorkshopAppID, m.ID)
+		if m.Local != "" {
+			s = product.LocalModStore(cfg.Paths.Cache, m.Local)
+		}
+		out = append(out, s.CurrentLink())
+	}
+	return out
+}
+
+// Started is when the server started last, zero if that is not known.
+func Started(inst *resolve.Instance) time.Time {
+	fi, err := os.Stat(runningFile(inst.Paths.Runtime))
+	if err != nil {
+		return time.Time{}
+	}
+	return fi.ModTime()
 }

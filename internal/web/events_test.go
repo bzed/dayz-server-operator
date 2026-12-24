@@ -6,7 +6,11 @@ package web
 import (
 	"bufio"
 	"context"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +19,7 @@ import (
 
 	"github.com/bzed/dayz-server-operator/internal/admin"
 	"github.com/bzed/dayz-server-operator/internal/api"
+	"github.com/bzed/dayz-server-operator/internal/jobs"
 )
 
 const aliceID = "76561198000000001"
@@ -147,6 +152,59 @@ func TestStreamOnlyPassed(t *testing.T) {
 
 	code, _, _ := e.get("/b/main/i/alpha/stream?only=players")
 	require.Equal(t, 400, code)
+}
+
+// firstEvents returns the kinds of the first n events of a stream.
+func firstEvents(t *testing.T, url string, n int) (kinds []string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	require.NoError(t, err)
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	require.Equal(t, 200, resp.StatusCode)
+	sc := bufio.NewScanner(resp.Body)
+	for len(kinds) < n && sc.Scan() {
+		if v, ok := strings.CutPrefix(sc.Text(), "event: "); ok {
+			kinds = append(kinds, v)
+		}
+	}
+	return kinds
+}
+
+func TestStreamOnlyFeedAndStatusPassed(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	e.hub.SetRestart(jobs.State{Server: "active"})
+	require.Equal(t, []string{"status"}, firstEvents(t, e.web.URL+"/b/main/i/alpha/stream?only=feed,status", 1))
+}
+
+// An older dzo serve knows only=feed alone: the events page keeps its feed.
+func TestStreamOnlyFeedAndStatusOfAnOlderServe(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	var asked []string
+	now, err := url.Parse(e.srv.backend("main").Client.Base)
+	require.NoError(t, err)
+	rest := httputil.NewSingleHostReverseProxy(now) // the login and the rights are asked there too
+	old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/stream") {
+			rest.ServeHTTP(w, r)
+			return
+		}
+		only := r.URL.Query().Get("only")
+		asked = append(asked, only)
+		if only != "" && only != "feed" {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = fmt.Fprint(w, `{"error":"only must be feed"}`)
+			return
+		}
+		_, _ = fmt.Fprint(w, "event: feed\ndata: {}\n\n")
+	}))
+	t.Cleanup(old.Close)
+	e.srv.backend("main").Client.Base = old.URL
+	require.Equal(t, []string{"feed"}, firstEvents(t, e.web.URL+"/b/main/i/alpha/stream?only=feed,status", 1))
+	require.Equal(t, []string{"feed,status", "feed"}, asked)
 }
 
 // A destroyed base says which base went and how much of it; the name comes from the territory and is escaped

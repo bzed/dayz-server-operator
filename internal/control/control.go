@@ -1,0 +1,255 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+// Package control knows for dzo serve what happens to every server: the job that runs or failed, the next
+// scheduled restart, the updates that wait and the maintenance. It takes this from the files of the jobs,
+// from systemd and from the update check, never from the schedule in the site, and says so when something is
+// not known.
+package control
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/bzed/dayz-server-operator/internal/admin"
+	"github.com/bzed/dayz-server-operator/internal/config"
+	"github.com/bzed/dayz-server-operator/internal/instance"
+	"github.com/bzed/dayz-server-operator/internal/jobs"
+	"github.com/bzed/dayz-server-operator/internal/site"
+	"github.com/bzed/dayz-server-operator/internal/updates"
+)
+
+// systemdWait is how long systemd has for an answer.
+const systemdWait = 10 * time.Second
+
+// Options are what a Control works with.
+type Options struct {
+	Cfg *config.Config
+	// Hubs get the state of every server.
+	Hubs      *admin.Registry
+	Lifecycle instance.Lifecycle
+	// Logf receives what cannot be read, once until it changes. Nil logs nothing.
+	Logf func(format string, args ...any)
+	// Now is the clock, and each value of Tick makes Watch look at the files. Tests set them; nil means the
+	// real clock, once a second.
+	Now  func() time.Time
+	Tick <-chan time.Time
+}
+
+// Control follows the servers of the site that Reloaded was given.
+type Control struct {
+	o     Options
+	store jobs.Store
+	mods  modCache
+	// wake makes Watch look at once.
+	wake chan struct{}
+
+	// mu guards what the states are made of. It is held while they go to the hubs, so that an older state
+	// never replaces a newer one.
+	mu      sync.Mutex
+	servers map[string]*server
+	answer  answer
+	due     bool // something changed since systemd was asked last
+
+	logMu  sync.Mutex
+	logged map[string]string
+}
+
+// server is what the files say about one server.
+type server struct {
+	announce jobs.Timeline
+	stamps   []stamp // of the files when they were read
+	files    files
+}
+
+// files is the content of the files of the jobs of a server.
+type files struct {
+	rec  *jobs.Record
+	mark *jobs.Mark
+	last *jobs.Entry
+}
+
+// answer is what is not in these files: what systemd, the installed mods and the update check said.
+type answer struct {
+	at      time.Time      // before systemd was asked
+	units   instance.Units // nil without an answer
+	waiting map[string]waiting
+}
+
+// waiting is why and which mods wait for the next start of a server.
+type waiting struct {
+	modState
+	why     string // what the update check decided
+	decided time.Time
+}
+
+// New returns a Control. It knows no server until Reloaded.
+func New(o Options) *Control {
+	return &Control{o: o, store: jobs.Store{Dir: o.Cfg.Paths.DB}, mods: modCache{cfg: o.Cfg}, wake: make(chan struct{}, 1), logged: map[string]string{}}
+}
+
+// Reloaded gives the site that dzo serve works with now, whose servers have their hubs already. Each gets a
+// state at once; what only systemd knows is unknown in that of a new server until Watch has asked it.
+func (c *Control) Reloaded(tree *site.Tree) {
+	c.mods.reset(tree)
+	servers := map[string]*server{}
+	for _, name := range tree.InstanceNames() {
+		m, err := c.mods.of(name)
+		c.problem("server "+name, err)
+		servers[name] = &server{announce: m.announce}
+	}
+	c.mu.Lock()
+	c.servers = servers
+	c.due = true
+	c.look()
+	c.mu.Unlock()
+	select {
+	case c.wake <- struct{}{}:
+	default:
+	}
+}
+
+// State asks for the present state of a server. A file that cannot be read is an error, beside the state
+// without it. A systemd that does not answer is none: the state says so.
+func (c *Control) State(ctx context.Context, name string) (jobs.State, error) {
+	c.mu.Lock()
+	known := c.servers[name]
+	c.mu.Unlock()
+	if known == nil {
+		return jobs.State{}, fmt.Errorf("control: unknown server %q", name)
+	}
+	a := c.ask(ctx, []string{name})
+	f, err := c.read(name)
+	return compose(name, known.announce, f, a), err
+}
+
+// read reads the files of the jobs of a server.
+func (c *Control) read(name string) (f files, err error) {
+	rec, found, rerr := c.store.Load(name)
+	if found {
+		f.rec = &rec
+	}
+	mark, found, merr := c.store.Mark(name)
+	if found || merr != nil { // systemd does not start a server whose mark is there, whatever is in it
+		mark.BootID = ""
+		f.mark = &mark
+	}
+	h, herr := c.store.History(name, 1)
+	if len(h) > 0 {
+		f.last = &h[0]
+	}
+	return f, errors.Join(rerr, merr, herr)
+}
+
+// ask asks systemd, once for all the servers, and looks up which updates wait and why. It changes nothing.
+func (c *Control) ask(ctx context.Context, names []string) answer {
+	a := answer{at: c.now(), waiting: map[string]waiting{}}
+	if len(names) == 0 {
+		return a // systemctl show would tell about systemd itself
+	}
+	var units []string
+	for _, name := range names {
+		units = append(append(units, instance.ServerUnits(name)...), jobs.UnitName(name))
+	}
+	sctx, cancel := context.WithTimeout(ctx, systemdWait)
+	defer cancel()
+	var err error
+	a.units, err = c.o.Lifecycle.Units(sctx, units...)
+	if ctx.Err() == nil { // else nobody waits any more
+		c.problem("systemd", err)
+	}
+	check, err := updates.LoadState(updates.StatePath(c.o.Cfg))
+	c.problem("update check", err)
+	for _, name := range names {
+		m, err := c.mods.of(name)
+		c.problem("server "+name, err)
+		w := waiting{modState: m}
+		if i := check.Instances[name]; i != nil {
+			w.why, w.decided = i.Decision, i.DecidedAt
+		}
+		a.waiting[name] = w
+	}
+	return a
+}
+
+// compose makes the state of a server.
+func compose(name string, announce jobs.Timeline, f files, a answer) jobs.State {
+	s := jobs.State{Announce: announce, Last: f.last, Job: jobOf(name, f, a), Waiting: a.waiting[name].mods}
+	s.Server, _ = a.units.State(instance.ServerUnit(name))
+	switch s.Server {
+	case "active", "activating", "reloading": // a mark is void then, the watchdog removes it
+	default:
+		s.Maintenance = f.mark
+	}
+	next := a.units.NextRestart(name)
+	switch {
+	case s.Maintenance != nil && s.Server != "": // the schedule skips it
+	case !next.Known:
+		s.NextUnknown = true
+	case !next.Next.IsZero():
+		at := next.Next.Local() // clients show it in the zone of the host
+		s.Next = &at
+	}
+	if len(s.Waiting) > 0 {
+		s.WaitingAt, s.WaitingWhy = s.Next, why(f, a.waiting[name])
+	}
+	return s
+}
+
+// jobOf is the running job, or the last one if it failed.
+func jobOf(name string, f files, a answer) *jobs.Record {
+	if f.rec == nil {
+		return nil
+	}
+	r := f.rec.Shown()
+	switch r.Phase {
+	case "", jobs.PhaseDone, jobs.PhaseCancelled:
+		return nil
+	case jobs.PhaseFailed, jobs.PhaseInterrupted:
+		return &r
+	}
+	// A job saves its end before its unit goes, and saves its record after its unit has started. So this
+	// one is dead if the record is older than an answer that has no unit.
+	if unit, known := a.units.State(jobs.UnitName(name)); known && instance.Down(unit) && r.Updated.Before(a.at) {
+		r.Error = fmt.Sprintf("the job died in the phase %s", r.Phase)
+		r.Phase = jobs.PhaseInterrupted
+	}
+	return &r
+}
+
+// why is the reason of the update check, or "" if anything has happened to the server since: the check runs
+// once an hour, and may speak of a restart that is over.
+func why(f files, w waiting) string {
+	if f.rec != nil && (!f.rec.Final() || !w.decided.After(f.rec.Updated)) ||
+		f.last != nil && !w.decided.After(f.last.Time) || !w.decided.After(w.started) {
+		return ""
+	}
+	return w.why
+}
+
+// problem logs an error, once until it changes or is over.
+func (c *Control) problem(what string, err error) {
+	c.logMu.Lock()
+	defer c.logMu.Unlock()
+	if err == nil {
+		delete(c.logged, what)
+		return
+	}
+	if c.logged[what] == err.Error() {
+		return
+	}
+	c.logged[what] = err.Error()
+	if c.o.Logf != nil {
+		c.o.Logf("state of the servers: %s: %v", what, err)
+	}
+}
+
+func (c *Control) now() time.Time {
+	if c.o.Now != nil {
+		return c.o.Now()
+	}
+	return time.Now()
+}
