@@ -1,0 +1,166 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package jobs
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+)
+
+// Kind is what a job does.
+type Kind string
+
+// The kinds of a job.
+const (
+	KindRestart Kind = "restart"
+	KindStop    Kind = "stop"
+	KindStart   Kind = "start"
+)
+
+// Reason is why a job runs.
+type Reason string
+
+// The reasons of a job.
+const (
+	ReasonScheduled Reason = "scheduled"
+	ReasonUpdate    Reason = "update"
+	ReasonManual    Reason = "manual"
+	ReasonUpgrade   Reason = "upgrade"
+	ReasonReboot    Reason = "reboot"
+	ReasonCrash     Reason = "crash"
+)
+
+// Phase is how far a job is. A history entry has one of the final phases as its result.
+type Phase string
+
+// The phases of a job, in their order; the last four are final.
+const (
+	PhaseChecking    Phase = "checking"
+	PhaseAnnouncing  Phase = "announcing"
+	PhaseLocked      Phase = "locked"
+	PhaseKicked      Phase = "kicked"
+	PhaseStopping    Phase = "stopping"
+	PhaseDeploying   Phase = "deploying"
+	PhaseStarting    Phase = "starting"
+	PhaseDone        Phase = "done"
+	PhaseCancelled   Phase = "cancelled"
+	PhaseFailed      Phase = "failed"
+	PhaseInterrupted Phase = "interrupted"
+)
+
+// The limits of a timeline.
+const (
+	maxMinutes = 24 * 60
+	maxText    = 400 // characters
+)
+
+// Timeline is the countdown of a job, in minutes before the server goes down (see
+// instance.Announcement).
+type Timeline struct {
+	Minutes int    `json:"minutes"`
+	Lock    int    `json:"lock"`
+	Kick    int    `json:"kick"`
+	Text    string `json:"text,omitempty"`
+}
+
+// Validate refuses a timeline unless 1440 >= minutes >= lock >= kick >= 0 and the text has at most
+// 400 characters, none of them a control character.
+func (t Timeline) Validate() error {
+	if t.Kick < 0 || t.Lock < t.Kick || t.Minutes < t.Lock || t.Minutes > maxMinutes {
+		return fmt.Errorf("jobs: need %d >= minutes >= lock >= kick >= 0, got minutes %d, lock %d, kick %d",
+			maxMinutes, t.Minutes, t.Lock, t.Kick)
+	}
+	if n := utf8.RuneCountInString(t.Text); n > maxText {
+		return fmt.Errorf("jobs: the message has %d characters, at most %d", n, maxText)
+	}
+	if strings.ContainsFunc(t.Text, unicode.IsControl) {
+		return fmt.Errorf("jobs: the message has a control character")
+	}
+	return nil
+}
+
+// Request is what a job is asked to do.
+type Request struct {
+	ID       string   `json:"id"`
+	Instance string   `json:"instance"`
+	Kind     Kind     `json:"kind"`
+	Reason   Reason   `json:"reason"`
+	Mods     []string `json:"mods,omitempty"`
+	Build    string   `json:"build,omitempty"`
+	Wipe     bool     `json:"wipe,omitempty"`
+	Actor    string   `json:"actor,omitempty"`
+	Source   string   `json:"source,omitempty"`
+	Timeline
+	Check            bool      `json:"check,omitempty"`
+	StartAfterReboot bool      `json:"start_after_reboot,omitempty"`
+	Stagger          bool      `json:"stagger,omitempty"`
+	Created          time.Time `json:"created,omitzero"`
+}
+
+// Record is the state of the last job of a server.
+type Record struct {
+	Request
+	PrevBuild string    `json:"prev_build,omitempty"`
+	Began     time.Time `json:"began,omitzero"`
+	LockAt    time.Time `json:"lock_at,omitzero"`
+	KickAt    time.Time `json:"kick_at,omitzero"`
+	DownAt    time.Time `json:"down_at,omitzero"`
+	Phase     Phase     `json:"phase"`
+	// Queued means that the job waits for the start of another server (Stagger).
+	Queued     bool      `json:"queued,omitempty"`
+	Points     []string  `json:"points,omitempty"` // finished snapshot and hook points
+	Installed  []string  `json:"installed,omitempty"`
+	Note       string    `json:"note,omitempty"`
+	Error      string    `json:"error,omitempty"`
+	EndedBy    string    `json:"ended_by,omitempty"`
+	Relaunched bool      `json:"relaunched,omitempty"`
+	BootID     string    `json:"boot_id,omitempty"`
+	Updated    time.Time `json:"updated,omitzero"`
+}
+
+// Final reports whether the job has ended.
+func (r Record) Final() bool {
+	switch r.Phase {
+	case PhaseDone, PhaseCancelled, PhaseFailed, PhaseInterrupted:
+		return true
+	}
+	return false
+}
+
+// CountingDown reports whether the server is not yet going down, so that the job can be cancelled.
+func (r Record) CountingDown() bool {
+	switch r.Phase {
+	case PhaseChecking, PhaseAnnouncing, PhaseLocked, PhaseKicked:
+		return true
+	}
+	return false
+}
+
+// Control tells a running job to end (Cancel) or to stop the server instead (Stop). JobID names the
+// job it is meant for.
+type Control struct {
+	JobID  string   `json:"job_id"`
+	Cancel bool     `json:"cancel,omitempty"`
+	By     string   `json:"by,omitempty"`
+	Stop   *Request `json:"stop,omitempty"`
+}
+
+const idBytes = 8
+
+// NewID returns a new job id of 16 hex digits.
+func NewID() string {
+	var b [idBytes]byte
+	_, _ = rand.Read(b[:]) // never fails, see crypto/rand.Read
+	return hex.EncodeToString(b[:])
+}
+
+// validID reports whether id has the form NewID gives, and so is safe as a file name.
+func validID(id string) bool {
+	return len(id) == 2*idBytes && strings.Trim(id, "0123456789abcdef") == ""
+}
