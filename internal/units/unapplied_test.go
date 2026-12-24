@@ -14,6 +14,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/bzed/dayz-server-operator/internal/config"
 )
 
 // refuse makes systemctl fail for the verbs, and for no other.
@@ -83,6 +85,38 @@ func TestAUnitThatCameBackStaysOn(t *testing.T) {
 	require.Empty(t, e.sync(false).Failed)
 	assert.NotContains(t, strings.Join(e.calls()[n:], "\n"), "disable")
 	assert.Empty(t, e.unapplied())
+}
+
+// A server that left the site while systemd refused, and is back in it, may run. An older sync does not switch it
+// off, also when its unit is a quadlet now or is not written because something is missing.
+func TestAServerThatCameBackStaysOn(t *testing.T) {
+	for name, back := range map[string]func(e *env){
+		"as a quadlet": func(e *env) { e.opts.Cfg.Podman.Mode = config.PodmanLocal },
+		"with something missing": func(e *env) {
+			e.yaml("- {local: tools, server: true}", "- {local: gone, server: true}")
+			write(e.t, filepath.Join(e.data, "site", "site.yaml"), "image: localhost/dzo-runtime:test\nlocal_mods:\n  gone: {path: "+filepath.Join(e.data, "gone")+"}\n")
+		},
+	} {
+		for _, verb := range []string{"daemon-reload", "disable"} {
+			t.Run(name+" after "+verb, func(t *testing.T) {
+				e := newEnv(t)
+				e.remote()
+				e.sync(false)
+				dir := filepath.Join(e.data, "site", "instances", "x")
+				require.NoError(t, os.Rename(dir, filepath.Join(e.data, "away")))
+				e.refuse(verb)
+				require.NotEmpty(t, e.sync(false).Failed)
+				require.NoError(t, os.Rename(filepath.Join(e.data, "away"), dir))
+				back(e)
+				e.refuse()
+				n := len(e.calls())
+				require.Empty(t, e.sync(false).Failed)
+				assert.NoFileExists(t, e.opts.serviceFile("x"), "the case of this test: the service is not wanted")
+				assert.NotContains(t, strings.Join(e.calls()[n:], "\n"), "dzo-x.service")
+				assert.Empty(t, e.unapplied())
+			})
+		}
+	}
 }
 
 // Nothing was to be written, and the timers do not run.

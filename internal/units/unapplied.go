@@ -56,12 +56,15 @@ func (n note) write(o Options) error {
 }
 
 // takeNote begins the note of a sync that changes files, and disables the units of gone. wanted are the paths of
-// all units that stay. left says that an earlier sync did not finish. The caller holds the lock.
-func takeNote(o Options, files, gone []string, wanted map[string]bool) (n note, left bool, err error) {
+// all units that stay, and instances the servers of the site by the paths of their units: a server that is back
+// may run, whether or not its unit is written as it was. left says that an earlier sync did not finish. The
+// caller holds the lock.
+func takeNote(o Options, files, gone []string, wanted map[string]bool, instances map[string]string) (n note, left bool, err error) {
 	old, left, _ := readNote(o) // one that cannot be read only says that something is left
 	n = note{ID: jobs.NewID(), Files: slices.Concat(old.Files, files), Disable: slices.Clone(gone)}
 	for _, unit := range old.Disable {
-		if !wanted[filepath.Join(o.dir(Systemd), unit)] && !slices.Contains(gone, unit) {
+		path := filepath.Join(o.dir(Systemd), unit)
+		if !wanted[path] && instances[path] == "" && !slices.Contains(gone, unit) {
 			n.Disable = append(n.Disable, unit)
 		}
 	}

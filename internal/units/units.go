@@ -555,7 +555,7 @@ func Sync(ctx context.Context, o Options, tree *site.Tree, lc instance.Lifecycle
 		return res, nil
 	}
 
-	mark, left, err := takeNote(o, slices.Concat(changes, remove, dropIns), gone, want)
+	mark, left, err := takeNote(o, slices.Concat(changes, remove, dropIns), gone, want, instances)
 	if err != nil {
 		return res, about("", err)
 	}
