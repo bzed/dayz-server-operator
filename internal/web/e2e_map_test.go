@@ -414,7 +414,7 @@ func TestE2EVehicleLinkOpensTheMap(t *testing.T) {
 	e.hub.Sync(admin.SyncRequest{Proto: 1, Vehicles: []admin.Vehicle{{ID: "o1", Kind: "car", Type: "Offroad_02", Owner: "Bob", X: 7500, Z: 7600}}})
 	b := newBrowser(t)
 	b.run(t, chromedp.Navigate(e.url("/b/main/i/alpha")))
-	b.followLink(t, `a[href*="&x="][href*="/map?"]:not([href*="player="])`)
+	b.click(t, `a[href*="&x="][href*="/map?"]:not([href*="player="])`)
 	b.run(t, chromedp.WaitVisible(`.leaflet-container`))
 	require.Eventually(t, func() bool { return b.count(".focus") == 1 && b.focusNearCentre() }, 10*time.Second, 100*time.Millisecond, "the vehicle is marked and in the middle")
 	require.Contains(t, b.textOf(".leaflet-tooltip"), "Offroad_02 (owner Bob)")

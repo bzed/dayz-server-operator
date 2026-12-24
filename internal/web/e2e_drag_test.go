@@ -140,7 +140,7 @@ func TestE2EZoomKeepsAPendingDrop(t *testing.T) {
 	b.run(t, chromedp.Evaluate(`document.getElementById('map')._dzoMap.getZoom()`, &zoom))
 	b.mapZoom(t, zoom+1)
 	require.Never(t, func() bool { return b.menuText() == "" }, 600*time.Millisecond, 50*time.Millisecond, "zooming to look at the drop point keeps the confirmation")
-	b.run(t, chromedp.Click(`.ctx form button:not([type=button])`, chromedp.ByQuery))
+	b.click(t, `.ctx form button:not([type=button])`)
 	require.Eventually(t, func() bool { return e.commandsOf("teleport") == 1 }, 10*time.Second, 50*time.Millisecond)
 	_, _ = x, z
 }
@@ -207,7 +207,7 @@ func TestE2EDragAVehicleMovesIt(t *testing.T) {
 	x0, _ := b.atPx(t, 0, 0)
 	require.InDelta(t, x, xs, x1-x0, "menu: %q", b.menuText())
 	require.InDelta(t, z, zs, x1-x0, "menu: %q", b.menuText())
-	b.run(t, chromedp.Click(`.ctx form button:not([type=button])`, chromedp.ByQuery))
+	b.click(t, `.ctx form button:not([type=button])`)
 	require.Eventually(t, func() bool { return e.commandsOf("vehicle_move") == 1 }, 10*time.Second, 50*time.Millisecond)
 }
 
@@ -245,7 +245,7 @@ func TestE2EDragAStoredVehicleMovesItsSpawnPoint(t *testing.T) {
 	x0, _ := b.atPx(t, 0, 0)
 	require.InDelta(t, x, xs, x1-x0, "menu: %q", b.menuText())
 	require.InDelta(t, z, zs, x1-x0, "menu: %q", b.menuText())
-	b.run(t, chromedp.Click(`.ctx form button:not([type=button])`, chromedp.ByQuery))
+	b.click(t, `.ctx form button:not([type=button])`)
 	require.Eventually(t, func() bool { return e.commandsOf("storedvehicle_move") == 1 }, 10*time.Second, 50*time.Millisecond)
 }
 

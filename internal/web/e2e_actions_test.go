@@ -6,6 +6,7 @@
 package web
 
 import (
+	"strconv"
 	"testing"
 	"time"
 
@@ -35,7 +36,8 @@ func (b *browser) count(sel string) int {
 	return n
 }
 
-func jsString(s string) string { return "'" + s + "'" }
+// jsString is s as a string of JavaScript.
+func jsString(s string) string { return strconv.Quote(s) }
 
 // sendMessage types text into the message form inside scope and sends it, once the page has the form. The form
 // of a panel sits in the player table, which the page reloads by polling: waiting for it in the page keeps the

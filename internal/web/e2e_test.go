@@ -194,46 +194,55 @@ func (e *env) url(path string) string { return e.web.URL + path }
 // clickAgain is how long a click has for its effect before it is repeated.
 const clickAgain = 2 * time.Second
 
+// clickNow clicks the first element that matches sel, if a user could: it is visible and nothing covers it. htmx
+// binds the elements that it swaps in 20 ms later, and has the class htmx-added on them until then. A click before
+// that submits a form without htmx, which loads the page again. The look-up and the click are one step in the page,
+// because htmx also replaces the panels, and chromedp.Click waits for a node that is gone.
+func (b *browser) clickNow(sel string) bool {
+	var clicked bool
+	// no b.run here: the conditions run in their own goroutine, which must not fail the test
+	err := chromedp.Run(b.ctx, chromedp.Evaluate(`(function(){
+		var e = document.querySelector(`+jsString(sel)+`);
+		if (!e || !e.checkVisibility() || e.closest('.htmx-added')) return false;
+		e.scrollIntoView({block: 'nearest', inline: 'nearest', behavior: 'instant'});
+		var r = e.getBoundingClientRect(), hit = document.elementFromPoint(r.left+r.width/2, r.top+r.height/2);
+		if (!hit || !e.contains(hit)) return false;
+		e.focus({preventScroll: true}); // like the mouse
+		e.click();
+		return true;
+	})()`, &clicked, func(p *runtime.EvaluateParams) *runtime.EvaluateParams {
+		return p.WithUserGesture(true) // a dialog can only refuse the Escape key after one
+	}))
+	return err == nil && clicked
+}
+
+// click waits until sel can be clicked and clicks it once.
+func (b *browser) click(t *testing.T, sel string) {
+	t.Helper()
+	require.Eventually(t, func() bool { return b.clickNow(sel) }, 15*time.Second, 50*time.Millisecond, "%s cannot be clicked", sel)
+}
+
 // clickUntil clicks sel until done reports the click's effect.
 func (b *browser) clickUntil(t *testing.T, sel string, done func() bool) {
 	t.Helper()
-	repeatUntil(t, done, func() { _ = chromedp.Run(b.ctx, chromedp.Click(sel, chromedp.ByQuery)) }, "clicking %s had no effect", sel)
+	repeatUntil(t, done, func() bool { return b.clickNow(sel) }, "clicking %s had no effect", sel)
 }
 
-// repeatUntil clicks until done reports the click's effect. htmx binds the elements it has just swapped in a moment
-// after they are visible, and a click before that does nothing. A click whose effect only takes its time must not be
-// repeated: the second one closes the panel that the first one opens, or sends a command twice.
-func repeatUntil(t *testing.T, done func() bool, click func(), msgAndArgs ...any) {
+// repeatUntil clicks until done reports the click's effect; click returns whether it did click. A click whose effect
+// only takes its time must not be repeated soon: the second one closes the panel that the first one opens, or sends a
+// command twice.
+func repeatUntil(t *testing.T, done, click func() bool, msgAndArgs ...any) {
 	t.Helper()
 	var clicked time.Time
 	require.Eventually(t, func() bool {
 		if done() {
 			return true
 		}
-		if time.Since(clicked) >= clickAgain {
-			click()
+		if time.Since(clicked) >= clickAgain && click() {
 			clicked = time.Now()
 		}
 		return false
 	}, 20*time.Second, 50*time.Millisecond, msgAndArgs...)
-}
-
-// followLink waits until the link sel is visible and clicks it. The look-up and the click are one step in the
-// page: htmx replaces the polled panels, and chromedp.Click fails or hangs when that happens between its
-// look-up of the node and the click.
-func (b *browser) followLink(t *testing.T, sel string) {
-	t.Helper()
-	require.Eventually(t, func() bool {
-		var clicked bool
-		// no b.run here: the condition runs in its own goroutine, which must not fail the test
-		err := chromedp.Run(b.ctx, chromedp.Evaluate(`(function(){
-			var a = document.querySelector(`+jsString(sel)+`);
-			if (!a || !a.checkVisibility()) return false;
-			a.click();
-			return true;
-		})()`, &clicked))
-		return err == nil && clicked
-	}, 15*time.Second, 50*time.Millisecond, "no visible link %s", sel)
 }
 
 // drag presses the left button on the centre of the first element that matches sel, moves through path (pixel

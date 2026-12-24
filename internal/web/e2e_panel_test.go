@@ -84,7 +84,7 @@ func TestE2EPollOnItsWayKeepsThePanel(t *testing.T) {
 				{SteamID: "7657", Name: "bob", Alive: true, X: 3, Z: 4},
 			}})
 			panel.armed.Store(true)
-			b.run(t, chromedp.Click(`button[data-rowpanel]`, chromedp.ByQuery))
+			b.click(t, `button[data-rowpanel]`)
 			panel.waitHeld(t)
 			answerPoll := func() {
 				close(poll.release)
