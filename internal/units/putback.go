@@ -63,7 +63,8 @@ func PutBack(ctx context.Context, o Options, lc instance.Lifecycle, name, build 
 	}
 	// What a start brings if systemd does not read the unit.
 	loaded, err := mayHold(o, name)
-	harmless := err == nil && !slices.ContainsFunc(loaded, func(g Gens) bool {
+	// A record that names the update says that a sync may have given it to systemd.
+	harmless := err == nil && !brings(applied, ran, build) && !slices.ContainsFunc(loaded, func(g Gens) bool {
 		// Without a build to go back to, both the one of the unit and the one that ran are no update.
 		return brings(g, ran, build) || build == "" && g.Build != want.Build && g.Build != ran.Build
 	})

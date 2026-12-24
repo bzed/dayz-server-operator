@@ -131,14 +131,20 @@ func deployFunc(cmd *cobra.Command, cfg *config.Config, configPath, name string,
 			if err != nil {
 				return nil, err
 			}
-			if len(now) == len(mods) { // each round notes what it has seen, so none gets lost
-				break
+			if len(now) != len(mods) { // each round notes what it has seen, so none gets lost
+				mods = now
+				continue
 			}
-			mods = now
-		}
-		allowed = true
-		if err := d.point(pointUnits, func() error { return d.syncUnits(ctx) }); err != nil {
-			return nil, err
+			allowed = true
+			err = d.point(pointUnits, func() error { return d.syncUnits(ctx, mods) })
+			if errors.Is(err, errMoreMods) {
+				allowed = false // not for the new ones
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			break
 		}
 		if len(mods) > 0 {
 			err = d.postUpdate(ctx, map[string]any{"applied": mods})

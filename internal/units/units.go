@@ -78,6 +78,10 @@ type Options struct {
 	// starts a server next. Without it a failure is a warning, and there is a reload only if there is
 	// something new to read.
 	Reload bool
+	// Check, if set, is asked below the lock, after the instances are resolved and before anything is
+	// written. Its error ends the sync. A caller that did something for what was installed, before it
+	// could wait for the lock, looks here again.
+	Check func() error
 }
 
 func (o Options) deploys(name string) bool {
@@ -401,6 +405,11 @@ func Sync(ctx context.Context, o Options, tree *site.Tree, lc instance.Lifecycle
 	res := Result{Warnings: warnings}
 	if err != nil {
 		return res, err
+	}
+	if o.Check != nil {
+		if err := o.Check(); err != nil {
+			return res, err
+		}
 	}
 	// Before any unit is written, and never in a dry run: a unit must not
 	// reference a binary that is not there.

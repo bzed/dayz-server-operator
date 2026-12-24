@@ -287,34 +287,41 @@ func upgradeFunc(cmd *cobra.Command, cfg *config.Config, configPath, name string
 				return nil, err
 			}
 		}
-		if mods, err = d.lookAgain(); err != nil {
-			return nil, err
-		}
-		// The first mods came after the snapshot, which was not for them. An update snapshot or the one
-		// before a wipe covers them, both are of the same world.
-		if len(mods) > 0 && len(d.noted) == 0 && !r.Wipe && !slices.Contains(d.inst.Backup.Before, string(backup.Update)) {
-			if err := d.snapshot(ctx, backup.ModUpdate); err != nil {
-				return nil, err
-			}
+		for {
 			if mods, err = d.lookAgain(); err != nil {
 				return nil, err
 			}
-		}
-		if err := d.note(mods); err != nil {
-			return nil, err
-		}
-		if err := d.point(pointUnits, func() error {
-			if err := resolve.PinBuild(d.inst.Paths.Runtime, r.Build); err != nil {
-				return err
+			// The first mods came after the snapshot, which was not for them. An update snapshot or the one
+			// before a wipe covers them, both are of the same world.
+			if len(mods) > 0 && len(d.noted) == 0 && !r.Wipe && !slices.Contains(d.inst.Backup.Before, string(backup.Update)) {
+				if err := d.snapshot(ctx, backup.ModUpdate); err != nil {
+					return nil, err
+				}
+				if mods, err = d.lookAgain(); err != nil {
+					return nil, err
+				}
 			}
-			if err := d.syncUnits(ctx); err != nil {
-				return err
+			if err := d.note(mods); err != nil {
+				return nil, err
 			}
-			switched = true
-			_, _ = fmt.Fprintf(out, "%s now runs build %s\n", name, r.Build)
-			return nil
-		}); err != nil {
-			return nil, err
+			err := d.point(pointUnits, func() error {
+				if err := resolve.PinBuild(d.inst.Paths.Runtime, r.Build); err != nil {
+					return err
+				}
+				if err := d.syncUnits(ctx, mods); err != nil {
+					return err
+				}
+				switched = true
+				_, _ = fmt.Fprintf(out, "%s now runs build %s\n", name, r.Build)
+				return nil
+			})
+			if errors.Is(err, errMoreMods) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			break
 		}
 		return mods, d.postUpdate(ctx, map[string]any{"build": r.Build})
 	}

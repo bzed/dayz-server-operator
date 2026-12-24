@@ -420,14 +420,25 @@ func (d *downtime) snapshot(ctx context.Context, reasons ...backup.Reason) error
 	return nil
 }
 
+// errMoreMods says that other mods wait than the units step was begun with. Nothing was written.
+var errMoreMods = errors.New("another mod update was installed meanwhile")
+
 // syncUnits writes the units, that of the server with the current generations, which brings the mods. It
 // returns no error only if systemd knows them. It takes a moment and goes
-// on when ctx ends: half a switch would start the server with another build than its pin says.
-func (d *downtime) syncUnits(ctx context.Context) error {
+// on when ctx ends: half a switch would start the server with another build than its pin says. mods are
+// those that the job knows of: with others, installed while it waited for the units, it is errMoreMods.
+func (d *downtime) syncUnits(ctx context.Context, mods []string) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), switchTimeout)
 	defer cancel()
 	o := d.opts
 	o.Reload = true
+	o.Check = func() error {
+		now, err := d.lookAgain()
+		if err == nil && !slices.Equal(now, mods) {
+			err = errMoreMods
+		}
+		return err
+	}
 	res, err := units.Sync(ctx, o, d.tree, d.lc, false)
 	printWarnings(d.cmd.ErrOrStderr(), res.Warnings)
 	return err

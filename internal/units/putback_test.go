@@ -84,6 +84,21 @@ func TestPutBack(t *testing.T) {
 	}
 }
 
+// A record that names the refused update says that a sync may have given it to systemd: without a reload
+// the server does not start.
+func TestPutBackWithARecordThatBringsTheUpdate(t *testing.T) {
+	e := newEnv(t)
+	e.sync(false)
+	ran := GensOf(e.inst("x"))
+	require.NoError(t, RecordRunning(e.inst("x"), ran))
+	e.localMod("tools", "g2") // installed after the unit was written, before its record
+	require.NoError(t, writeGens(gensFile(e.inst("x").Paths.Runtime), GensOf(e.inst("x"))))
+	require.Contains(t, e.unit(), "/tools/g1:")
+	e.failReloads(2)
+	_, err := PutBack(t.Context(), e.opts, e.lc, "x", "")
+	require.ErrorContains(t, err, "daemon-reload")
+}
+
 func TestPutBackTheBuild(t *testing.T) {
 	e := applied(t, false)
 	e.install("dayz-stable", "2")
