@@ -622,7 +622,7 @@ func TestAnEarlyEndGetsMoreTimeAndASecondUnlock(t *testing.T) {
 }
 
 func TestAResumeWithoutRConEndsAtTheGivenInstant(t *testing.T) {
-	for _, p := range []Progress{{Begun: true}, {Locked: true}, {Kicked: true}} {
+	for _, p := range []Progress{{Begun: true}, {Locked: true}} {
 		t.Run(fmt.Sprintf("%+v", p), func(t *testing.T) {
 			c, cmd := testCountdown(5 * mn)
 			var logged []string
@@ -668,4 +668,67 @@ func TestAResumeLocksAndKicksWhenRConAnswersAgain(t *testing.T) {
 	assert.Equal(t, []string{"locked 7m0s", "kicked 3m0s"}, reached)
 	assert.Equal(t, "8m0s say -1 Server restart in 5 minutes", cmd.at[0])
 	assert.Equal(t, cmd.down, cmd.clk.t)
+}
+
+func TestAFailedUnlockIsReported(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want error
+	}{{"cancel", ErrCancelled}, {"shutdown", context.Canceled}} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			c, cmd := testCountdown(10 * mn)
+			s := &silentRCon{t: t, cmd: cmd, silent: []string{"#unlock"}}
+			c.Dial = func(context.Context) (Commander, error) { return s, nil }
+			if tc.want == ErrCancelled {
+				c.Poll = func() error { return ErrCancelled }
+			} else {
+				c.Sleep = func(_ context.Context, d time.Duration) { cmd.clk.add(d); cancel() }
+			}
+			err := c.Run(ctx, Announcement{Minutes: 10}, cmd.down, Progress{Begun: true, Locked: true})
+			require.ErrorIs(t, err, tc.want)
+			require.ErrorIs(t, err, ErrStillLocked)
+			require.ErrorContains(t, err, context.DeadlineExceeded.Error(), "the reason is kept")
+		})
+	}
+	c, cmd := testCountdown(10 * mn)
+	c.Poll = func() error { return ErrCancelled }
+	require.NotErrorIs(t, c.Run(t.Context(), Announcement{Minutes: 10}, cmd.down, Progress{Locked: true}), ErrStillLocked)
+}
+
+func TestAResumeAfterTheKickDoesNotConnect(t *testing.T) {
+	c, cmd := testCountdown(2 * mn)
+	c.Dial = func(context.Context) (Commander, error) {
+		assert.Fail(t, "there is nothing to send")
+		return nil, errors.New("refused")
+	}
+	require.NoError(t, c.Run(t.Context(), Announcement{Minutes: 30, Lock: 7, Kick: 3}, cmd.down, Progress{Begun: true, Locked: true, Kicked: true}))
+	assert.Equal(t, cmd.down, cmd.clk.t)
+}
+
+func TestAKickOfManyPlayersCanBeEnded(t *testing.T) {
+	for _, want := range []error{ErrCancelled, errors.New("stop")} {
+		c, cmd := testCountdown(10 * mn)
+		for i := range 60 {
+			cmd.players += fmt.Sprintf("%d   1.2.3.4:5 10 abc(OK) Bob\n", i)
+		}
+		var logged []string
+		c.Log = func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }
+		c.Reached = func(phase string) { assert.Equal(t, "locked", phase, "the kick did not end") }
+		asked := false
+		c.Poll = func() error { // reports it once, as the cancel file of the Restarter does
+			if !asked && len(cmd.cmds) > 0 && strings.HasPrefix(cmd.cmds[len(cmd.cmds)-1], "kick 4 ") {
+				asked = true
+				return want
+			}
+			return nil
+		}
+		require.ErrorIs(t, c.Run(t.Context(), Announcement{Minutes: 10, Lock: 7, Kick: 3}, cmd.down, Progress{}), want)
+		all := strings.Join(cmd.cmds, "|")
+		assert.Contains(t, all, "kick 4 ")
+		assert.NotContains(t, all, "kick 5 ")
+		assert.NotContains(t, all, "#kick -1")
+		assert.Empty(t, logged, "nothing failed")
+	}
 }
