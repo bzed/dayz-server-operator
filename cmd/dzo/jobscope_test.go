@@ -104,6 +104,19 @@ func TestTheRecordDoesNotNameOtherServers(t *testing.T) {
 		require.NoError(t, err)
 		assert.NotContains(t, string(alerts), "beta")
 	})
+	t.Run("the host is to blame", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root reads everything")
+		}
+		e := newJobEnv(t, t.TempDir())
+		e.setState("active")
+		e.neighbour("")
+		require.NoError(t, os.Chmod(e.beta(), 0))
+		e.job(jobs.KindRestart, true)
+		assert.Contains(t, e.record().Error, "the host has an error: permission denied")
+		assert.NotContains(t, e.record().Error+e.visible(), "beta")
+		assert.Contains(t, e.log(), "beta/instance.yaml", "the log has the details")
+	})
 	t.Run("both are broken", func(t *testing.T) {
 		e := newJobEnv(t, t.TempDir())
 		e.setState("active")

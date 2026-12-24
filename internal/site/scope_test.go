@@ -6,8 +6,10 @@ package site
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -64,6 +66,23 @@ func TestTextForKeepsTheRest(t *testing.T) {
 		assert.Equal(t, c.all, all, "%v", c.err)
 	}
 	require.ErrorIs(t, other, other.Err)
+}
+
+// The administrator of one server cannot correct these, but has to know that no file of the site is wrong.
+func TestTextForNamesAnErrorOfTheHost(t *testing.T) {
+	for errno, want := range map[syscall.Errno]string{
+		syscall.ENOSPC: "no space left on device", syscall.EDQUOT: "disk quota exceeded", syscall.EROFS: "read-only file system",
+		syscall.EACCES: "permission denied", syscall.EIO: "input/output error",
+	} {
+		cause := &fs.PathError{Op: "write", Path: "/srv/beta/.unit-1.tmp", Err: errno}
+		for _, err := range []error{&ScopeError{Err: fmt.Errorf("units: %w", cause)}, &ScopeError{Instance: "beta", Err: errors.Join(errors.New("beta is broken"), cause)}} {
+			text, all := TextFor("alpha", fmt.Errorf("nothing was changed: %w", err), "N")
+			assert.Equal(t, "nothing was changed: the host has an error: "+want, text)
+			assert.False(t, all, "the log has the path")
+		}
+	}
+	text, _ := TextFor("alpha", &ScopeError{Err: &fs.PathError{Op: "open", Path: "/srv/beta", Err: syscall.ENOENT}}, "N")
+	assert.Equal(t, "N", text, "a file of the site is missing")
 }
 
 // reworded does not have the text of its cause in its own.

@@ -122,6 +122,9 @@ A job loads the whole site. The error is in ``config.yaml``, in ``site.yaml``, i
 ``instance.yaml`` of another server that does not load. The API shows the error of a job also to people who may only see one server. For this
 reason the text does not name the file or the other server.
 
+If the text is ``the host has an error``, for example ``no space left on device`` or ``permission denied``, the files of
+the site are correct. Correct the disk or the permissions. The log names the path.
+
 #. Look at the log of the job on the host: ``<paths.db>/jobs/<name>.log``. It has the full error. If the text
    names the log of ``dzo-watchdog``, use ``journalctl --user -u dzo-watchdog``.
 #. Correct the file, and check the site with ``dzo site validate``.

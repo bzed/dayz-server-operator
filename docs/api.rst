@@ -474,8 +474,8 @@ A job has these fields. Fields without a value are left out.
      - who asked for the job and from where, and who ended it
    * - ``note``, ``error``
      - what the job says about itself, and why it failed. An error of the site that is not about this server is only
-       named as such, because the reader may not know the other servers. The log of the job on the host has the
-       details (:ref:`jobs <jobs>`)
+       named as such, because the reader may not know the other servers. An error of the host, for example a full
+       disk, is named without its path. The log of the job on the host has the details (:ref:`jobs <jobs>`)
    * - ``id``, ``instance``, ``updated``
      - the id of the job, its server, and since when the job has this state
 

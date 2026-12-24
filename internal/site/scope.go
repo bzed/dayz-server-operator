@@ -4,8 +4,10 @@
 package site
 
 import (
+	"errors"
 	"slices"
 	"strings"
+	"syscall"
 )
 
 // ScopeError says whose error it is: that of the server Instance, or with "" that of the whole installation or
@@ -19,16 +21,27 @@ func (e *ScopeError) Error() string { return e.Err.Error() }
 func (e *ScopeError) Unwrap() error { return e.Err }
 
 // TextFor is the text of err for a reader who may only know about the server instance: other stands for each
-// ScopeError in it that is not about that server. all reports that nothing was left out.
+// ScopeError in it that is not about that server, unless the host is to blame: then it is what is wrong with
+// that, without the path. all reports that nothing was left out.
 func TextFor(instance string, err error, other string) (text string, all bool) {
 	text = textFor(instance, err, other)
 	return text, text == err.Error()
 }
 
+// hidden is the text of an error that is not for the reader.
+func hidden(err error, other string) string {
+	for _, host := range []syscall.Errno{syscall.ENOSPC, syscall.EDQUOT, syscall.EROFS, syscall.EACCES, syscall.EIO} {
+		if errors.Is(err, host) {
+			return "the host has an error: " + host.Error()
+		}
+	}
+	return other
+}
+
 func textFor(instance string, err error, other string) string {
 	if s, ok := err.(*ScopeError); ok { //nolint:errorlint // the tree is walked here
 		if s.Instance != instance || instance == "" {
-			return other
+			return hidden(s, other)
 		}
 		return textFor(instance, s.Err, other)
 	}
@@ -63,7 +76,7 @@ func textFor(instance string, err error, other string) string {
 	for i := range was {
 		before, after, found := strings.Cut(full, was[i])
 		if !found {
-			return other // reworded, so nobody knows what it says
+			return hidden(err, other) // reworded, so nobody knows what it says
 		}
 		out.WriteString(before + now[i])
 		full = after
