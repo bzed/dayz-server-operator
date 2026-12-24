@@ -435,8 +435,18 @@ func TestCancelIsNoticedWithinASecond(t *testing.T) {
 }
 
 func TestACancelBeforeAResumeKicksNobody(t *testing.T) {
-	for name, dialErr := range map[string]error{"reachable": nil, "unreachable at first": errors.New("refused")} {
-		t.Run(name, func(t *testing.T) {
+	refused := errors.New("refused")
+	for _, tc := range []struct {
+		name    string
+		dialErr error
+		p       Progress
+	}{
+		{"reachable", nil, Progress{Locked: true}},
+		{"unreachable at first", refused, Progress{Locked: true}},
+		{"unreachable, nobody was told", refused, Progress{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dialErr := tc.dialErr
 			c, cmd := testCountdown(-mn) // everything is overdue
 			c.Dial = func(context.Context) (Commander, error) {
 				err := dialErr
@@ -447,7 +457,7 @@ func TestACancelBeforeAResumeKicksNobody(t *testing.T) {
 				return cmd, nil
 			}
 			c.Poll = func() error { return ErrCancelled }
-			require.ErrorIs(t, c.Run(t.Context(), Announcement{Minutes: 30, Lock: 7, Kick: 3}, cmd.down, Progress{Locked: true}), ErrCancelled)
+			require.ErrorIs(t, c.Run(t.Context(), Announcement{Minutes: 30, Lock: 7, Kick: 3}, cmd.down, tc.p), ErrCancelled)
 			assert.Equal(t, []string{"say -1 The restart was cancelled", "#unlock"}, cmd.cmds)
 		})
 	}
@@ -525,4 +535,137 @@ func TestARestartAtOnceIgnoresAnOldCancel(t *testing.T) {
 	r := Restarter{Lifecycle: lc, Dial: func(context.Context) (Commander, error) { return &recCommander{}, nil }, Now: clk.Now, Sleep: clk.add, Cancelled: func() bool { return true }}
 	require.NoError(t, r.Restart(t.Context(), "x", Announcement{}, nil), "without a countdown there is nothing to cancel")
 	assert.Contains(t, strings.Join(calls(), "\n"), "stop dzo-x.service")
+}
+
+// silentRCon answers no command that starts with one of the prefixes: the clock moves to the deadline
+// of the command, as if it had been waited for.
+type silentRCon struct {
+	t      testing.TB
+	cmd    *timedCommander
+	silent []string
+	waited []time.Duration
+}
+
+func (s *silentRCon) block(ctx context.Context) error {
+	dl, ok := ctx.Deadline()
+	if !assert.True(s.t, ok, "a command without a deadline can hold the countdown up for ever") {
+		return errors.New("no deadline")
+	}
+	d := time.Until(dl).Round(time.Second)
+	s.waited = append(s.waited, d)
+	s.cmd.clk.add(d)
+	return context.DeadlineExceeded
+}
+
+func (s *silentRCon) Command(ctx context.Context, cmd string) (string, error) {
+	for _, p := range s.silent {
+		if strings.HasPrefix(cmd, p) {
+			s.cmd.at = append(s.cmd.at, s.cmd.down.Sub(s.cmd.clk.t).String()+" "+cmd)
+			return "", s.block(ctx)
+		}
+	}
+	return s.cmd.Command(ctx, cmd)
+}
+
+func TestCountdownWithASilentRConStillEnds(t *testing.T) {
+	c, cmd := testCountdown(10 * mn)
+	s := &silentRCon{t: t, cmd: cmd, silent: []string{"say", "#lock", "players", "#kick"}}
+	c.Dial = func(context.Context) (Commander, error) { return s, nil }
+	require.NoError(t, c.Run(t.Context(), Announcement{Minutes: 10}, cmd.down, Progress{}))
+	assert.LessOrEqual(t, cmd.clk.t.Sub(cmd.down), 4*commandTimeout, "the lock and the kick, each tried twice")
+	said := strings.Join(cmd.at, "|")
+	assert.Equal(t, 2, strings.Count(said, "#lock"))
+	assert.Equal(t, 2, strings.Count(said, "players"))
+}
+
+func TestCountdownWithABlockedRedialStillEnds(t *testing.T) {
+	c, cmd := testCountdown(10 * mn)
+	s := &silentRCon{t: t, cmd: cmd, silent: []string{"say"}}
+	dials := 0
+	c.Dial = func(ctx context.Context) (Commander, error) {
+		if dials++; dials > 1 {
+			return nil, s.block(ctx)
+		}
+		return s, nil
+	}
+	require.NoError(t, c.Run(t.Context(), Announcement{Minutes: 10, Lock: 5, Kick: 3}, cmd.down, Progress{}))
+	assert.Greater(t, dials, 2)
+	assert.Equal(t, cmd.down, cmd.clk.t)
+}
+
+func TestCancelDuringABlockedLockOrKickIsHonoured(t *testing.T) {
+	for _, silent := range []string{"#lock", "players"} {
+		t.Run(silent, func(t *testing.T) {
+			c, cmd := testCountdown(10 * mn)
+			s := &silentRCon{t: t, cmd: cmd, silent: []string{silent}}
+			c.Dial = func(context.Context) (Commander, error) { return s, nil }
+			c.Poll = func() error {
+				if len(s.waited) > 0 { // written while the command was waiting
+					return ErrCancelled
+				}
+				return nil
+			}
+			require.ErrorIs(t, c.Run(t.Context(), Announcement{Minutes: 10, Lock: 7, Kick: 3}, cmd.down, Progress{}), ErrCancelled)
+			assert.Equal(t, []time.Duration{commandTimeout}, s.waited, "no second try after the cancel")
+			assert.Equal(t, []string{"say -1 The restart was cancelled", "#unlock"}, cmd.cmds[len(cmd.cmds)-2:])
+		})
+	}
+}
+
+func TestAnEarlyEndGetsMoreTimeAndASecondUnlock(t *testing.T) {
+	c, cmd := testCountdown(10 * mn)
+	s := &silentRCon{t: t, cmd: cmd, silent: []string{"#unlock"}}
+	c.Dial = func(context.Context) (Commander, error) { return s, nil }
+	c.Poll = func() error { return ErrCancelled }
+	require.ErrorIs(t, c.Run(t.Context(), Announcement{Minutes: 10}, cmd.down, Progress{}), ErrCancelled)
+	assert.Equal(t, []time.Duration{endTimeout, endTimeout}, s.waited)
+}
+
+func TestAResumeWithoutRConEndsAtTheGivenInstant(t *testing.T) {
+	for _, p := range []Progress{{Begun: true}, {Locked: true}, {Kicked: true}} {
+		t.Run(fmt.Sprintf("%+v", p), func(t *testing.T) {
+			c, cmd := testCountdown(5 * mn)
+			var logged []string
+			c.Log = func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }
+			c.Dial = func(context.Context) (Commander, error) { return nil, errors.New("connection refused") }
+			c.Reached = func(phase string) { assert.Fail(t, "nothing was reached", phase) }
+			require.NoError(t, c.Run(t.Context(), Announcement{Minutes: 30, Lock: 7, Kick: 3}, cmd.down, p))
+			assert.Equal(t, cmd.down, cmd.clk.t)
+			require.NotEmpty(t, logged)
+			assert.Contains(t, logged[0], "connection refused")
+		})
+	}
+}
+
+func TestAResumeWithoutRConCanBeEnded(t *testing.T) {
+	stop := errors.New("stop")
+	for _, want := range []error{ErrCancelled, stop} {
+		c, cmd := testCountdown(5 * mn)
+		start := cmd.clk.t
+		c.Dial = func(context.Context) (Commander, error) { return nil, errors.New("connection refused") }
+		c.Poll = func() error {
+			if cmd.clk.t.Sub(start) >= 5*sc {
+				return want
+			}
+			return nil
+		}
+		require.ErrorIs(t, c.Run(t.Context(), Announcement{Minutes: 30, Lock: 7, Kick: 3}, cmd.down, Progress{Begun: true}), want)
+		assert.Equal(t, 5*sc, cmd.clk.t.Sub(start))
+	}
+}
+
+func TestAResumeLocksAndKicksWhenRConAnswersAgain(t *testing.T) {
+	c, cmd := testCountdown(10 * mn)
+	c.Dial = func(context.Context) (Commander, error) {
+		if cmd.down.Sub(cmd.clk.t) > 8*mn {
+			return nil, errors.New("connection refused")
+		}
+		return cmd, nil
+	}
+	var reached []string
+	c.Reached = func(phase string) { reached = append(reached, phase+" "+cmd.down.Sub(cmd.clk.t).String()) }
+	require.NoError(t, c.Run(t.Context(), Announcement{Minutes: 30, Lock: 7, Kick: 3}, cmd.down, Progress{Begun: true}))
+	assert.Equal(t, []string{"locked 7m0s", "kicked 3m0s"}, reached)
+	assert.Equal(t, "8m0s say -1 Server restart in 5 minutes", cmd.at[0])
+	assert.Equal(t, cmd.down, cmd.clk.t)
 }

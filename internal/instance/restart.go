@@ -168,19 +168,34 @@ func (r Restarter) announceAndStop(ctx context.Context, name string, a Announcem
 }
 
 // redialer is a Commander that connects again after a command failed (a timeout, a dropped
-// connection): the next command goes out on a new connection.
+// connection): the next command goes out on a new connection. A command may take timeout, dialling
+// included.
 type redialer struct {
-	dial func(ctx context.Context) (Commander, error)
-	c    Commander
+	dial    func(ctx context.Context) (Commander, error)
+	timeout time.Duration
+	c       Commander
+}
+
+// connect dials when there is no connection.
+func (d *redialer) connect(ctx context.Context) error {
+	if d.c != nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, d.timeout)
+	defer cancel()
+	c, err := d.dial(ctx)
+	if err != nil {
+		return err
+	}
+	d.c = c
+	return nil
 }
 
 func (d *redialer) Command(ctx context.Context, cmd string) (string, error) {
-	if d.c == nil {
-		c, err := d.dial(ctx)
-		if err != nil {
-			return "", err
-		}
-		d.c = c
+	ctx, cancel := context.WithTimeout(ctx, d.timeout)
+	defer cancel()
+	if err := d.connect(ctx); err != nil {
+		return "", err
 	}
 	out, err := d.c.Command(ctx, cmd)
 	if err != nil {
@@ -200,11 +215,12 @@ func (d *redialer) Close() {
 // state of its own: a new process goes on with the same Announcement, the same instant and the
 // Progress made so far.
 //
-// RCon is a courtesy to the players, so a command that fails (a timeout, a dropped connection) is
-// logged and skipped: the next one goes out on a new connection. The lock and the kick are tried
-// once more on the new connection.
+// RCon is a courtesy to the players, so a command that fails (no answer within commandTimeout, a
+// dropped connection) is logged and skipped: the next one goes out on a new connection. The lock and
+// the kick are tried once more on the new connection.
 type Countdown struct {
-	// Dial connects to the server's RCon.
+	// Dial connects to the server's RCon. Its context ends with the command that needs the
+	// connection, the connection must outlive it.
 	Dial func(ctx context.Context) (Commander, error)
 	// Notify sends an announcement through the notification system of the game server (way chat,
 	// notification or expansion). nil, or an error, makes it go out over RCon "say" instead.
@@ -215,7 +231,8 @@ type Countdown struct {
 	Sleep func(ctx context.Context, d time.Duration)
 	// Log reports what happens.
 	Log func(format string, a ...any)
-	// Poll is asked before every step and at least once a second while the countdown waits.
+	// Poll is asked before every step, before the second try of a lock or a kick, and at least once a
+	// second while the countdown waits.
 	// ErrCancelled tells the players, unlocks and ends the countdown; any other error ends it as it
 	// is (a stop takes over).
 	Poll func() error
@@ -224,13 +241,20 @@ type Countdown struct {
 	Reached func(phase string)
 }
 
-// Progress is what an interrupted countdown already did.
-type Progress struct{ Locked, Kicked bool }
+// Progress is what an interrupted countdown already did. Each field says that the players were told,
+// so the countdown goes on to its end without RCon too.
+type Progress struct {
+	Begun  bool // the players were told already
+	Locked bool
+	Kicked bool
+}
+
+func (p Progress) begun() bool { return p.Begun || p.Locked || p.Kicked }
 
 var (
 	// ErrCancelled is returned by a countdown that was cancelled.
 	ErrCancelled = errors.New("instance: the restart was cancelled")
-	// ErrUnreachable is returned by a countdown that could not begin: nobody can be told.
+	// ErrUnreachable is returned by a countdown that could not begin: nobody was told, nobody can be.
 	ErrUnreachable = errors.New("instance: RCon is not reachable")
 )
 
@@ -238,11 +262,14 @@ const (
 	// notifyTimeout bounds one announcement through the notification system: a slow API or mod must
 	// not hold the countdown up, the text goes out over RCon instead.
 	notifyTimeout = 3 * time.Second
+	// commandTimeout bounds one RCon command of a running countdown, dialling again included: a lost
+	// connection must not hold up a cancel or the end.
+	commandTimeout = 10 * time.Second
 	// pollInterval is the longest the countdown sleeps without asking Poll.
 	pollInterval = time.Second
 	// lateLimit is how late an announcement may go out; later, its text would be wrong.
 	lateLimit = time.Second
-	// endTimeout bounds each command that ends a countdown early. The context may be over by then,
+	// endTimeout bounds each RCon command that ends a countdown early. The context may be over by then,
 	// and a shutdown does not wait for ever.
 	endTimeout = 20 * time.Second
 )
@@ -256,13 +283,17 @@ func (c Countdown) Run(ctx context.Context, a Announcement, down time.Time, p Pr
 	down = down.Round(0)
 	began := c.now()
 	steps := a.timeline()
-	first, err := c.Dial(ctx)
-	rd := &redialer{dial: c.Dial, c: first}
+	rd := &redialer{dial: c.Dial, timeout: commandTimeout}
 	defer rd.Close()
+	err := rd.connect(ctx)
 	if err != nil {
 		unreachable := fmt.Errorf("%w: %w", ErrUnreachable, err)
-		if err = c.check(ctx); err == nil {
+		err = c.check(ctx)
+		if err == nil && !p.begun() {
 			return unreachable
+		}
+		if err == nil {
+			c.log("%v, the countdown goes on", unreachable)
 		}
 	}
 	// The way of the last announcement, which a cancel notice goes out by as well.
@@ -277,18 +308,12 @@ func (c Countdown) Run(ctx context.Context, a Announcement, down time.Time, p Pr
 	}
 	// It must not leave the server locked, also when ctx is over.
 	live := context.WithoutCancel(ctx)
-	bounded := func(f func(ctx context.Context) error) func() error {
-		return func() error {
-			ectx, stop := context.WithTimeout(live, endTimeout)
-			defer stop()
-			return f(ectx)
-		}
-	}
+	rd.timeout = endTimeout
 	if cancelled {
 		notice := step{way: last.way, typ: last.typ, say: "The " + a.event() + " was cancelled", seconds: noticeSeconds}
-		c.try(live, "announcement", false, bounded(func(ctx context.Context) error { return c.deliver(ctx, rd, notice) }))
+		c.once(live, "announcement", func() error { return c.deliver(live, rd, notice) })
 	}
-	c.try(live, "unlock", true, bounded(func(ctx context.Context) error { return Unlock(ctx, rd) }))
+	_, _ = c.twice(live, "unlock", live.Err, func() error { return Unlock(live, rd) }) // logged, and err says more
 	return err
 }
 
@@ -312,6 +337,7 @@ func (c Countdown) count(ctx context.Context, cmd Commander, a Announcement, ste
 	if text == "" {
 		text = "Server " + a.event()
 	}
+	goOn := func() error { return c.check(ctx) }
 	locked := p.Locked
 	for _, st := range steps {
 		due := down.Add(-st.left)
@@ -325,19 +351,29 @@ func (c Countdown) count(ctx context.Context, cmd Commander, a Announcement, ste
 		}
 		late := at.Sub(due) > lateLimit
 		if (st.lock || st.kick) && !locked {
-			if locked = c.try(ctx, "lock", true, func() error { return Lock(ctx, cmd) }); locked {
+			ok, err := c.twice(ctx, "lock", goOn, func() error { return Lock(ctx, cmd) })
+			if locked = ok; locked {
 				c.reached("locked")
 			}
-			if err := c.check(ctx); err != nil {
+			if err == nil {
+				err = goOn()
+			}
+			if err != nil {
 				return err
 			}
 		}
 		if st.say != "" && !late {
 			*last = st
-			c.try(ctx, "announcement", false, func() error { return c.deliver(ctx, cmd, st) })
+			c.once(ctx, "announcement", func() error { return c.deliver(ctx, cmd, st) })
 		}
-		if st.kick && c.try(ctx, "kick", true, func() error { return KickAll(ctx, cmd, text, 3) }) {
-			c.reached("kicked")
+		if st.kick {
+			ok, err := c.twice(ctx, "kick", goOn, func() error { return KickAll(ctx, cmd, text, 3) })
+			if err != nil {
+				return err
+			}
+			if ok {
+				c.reached("kicked")
+			}
 		}
 	}
 	return c.wait(ctx, down)
@@ -369,18 +405,26 @@ func (c Countdown) check(ctx context.Context) error {
 	return nil
 }
 
-// try runs f and reports whether it worked; a failure is logged and skipped, after one more try when
-// again is set.
-func (c Countdown) try(ctx context.Context, what string, again bool, f func() error) bool {
+// once runs f and reports whether it worked; a failure is logged and skipped.
+func (c Countdown) once(ctx context.Context, what string, f func() error) bool {
 	err := f()
-	if err != nil && again && ctx.Err() == nil {
-		c.log("RCon %s failed (%v), connecting again", what, err)
-		err = f()
-	}
 	if err != nil && ctx.Err() == nil {
 		c.log("RCon %s failed (%v), skipped", what, err)
 	}
 	return err == nil
+}
+
+// twice is once with a second try after a failure, unless goOn returns an error: that one ends it.
+func (c Countdown) twice(ctx context.Context, what string, goOn, f func() error) (bool, error) {
+	err := f()
+	if err == nil {
+		return true, nil
+	}
+	if stop := goOn(); stop != nil {
+		return false, stop
+	}
+	c.log("RCon %s failed (%v), connecting again", what, err)
+	return c.once(ctx, what, f), nil
 }
 
 // deliver sends a step's announcement the way the step says. A way that needs the game server's

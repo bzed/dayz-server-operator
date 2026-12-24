@@ -92,8 +92,10 @@ built-in countdown and shutdown of ``messages.xml`` (see ``messages`` in
 :doc:`configuration`).
 
 The countdown works toward a fixed time. Slow messages do not move the restart. dzo skips a message that
-is more than a second late, because its text would be wrong. ``--cancel`` ends the countdown within about
-a second, or when the RCon command that runs at that moment ends.
+is more than a second late, because its text would be wrong. dzo waits at most 10 seconds for the answer to
+a RCon command. If the kick is at the restart time itself (``kick`` 0) and RCon does not answer, the restart
+can be up to a minute late.
+``--cancel`` ends the countdown within about a second, or when the RCon command that runs at that moment ends.
 
 How the countdown reaches the players is ``announce.ways`` (in ``restarts.announce`` and in ``updates.restart_announce``), a list of rules:
 
