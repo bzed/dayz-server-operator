@@ -65,10 +65,10 @@ func (j *job) state(ctx context.Context) (string, error) {
 
 // check looks at the configuration before anybody is told.
 func (j *job) check(ctx context.Context) Phase {
-	c, err := j.beside(ctx, true, j.Steps.Check)
+	c, err := j.beside(ctx, j.leadStop, j.Steps.Check)
 	switch {
 	case c != nil && c.Stop != nil:
-		return j.replace(ctx, c)
+		return j.record().Phase
 	case c != nil:
 		return j.cancelled(c.By, nil)
 	case ctx.Err() != nil:
@@ -91,19 +91,28 @@ func (j *job) countdown(ctx context.Context) Phase {
 		a.Rules = j.Steps.Rules(r)
 	}
 	var c *Control
+	taken := false // the record is that of a stop, which has a countdown of its own
 	cd := instance.Countdown{
 		Dial: j.Steps.Dial, Notify: j.Steps.Notify, Now: j.now, Sleep: j.sleep, Log: j.log,
 		Reached: func(phase string) {
-			j.update(func(r *Record) { r.Phase = Phase(phase) })
+			if !taken {
+				j.update(func(r *Record) { r.Phase = Phase(phase) })
+			}
 		},
 		Poll: func() error {
+			if taken {
+				return errTakenOver
+			}
 			switch c = j.poll(); {
 			case c == nil:
 				return nil
-			case c.Stop != nil:
+			case c.Stop == nil:
+				return instance.ErrCancelled
+			}
+			if taken = j.takeOver(j.leadStop(ctx)); taken {
 				return errTakenOver
 			}
-			return instance.ErrCancelled
+			return nil
 		},
 	}
 	// Beside the job: a slow notification must neither eat the first message nor hold up the stop.
@@ -120,8 +129,8 @@ func (j *job) countdown(ctx context.Context) Phase {
 	}
 	unreachable := errors.Is(err, instance.ErrUnreachable)
 	switch {
-	case errors.Is(err, errTakenOver):
-		return j.replace(ctx, c)
+	case taken:
+		return j.record().Phase
 	case errors.Is(err, instance.ErrCancelled):
 		return j.cancelled(c.By, locked)
 	case ctx.Err() != nil:
@@ -150,7 +159,7 @@ func (j *job) cancelled(by string, err error) Phase {
 
 // stop stops the server, whatever its state looks like.
 func (j *job) stop(ctx context.Context) (Phase, error) {
-	_, err := j.beside(ctx, false, func(ctx context.Context) error { return j.Server.Stop(ctx, j.name) })
+	_, err := j.beside(ctx, nil, func(ctx context.Context) error { return j.Server.Stop(ctx, j.name) })
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
@@ -214,7 +223,7 @@ func (j *job) deploy(ctx context.Context) (Phase, error) {
 	}
 
 	var installed []string
-	_, err = j.beside(ctx, false, func(ctx context.Context) (err error) {
+	_, err = j.beside(ctx, nil, func(ctx context.Context) (err error) {
 		installed, err = j.Steps.Down(ctx, r, j.done, j.finish)
 		return err
 	})
@@ -276,8 +285,7 @@ func (j *job) awaitStopped(ctx context.Context) (state string, taken bool, err e
 		if err != nil || state != stateStopping || !j.now().Before(end) {
 			return state, false, err
 		}
-		if c := j.poll(); c != nil {
-			j.takeOver(c, PhaseStopping)
+		if j.poll() != nil && j.takeOver(PhaseStopping) {
 			return state, true, nil
 		}
 		j.sleep(ctx, pollInterval)
@@ -306,10 +314,10 @@ func (j *job) start(ctx context.Context) (Phase, error) {
 		return PhaseStopping, err
 	}
 	merr := j.clearMark()
-	c, err := j.beside(ctx, true, func(ctx context.Context) error { return j.Server.Start(ctx, j.name) })
+	stopping := func(context.Context) Phase { return PhaseStopping }
+	c, err := j.beside(ctx, stopping, func(ctx context.Context) error { return j.Server.Start(ctx, j.name) })
 	j.endTurn()
 	if c != nil { // a boot that hangs must not hold up a stop
-		j.takeOver(c, PhaseStopping)
 		return PhaseStopping, nil
 	}
 	if ctx.Err() != nil {
@@ -363,8 +371,7 @@ func (j *job) awaitTurn(ctx context.Context) (stopped bool, err error) {
 		if !r.Queued {
 			j.update(func(r *Record) { r.Queued = true })
 		}
-		if c := j.poll(); c != nil {
-			j.takeOver(c, PhaseStopping)
+		if j.poll() != nil && j.takeOver(PhaseStopping) {
 			return true, nil
 		}
 		j.sleep(ctx, pollInterval)

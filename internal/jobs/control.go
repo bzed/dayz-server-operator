@@ -12,9 +12,10 @@ import (
 // errTakenOver ends a countdown whose job a stop takes over.
 var errTakenOver = errors.New("jobs: a stop takes over")
 
-// beside runs a step and looks for a control once a second. With abort, a control ends the step and is
-// returned. Without it a stop takes the job over and the step goes on to its end.
-func (j *job) beside(ctx context.Context, abort bool, step func(context.Context) error) (*Control, error) {
+// beside runs a step and looks for a control once a second. A stop takes the job over. With abort, a
+// control also ends the step and is returned, and a stop goes on in the phase that abort gives. Without
+// it the step goes on to its end.
+func (j *job) beside(ctx context.Context, abort func(context.Context) Phase, step func(context.Context) error) (*Control, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -29,14 +30,18 @@ func (j *job) beside(ctx context.Context, abort bool, step func(context.Context)
 	}()
 	for ended.Err() == nil {
 		if c := j.poll(); c != nil {
-			if abort {
-				// Its end comes first: a start that overtakes the stop would leave the server running.
+			next := j.record().Phase
+			if c.Stop != nil && abort != nil {
+				next = abort(ctx)
+			}
+			followed := c.Stop == nil || j.takeOver(next)
+			if followed && abort != nil {
+				// Its end comes before the stop: a start that overtakes it would leave the server running.
 				// One that hangs is left behind.
 				cancel()
 				j.sleep(ended, abortGrace)
 				return c, nil
 			}
-			j.takeOver(c, j.record().Phase)
 		}
 		j.sleep(ended, pollInterval)
 	}
@@ -90,21 +95,31 @@ func (r Record) follows(c Control) error {
 	return nil
 }
 
-// replace lets a stop take over before the server went down, with its own countdown.
-func (j *job) replace(ctx context.Context, c *Control) Phase {
-	next := j.lead(ctx, KindStop)
-	j.takeOver(c, next)
-	return next
-}
+// leadStop is the first phase of a stop that takes over before the server went down: it has its own
+// countdown.
+func (j *job) leadStop(ctx context.Context) Phase { return j.lead(ctx, KindStop) }
 
-// takeOver makes this the job of a stop and ends the old one. The points and mods of the old one stay:
-// a Down that still runs beside the loop asks for its points. After a crash nothing goes on with it.
-func (j *job) takeOver(c *Control, next Phase) {
+// takeOver makes this the job of the stop that poll has seen, and ends the old one. The points and mods of
+// the old one stay: a Down that still runs beside the loop asks for its points. After a crash nothing goes
+// on with it.
+//
+// It reads the control again under the lock of the record. A launcher that gives up takes its stop back
+// under this lock, and tells its caller that the server was not stopped; false means that it did.
+func (j *job) takeOver(next Phase) bool {
+	if unlock, err := j.Store.Lock(j.name); err != nil {
+		j.log("%v", err)
+	} else {
+		defer unlock()
+	}
+	old := j.record()
+	c, ok := j.Store.PeekControl(j.name, old.ID)
+	if !ok || c.Stop == nil || c.Stop.ID == old.ID || old.follows(c) != nil {
+		return false
+	}
 	by := c.By
 	if by == "" {
 		by = c.Stop.Actor
 	}
-	old := j.record()
 	old.Phase, old.EndedBy = PhaseCancelled, by
 	j.log("a stop by %q takes over", by)
 	j.endTurn() // this job starts nothing any more
@@ -117,4 +132,5 @@ func (j *job) takeOver(c *Control, next Phase) {
 		}
 		r.enter(next, j.now())
 	})
+	return true
 }

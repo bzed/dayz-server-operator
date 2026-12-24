@@ -54,9 +54,10 @@ var errNoDir = errors.New("jobs: no directory")
 // errBroken marks a file that was read but has no usable content.
 var errBroken = errors.New("broken file")
 
-// checkName refuses a server name that is not one visible path element.
+// checkName refuses a server name that is not one visible path element, or that a command would read as
+// a flag.
 func checkName(name string) error {
-	if name == "" || strings.HasPrefix(name, ".") || strings.ContainsAny(name, "/\\\x00\n") {
+	if name == "" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "-") || strings.ContainsAny(name, "/\\\x00\n") {
 		return fmt.Errorf("jobs: invalid server name %q", name)
 	}
 	return nil
@@ -279,6 +280,16 @@ func (s Store) TakeControl(name, jobID string) (Control, bool) {
 // told before it takes the control does not lose it in a crash.
 func (s Store) PeekControl(name, jobID string) (Control, bool) {
 	return s.control(name, jobID, false)
+}
+
+// lookControl reads the control of a server, for whichever job it is, and leaves it there.
+func (s Store) lookControl(name string) (c Control, found bool) {
+	rel, err := serverFile(jobsDir, name, controlSuffix)
+	if err != nil {
+		return Control{}, false
+	}
+	found, err = s.readJSON(rel, &c)
+	return c, err == nil && found
 }
 
 func (s Store) control(name, jobID string, take bool) (Control, bool) {

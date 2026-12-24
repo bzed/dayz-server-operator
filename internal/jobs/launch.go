@@ -21,9 +21,12 @@ const (
 	defaultConfig = "/etc/dzo/config.yaml"
 	// maxLaunches is how often a launch tries again after a job that was in its way.
 	maxLaunches = 3
-	// takeOverWait is how long a stop waits until the running job is that stop, and any launch for a job
-	// that is just ending.
-	takeOverWait = 10 * time.Second
+	// takeOverWait is how long a stop waits until the running job is that stop. A countdown looks for
+	// controls once a second, but while RCon hangs a command and the login before it, each tried twice,
+	// can hold it up for well over 20 seconds.
+	takeOverWait = 45 * time.Second
+	// settleWait is how long a launch waits for a job that is just beginning or ending.
+	settleWait = 10 * time.Second
 	// takeOverPoll is how often it looks.
 	takeOverPoll = 250 * time.Millisecond
 	// defaultTimeout bounds one call of systemd.
@@ -37,13 +40,14 @@ var (
 	ErrTooLate  = errors.New("jobs: it is too late to cancel")
 )
 
-// BusyError says that a job runs for the server already. Its record is the last one that was saved: a
-// final or an empty one means that the job is just beginning or ending.
+// BusyError says that a job runs for the server already. Its record is the one of that job. A final one
+// means that the job is just ending. One without a phase means that it is just beginning, and has at most
+// its request.
 type BusyError struct{ Record Record }
 
 func (e *BusyError) Error() string {
 	r := e.Record
-	if r.ID == "" || r.Final() {
+	if !r.live() {
 		return fmt.Sprintf("a job of %s is just beginning or ending", r.Instance)
 	}
 	why := string(r.Reason)
@@ -52,6 +56,9 @@ func (e *BusyError) Error() string {
 	}
 	return fmt.Sprintf("a %s of %s is running (%s, %s)", r.Kind, r.Instance, r.Phase, why)
 }
+
+// live reports whether this is the record of a job that is under way.
+func (r Record) live() bool { return r.Phase != "" && !r.Final() }
 
 // Launcher starts the jobs of the servers as transient units, and talks to the running ones. The state
 // of its unit says whether a job runs; a record alone does not, its process may be dead.
@@ -91,26 +98,41 @@ func (l Launcher) Launch(ctx context.Context, r Request) (id string, err error) 
 }
 
 func (l Launcher) launch(ctx context.Context, r Request) error {
-	for try := 1; ; try++ {
+	var first error
+	for range maxLaunches {
 		err := l.run(ctx, r.Instance, r.ID)
-		if err == nil || ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
+		if err == nil {
+			return nil
+		}
+		if first == nil {
+			first = err
+		}
+		if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
 			return err
 		}
-		begun, werr := l.await(ctx, r)
-		var busy *BusyError
-		switch {
-		case errors.As(werr, &busy):
-			return werr
-		case werr != nil:
-			return errors.Join(err, werr)
-		case begun:
+		begun, err := l.await(ctx, r)
+		if err != nil {
+			return because(err, first)
+		}
+		if begun {
 			// A job that was taken over does not read the request.
 			_, _ = l.Store.TakeRequest(r.ID)
 			return nil
-		case try == maxLaunches:
-			return err
 		}
 	}
+	if busy, err := l.Busy(ctx, r.Instance); err == nil && busy != nil {
+		return because(busy, first)
+	}
+	return first
+}
+
+// because adds why systemd-run failed, unless err names the job that is in the way.
+func because(err, first error) error {
+	var busy *BusyError
+	if errors.As(err, &busy) && busy.Record.live() {
+		return err
+	}
+	return fmt.Errorf("%w (%w)", err, first)
 }
 
 // Relaunch starts the process of an unfinished job again, which goes on with its record. It does not
@@ -151,20 +173,18 @@ func (l Launcher) Cancel(ctx context.Context, name, id, by string) (Record, erro
 		return Record{}, ErrNoJob
 	}
 	r := busy.Record
-	if l.pendingStop(r) != nil {
-		return Record{}, fmt.Errorf("%w: a stop is taking over", ErrStaleJob)
-	}
+	// A job that is just beginning looks for a control at its start.
+	begins := r.Phase == "" && r.Kind != ""
 	switch {
 	case id != "" && id != r.ID:
-		// A job that has just been launched has no record yet. It looks for a control at its start.
-		req, err := l.Store.PeekRequest(id)
-		if err != nil || req.Instance != name {
-			return Record{}, ErrStaleJob
-		}
-		r = Record{Request: req}
-	case id == "" && (r.ID == "" || r.Final()):
+		return Record{}, ErrStaleJob
+	case l.pendingStop(r) != nil:
+		return Record{}, fmt.Errorf("%w: a stop is taking over", ErrStaleJob)
+	case begins && r.Kind == KindStart && !r.Check:
+		return Record{}, ErrTooLate // it has no countdown
+	case !begins && !r.live() && (id == "" || !r.Final()):
 		return Record{}, busy
-	case !r.CountingDown():
+	case !begins && !r.CountingDown():
 		return Record{}, ErrTooLate
 	}
 	if err := l.Store.PutControl(name, Control{JobID: r.ID, Cancel: true, By: by}); err != nil {
@@ -176,49 +196,79 @@ func (l Launcher) Cancel(ctx context.Context, name, id, by string) (Record, erro
 // Busy returns the running job of a server, or nil if there is none. If systemd does not tell, that is
 // an error.
 func (l Launcher) Busy(ctx context.Context, name string) (*BusyError, error) {
-	if err := checkName(name); err != nil {
+	up, id, err := l.unit(ctx, name)
+	if err != nil || !up {
 		return nil, err
+	}
+	r, err := l.recordOf(name, id)
+	if err != nil {
+		return nil, err
+	}
+	return &BusyError{Record: r}, nil
+}
+
+// unit asks systemd whether the unit of the job of a server is up, and which job it was launched for.
+func (l Launcher) unit(ctx context.Context, name string) (up bool, id string, err error) {
+	if err := checkName(name); err != nil {
+		return false, "", err
 	}
 	ctx, cancel := context.WithTimeout(ctx, l.timeout())
 	defer cancel()
-	state, err := l.LC.UnitState(ctx, UnitName(name))
+	state, command, err := l.LC.UnitCommand(ctx, UnitName(name))
 	if err != nil {
-		return nil, fmt.Errorf("jobs: it is not known whether a job of %s runs: %w", name, err)
+		return false, "", fmt.Errorf("jobs: it is not known whether a job of %s runs: %w", name, err)
 	}
 	if instance.Down(state) {
-		return nil, nil
+		return false, "", nil
 	}
+	_, rest, _ := strings.Cut(command, " instance job "+name+" ") // see run
+	id, _, _ = strings.Cut(rest, " ")
+	return true, id, nil
+}
+
+// recordOf returns the record of the job that was launched with an id. Until that job has saved it, the
+// record of the server is that of an older job, which may have died in any phase; then the result has no
+// phase, and only what the request says.
+func (l Launcher) recordOf(name, id string) (Record, error) {
 	r, _, err := l.Store.Load(name)
 	if err != nil {
-		return nil, err
+		return Record{}, err
+	}
+	if id == "" || id != r.LaunchID && id != r.ID {
+		req, err := l.Store.PeekRequest(id)
+		if err != nil || req.Instance != name {
+			req = Request{ID: id}
+		}
+		r = Record{Request: req}
 	}
 	r.Instance = name
-	return &BusyError{Record: r}, nil
+	return r, nil
 }
 
 // await waits, after systemd refused a second unit, until there is no job any more, or until the running
 // one is the stop r. begun tells the two apart.
 func (l Launcher) await(ctx context.Context, r Request) (begun bool, err error) {
-	for end := l.now().Add(takeOverWait); ; {
-		busy, err := l.Busy(ctx, r.Instance)
+	for since := l.now(); ; {
+		up, id, err := l.unit(ctx, r.Instance)
 		if err != nil {
 			return false, err
 		}
-		if busy == nil {
+		if !up {
 			return l.begun(r), nil // a short stop may have taken over and ended since the last look
 		}
-		running, begun, err := l.offer(r)
+		rec, begun, err := l.offer(r, id)
 		if begun || err != nil {
 			return begun, err
 		}
-		if !l.now().Before(end) {
-			switch {
-			case r.Kind != KindStop:
-				return false, busy
-			case running:
-				return false, fmt.Errorf("the stop was not taken over within %s: %w", takeOverWait, busy)
-			}
-			return false, nil // the last job still sends its notifications
+		waited := l.now().Sub(since)
+		switch {
+		case rec.live() && waited >= takeOverWait:
+			return false, fmt.Errorf("the stop was not taken over within %s: %w", takeOverWait, &BusyError{Record: rec})
+		case rec.live() || waited < settleWait:
+		case r.Kind == KindStop:
+			return false, nil // the last job may still send its notifications
+		default:
+			return false, &BusyError{Record: rec}
 		}
 		l.sleep(ctx, takeOverPoll)
 		if err := ctx.Err(); err != nil {
@@ -227,42 +277,39 @@ func (l Launcher) await(ctx context.Context, r Request) (begun bool, err error) 
 	}
 }
 
-// offer hands a stop to the running job, and refuses any other request. begun means that the job is r
-// already. running is false while there is only the record of an ended job.
+// offer hands a stop to the job that was launched with an id, and refuses any other request. It returns
+// the record of that job; nothing is done until that is live. begun means that the job is r already.
 //
 // All controls are written under the lock of the record, by a launcher that has looked at the one that
 // is there: the file has room for one, and a stop that nobody took yet must not be replaced. It is
 // waited for, and then this stop takes over from that one.
-func (l Launcher) offer(r Request) (running, begun bool, err error) {
+func (l Launcher) offer(r Request, id string) (rec Record, begun bool, err error) {
 	unlock, err := l.Store.Lock(r.Instance)
 	if err != nil {
-		return false, false, err
+		return Record{}, false, err
 	}
 	defer unlock()
 	if l.begun(r) {
-		return true, true, nil
+		return Record{}, true, nil
 	}
-	rec, found, err := l.Store.Load(r.Instance)
-	if err != nil {
-		return false, false, err
-	}
-	if !found || rec.Final() {
-		return false, false, nil
+	rec, err = l.recordOf(r.Instance, id)
+	if err != nil || !rec.live() {
+		return rec, false, err
 	}
 	if r.Kind != KindStop || rec.Kind == KindStop && !rec.CountingDown() {
-		return true, false, &BusyError{Record: rec}
+		return rec, false, &BusyError{Record: rec}
 	}
 	if l.pendingStop(rec) != nil { // this one, or another
-		return true, false, nil
+		return rec, false, nil
 	}
-	return true, false, l.Store.PutControl(r.Instance, Control{JobID: rec.ID, By: r.Actor, Stop: &r})
+	return rec, false, l.Store.PutControl(r.Instance, Control{JobID: rec.ID, By: r.Actor, Stop: &r})
 }
 
 // pendingStop is the stop that was handed to a job and that it did not take yet. The lock of the record
 // is held.
 func (l Launcher) pendingStop(r Record) *Request {
-	c, ok := l.Store.PeekControl(r.Instance, r.ID)
-	if !ok || c.Stop == nil || c.Stop.ID == r.ID { // the control of a takeover stays until the job ends
+	c, ok := l.Store.lookControl(r.Instance)
+	if !ok || c.JobID != r.ID || c.Stop == nil || c.Stop.ID == r.ID { // the control of a takeover stays until the job ends
 		return nil
 	}
 	return c.Stop
@@ -284,18 +331,16 @@ func (l Launcher) withdraw(r Request) (begun bool) {
 	if unlock, err := l.Store.Lock(r.Instance); err == nil { // the runner reads the request under it
 		defer unlock()
 	}
-	if rec, found, err := l.Store.Load(r.Instance); err == nil && found {
-		if stop := l.pendingStop(rec); stop != nil && stop.ID == r.ID {
-			_, _ = l.Store.TakeControl(r.Instance, rec.ID)
-		}
-	}
 	begun = l.begun(r)
+	if c, ok := l.Store.lookControl(r.Instance); ok && !begun && c.Stop != nil && c.Stop.ID == r.ID {
+		_, _ = l.Store.TakeControl(r.Instance, r.ID)
+	}
 	_, _ = l.Store.TakeRequest(r.ID) // the watchdog removes one that is left
 	return begun
 }
 
-// run starts the unit of a job. Of the request only the id is on the command line: systemd expands
-// variables there.
+// run starts the unit of a job. Of the request only the id is on the command line, which everybody on the
+// host can read.
 func (l Launcher) run(ctx context.Context, name, id string) error {
 	if err := checkName(name); err != nil {
 		return err
@@ -304,7 +349,7 @@ func (l Launcher) run(ctx context.Context, name, id string) error {
 	if l.LC.UserMode {
 		args = append(args, "--user")
 	}
-	args = append(args, "--quiet", "--collect", "--unit="+UnitName(name))
+	args = append(args, "--quiet", "--collect", "--expand-environment=no", "--unit="+UnitName(name))
 	for _, p := range []string{
 		"Type=exec", "Restart=on-failure", "RestartPreventExitStatus=1", "RestartSec=2", "StartLimitIntervalSec=600",
 		"StartLimitBurst=5", "KillMode=mixed", "TimeoutStopSec=90",

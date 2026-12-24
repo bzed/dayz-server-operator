@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -810,6 +811,18 @@ func TestAJobAfterADeadOne(t *testing.T) {
 	assert.Equal(t, id, h[0].ID)
 	assert.Equal(t, jobs.PhaseInterrupted, h[0].Result)
 	assert.Contains(t, h[0].Error, "in the phase locked")
+	alerts := b.sent(notify.KindJobFailed)
+	require.Len(t, alerts, 1, "as the watchdog does")
+	assert.Equal(t, "restart of x", alerts[0].Data["Job"])
+	assert.Contains(t, alerts[0].Data["Error"], "in the phase locked")
+
+	b = newBench(t)
+	dead(b, jobs.PhaseLocked)
+	b.cmdErr["#unlock"] = errBoom
+	b.run(b.ask(jobs.KindStart, nil))
+	alerts = b.sent(notify.KindJobFailed)
+	require.Len(t, alerts, 1)
+	assert.Contains(t, alerts[0].Data["Error"], "may still be locked")
 
 	b = newBench(t)
 	dead(b, jobs.PhaseKicked)
@@ -832,7 +845,73 @@ func TestAJobAfterADeadOne(t *testing.T) {
 	dead(b, jobs.PhaseDone)
 	b.run(b.ask(jobs.KindStart, nil))
 	assert.Empty(t, b.said(), "that one ended well")
+	assert.Empty(t, b.sent(notify.KindJobFailed))
 	assert.Empty(t, b.history())
+}
+
+func TestTheAlertOfADeadJobIsSentAlone(t *testing.T) {
+	b := newBench(t)
+	require.NoError(t, b.store.Save(jobs.Record{Request: jobs.Request{ID: jobs.NewID(), Instance: "x", Kind: jobs.KindRestart}, Phase: jobs.PhaseLocked}))
+	var now, most, sent atomic.Int32
+	b.runner.Event = func(ctx context.Context, ev notify.Event) {
+		most.Store(max(most.Load(), now.Add(1)))
+		defer now.Add(-1)
+		sent.Add(1)
+		for ev.Kind == notify.KindJobFailed && ctx.Err() == nil { // the countdown began long ago
+			if r, _, _ := b.store.Load("x"); r.Phase == jobs.PhaseKicked || r.Phase == jobs.PhaseStopping || r.Final() {
+				return
+			}
+		}
+	}
+	assert.Equal(t, jobs.PhaseDone, b.run(b.ask(jobs.KindRestart, nil)).Phase)
+	assert.EqualValues(t, 2, sent.Load())
+	assert.EqualValues(t, 1, most.Load())
+}
+
+// The process of the new job died after it closed the old one in the history, before it saved its own record.
+func TestADeadJobIsTidiedUpAfterACrash(t *testing.T) {
+	b := newBench(t)
+	old := jobs.Record{Request: jobs.Request{ID: jobs.NewID(), Instance: "x", Kind: jobs.KindRestart}, Phase: jobs.PhaseLocked}
+	require.NoError(t, b.store.Save(old))
+	require.NoError(t, b.store.Append("x", jobs.Entry{ID: old.ID, Kind: old.Kind, Result: jobs.PhaseInterrupted}))
+	b.run(b.ask(jobs.KindStart, nil))
+	assert.Equal(t, "#unlock", b.said())
+	assert.Len(t, b.sent(notify.KindJobFailed), 1)
+	assert.Len(t, b.history(), 1)
+}
+
+// A launcher that gives up takes its stop back under the lock of the record. The job must not follow a
+// stop that it saw before.
+func TestAStopThatWasWithdrawnIsNotFollowed(t *testing.T) {
+	for _, phase := range allPhases {
+		t.Run(string(phase), func(t *testing.T) {
+			b := newBench(t)
+			id := b.ask(jobs.KindRestart, func(r *jobs.Request) { r.Check = true })
+			locked := make(chan func(), 1)
+			b.at[phase] = func() {
+				unlock, _ := b.store.Lock("x") // a nil one ends the test
+				b.takeOver(id)
+				locked <- unlock
+			}
+			ended := make(chan jobs.Record, 1)
+			go func() {
+				r, _ := b.runner.Run(t.Context(), "x", id) // an error leaves the phase empty
+				ended <- r
+			}()
+			unlock := <-locked
+			require.Never(t, func() bool {
+				r, _, _ := b.store.Load("x")
+				return r.Kind == jobs.KindStop
+			}, 30*time.Millisecond, time.Millisecond)
+			_, ok := b.store.TakeControl("x", id)
+			assert.True(t, ok)
+			unlock()
+			r := endOf(t, ended)
+			assert.Equal(t, jobs.KindRestart, r.Kind)
+			assert.Equal(t, jobs.PhaseDone, r.Phase, r.Error)
+			assert.Equal(t, []string{"check", "stop", "down", "start"}, b.did())
+		})
+	}
 }
 
 func TestAStateThatHangsIsUnknown(t *testing.T) {

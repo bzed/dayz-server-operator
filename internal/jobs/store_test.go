@@ -28,7 +28,7 @@ func newStore(t *testing.T) jobs.Store {
 }
 
 func TestStoreRejectsNamesThatLeaveTheDirectory(t *testing.T) {
-	for _, name := range []string{"../x", "a/b", `a\b`, "", ".", "..", ".hidden", "a\x00b", "a\nb"} {
+	for _, name := range []string{"../x", "a/b", `a\b`, "", ".", "..", ".hidden", "-x", "a\x00b", "a\nb"} {
 		s := newStore(t)
 		_, _, err := s.Load(name)
 		require.Error(t, err, "Load %q", name)

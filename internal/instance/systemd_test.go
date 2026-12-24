@@ -65,6 +65,24 @@ func TestDownStates(t *testing.T) {
 	require.Error(t, err, "no answer is not a state")
 }
 
+func TestUnitCommand(t *testing.T) {
+	lc, _ := showSystemctl(t, "Id=u.service\nActiveState=activating\nExecStart={ path=/usr/bin/dzo ; argv[]=/usr/bin/dzo instance job x 12 ; ignore_errors=no ; pid=0 }\n", 0)
+	state, command, err := lc.UnitCommand(t.Context(), "u.service")
+	require.NoError(t, err)
+	assert.Equal(t, "activating", state)
+	assert.Equal(t, "/usr/bin/dzo instance job x 12", command)
+
+	lc, _ = showSystemctl(t, "Id=u.service\nActiveState=inactive\n", 0)
+	state, command, err = lc.UnitCommand(t.Context(), "u.service")
+	require.NoError(t, err)
+	assert.Equal(t, "inactive", state)
+	assert.Empty(t, command)
+
+	lc, _ = showSystemctl(t, "", 0)
+	_, _, err = lc.UnitCommand(t.Context(), "u.service")
+	require.Error(t, err)
+}
+
 const (
 	timerBlock   = "Id=dzo-restart-x.timer\nLoadState=loaded\nNextElapseUSecRealtime=@1798164420\n\n"
 	serviceBlock = "Id=dzo-restart-x.service\nLoadState=loaded\nExecStart={ path=/usr/bin/dzo ; argv[]=/usr/bin/dzo restart x --scheduled --minutes 30 --lock 7 --kick 3 ; ignore_errors=no ; start_time=[n/a] ; pid=0 }\n"

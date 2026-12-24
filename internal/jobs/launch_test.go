@@ -49,6 +49,9 @@ if [ -e DIR/broken ]; then echo "Failed to connect to bus" >&2; exit 1; fi
 state=inactive
 if [ -d DIR/unit ]; then state=activating; fi
 printf 'Id=dzo-job@x.service\nLoadState=loaded\nActiveState=%s\n' "$state"
+if [ -e DIR/unit/id ]; then
+	echo "ExecStart={ path=/usr/bin/dzo ; argv[]=/usr/bin/dzo instance job x $(cat DIR/unit/id) --config /c ; ignore_errors=no ; pid=0 }"
+fi
 `
 
 func newSystemd(t *testing.T, s jobs.Store) *fakeSystemd {
@@ -96,9 +99,24 @@ func (f *fakeSystemd) unitUp() {
 }
 func (f *fakeSystemd) unitDown() { require.NoError(f.t, os.RemoveAll(filepath.Join(f.dir, "unit"))) }
 
+// unitID is the id on the command line of the unit.
+func (f *fakeSystemd) unitID() string {
+	if l := f.lines("unit/id"); len(l) == 1 {
+		return l[0]
+	}
+	return ""
+}
+
 // running is a job of the unit in a phase.
 func (f *fakeSystemd) running(kind jobs.Kind, phase jobs.Phase) jobs.Record {
+	r := f.record(kind, phase)
 	f.unitUp()
+	f.put("unit/id", r.ID)
+	return r
+}
+
+// record is the record of a job without a unit.
+func (f *fakeSystemd) record(kind jobs.Kind, phase jobs.Phase) jobs.Record {
 	r := jobs.Record{Request: ask(kind), Phase: phase}
 	r.ID = jobs.NewID()
 	r.Actor = ""
@@ -109,7 +127,7 @@ func (f *fakeSystemd) running(kind jobs.Kind, phase jobs.Phase) jobs.Record {
 
 // became makes the record that of the request, as after a takeover.
 func (f *fakeSystemd) became(r jobs.Request, phase jobs.Phase) {
-	require.NoError(f.t, f.store.Save(jobs.Record{Request: r, Phase: phase}))
+	require.NoError(f.t, f.store.Save(jobs.Record{Request: r, Phase: phase, LaunchID: f.unitID()}))
 }
 
 func (f *fakeSystemd) requests() []os.DirEntry {
@@ -136,7 +154,7 @@ func TestLaunchArguments(t *testing.T) {
 	f := newSystemd(t, newStore(t))
 	want := func(id string, more ...string) []string {
 		return append([]string{
-			"--user", "--quiet", "--collect", "--unit=dzo-job@x.service", "-p", "Type=exec", "-p", "Restart=on-failure",
+			"--user", "--quiet", "--collect", "--expand-environment=no", "--unit=dzo-job@x.service", "-p", "Type=exec", "-p", "Restart=on-failure",
 			"-p", "RestartPreventExitStatus=1", "-p", "RestartSec=2", "-p", "StartLimitIntervalSec=600",
 			"-p", "StartLimitBurst=5", "-p", "KillMode=mixed", "-p", "TimeoutStopSec=90",
 			"--setenv=" + instance.ServicePathEnv, "--", "/usr/bin/dzo", "instance", "job", "x", id,
@@ -189,6 +207,7 @@ func TestLaunchRefusesABadRequest(t *testing.T) {
 		func(r *jobs.Request) { r.Text = "a\nb" },
 		func(r *jobs.Request) { r.Kind = "reboot" },
 		func(r *jobs.Request) { r.Instance = "../x" },
+		func(r *jobs.Request) { r.Instance = "-x" },
 	} {
 		r := ask(jobs.KindRestart)
 		change(&r)
@@ -299,8 +318,11 @@ func TestLaunchWaitsForAJobThatIsEnding(t *testing.T) {
 		_, err = f.l.Launch(t.Context(), ask(kind))
 		require.Error(t, err, "it never ends")
 		assert.Empty(t, f.requests())
+		var busy *jobs.BusyError
+		require.ErrorAs(t, err, &busy)
+		assert.Equal(t, "a job of x is just beginning or ending", busy.Error())
+		require.ErrorContains(t, err, "Unit was already loaded.", "why it was not launched")
 		if kind != jobs.KindStop {
-			assert.Equal(t, "a job of x is just beginning or ending", err.Error())
 			assert.Equal(t, 10*time.Second, f.clk.Now().Sub(at))
 		}
 	}
@@ -372,8 +394,8 @@ func TestStopThatNobodyTakesIsWithdrawn(t *testing.T) {
 	_, err := f.l.Launch(t.Context(), ask(jobs.KindStop))
 	var busy *jobs.BusyError
 	require.ErrorAs(t, err, &busy)
-	require.ErrorContains(t, err, "within 10s")
-	assert.Equal(t, 10*time.Second, f.clk.Now().Sub(at))
+	require.ErrorContains(t, err, "within 45s")
+	assert.Equal(t, 45*time.Second, f.clk.Now().Sub(at), "a countdown with a lost RCon connection is deaf for a while")
 	f.noControl()
 	assert.Empty(t, f.requests())
 
@@ -593,6 +615,82 @@ func TestCancelOfAStopThatHasTakenOver(t *testing.T) {
 	c, ok := f.store.PeekControl("x", stop.ID)
 	require.True(t, ok)
 	assert.True(t, c.Cancel)
+}
+
+// A job that has just been launched has no record of its own yet. The one that is there may be that of a
+// job that died.
+func TestTheRecordOfADeadJobIsNotTheRunningOne(t *testing.T) {
+	begins := func(f *fakeSystemd) {
+		r, err := f.store.TakeRequest(f.unitID())
+		require.NoError(t, err)
+		f.became(r, jobs.PhaseAnnouncing)
+	}
+	launched := func(dead jobs.Kind, phase jobs.Phase, kind jobs.Kind) (*fakeSystemd, string) {
+		f := newSystemd(t, newStore(t))
+		f.record(dead, phase)
+		id, err := f.l.Launch(t.Context(), ask(kind))
+		require.NoError(t, err)
+		return f, id
+	}
+
+	// A stop, while a restart begins after a dead stop.
+	f, id := launched(jobs.KindStop, jobs.PhaseStopping, jobs.KindRestart)
+	f.sleep = []func(){nil, f.noControl, func() { begins(f) }, func() {
+		c, ok := f.store.PeekControl("x", id)
+		require.True(t, ok)
+		f.became(*c.Stop, jobs.PhaseAnnouncing)
+	}}
+	_, err := f.l.Launch(t.Context(), ask(jobs.KindStop))
+	require.NoError(t, err)
+
+	// A restart, while a stop begins after a dead restart.
+	f, id = launched(jobs.KindRestart, jobs.PhaseLocked, jobs.KindStop)
+	busy, err := f.l.Busy(t.Context(), "x")
+	require.NoError(t, err)
+	assert.Equal(t, "a job of x is just beginning or ending", busy.Error())
+	f.sleep = []func(){nil, func() { begins(f) }}
+	_, err = f.l.Launch(t.Context(), ask(jobs.KindRestart))
+	require.ErrorAs(t, err, &busy)
+	assert.Equal(t, id, busy.Record.ID)
+	assert.Equal(t, "a stop of x is running (announcing, manual by anna)", err.Error())
+
+	// A cancel, while a restart begins after a dead restart.
+	f, id = launched(jobs.KindRestart, jobs.PhaseLocked, jobs.KindRestart)
+	r, err := f.l.Cancel(t.Context(), "x", "", "bob")
+	require.NoError(t, err)
+	assert.Equal(t, id, r.ID)
+	cancelled := func() {
+		c, ok := f.store.PeekControl("x", id)
+		require.True(t, ok)
+		assert.True(t, c.Cancel)
+	}
+	cancelled()
+	f.sleep = []func(){nil, cancelled}
+	_, err = f.l.Launch(t.Context(), ask(jobs.KindStop)) // which never gets its turn
+	require.Error(t, err)
+	cancelled()
+
+	_, err = f.store.TakeRequest(id)
+	require.NoError(t, err)
+	_, err = f.l.Cancel(t.Context(), "x", "", "bob")
+	require.ErrorAs(t, err, &busy, "a job without a request does nothing")
+}
+
+func TestCancelOfAStartThatBegins(t *testing.T) {
+	for _, check := range []bool{false, true} {
+		f := newSystemd(t, newStore(t))
+		start := ask(jobs.KindStart)
+		start.Check = check
+		id, err := f.l.Launch(t.Context(), start)
+		require.NoError(t, err)
+		_, err = f.l.Cancel(t.Context(), "x", id, "bob")
+		if check {
+			require.NoError(t, err)
+			continue
+		}
+		require.ErrorIs(t, err, jobs.ErrTooLate, "it has no countdown")
+		f.noControl()
+	}
 }
 
 func TestRelaunch(t *testing.T) {

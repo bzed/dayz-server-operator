@@ -84,9 +84,7 @@ func (r Runner) Run(ctx context.Context, name, id string) (Record, error) {
 	}
 	defer j.sending.Wait()
 	defer j.endTurn()
-	if j.leftLocked && j.up(ctx) {
-		_ = j.unlock(ctx) // logged; the countdown of this job locks it again
-	}
+	j.tidyUp(ctx)
 	for {
 		var next Phase
 		var err error
@@ -119,11 +117,11 @@ type job struct {
 	Runner
 	name string
 
-	told bool // the players were told about the countdown
-	// leftLocked means that a dead job before this one may have left the server locked.
-	leftLocked bool
-	turn       func()         // gives the start lock back, nil without it
-	sending    sync.WaitGroup // the notification that the restart began, beside the job
+	told    bool           // the players were told about the countdown
+	dead    *Record        // the job that this one replaced, if it died
+	turn    func()         // gives the start lock back, nil without it
+	sending sync.WaitGroup // the notifications that go out beside the job
+	sendMu  sync.Mutex     // one at a time
 
 	mu    sync.Mutex // guards rec and the order of its writes: Down records its points beside the loop
 	rec   Record
@@ -197,10 +195,35 @@ func (j *job) begin(ctx context.Context, req Request, last Record) error {
 // to be replaced.
 func (j *job) interrupted(last Record) {
 	j.log("the last job, a %s, ended in the phase %s", last.Kind, last.Phase)
-	j.leftLocked = last.Phase != PhaseChecking
-	last.Error = also(last.Error, fmt.Sprintf("it ended in the phase %s", last.Phase))
+	last.Error = also(last.Error, fmt.Sprintf("the job died in the phase %s", last.Phase))
+	dead := last // with the phase it died in
+	j.dead = &dead
 	last.Phase = PhaseInterrupted
 	j.addHistory(last)
+}
+
+// tidyUp does for a dead job what the watchdog does: it unlocks the server that it may have left locked,
+// and sends the alert. The countdown of this job locks the server again.
+func (j *job) tidyUp(ctx context.Context) {
+	if j.dead == nil {
+		return
+	}
+	rec := *j.dead
+	if rec.Phase != PhaseChecking && j.up(ctx) {
+		if err := j.unlock(ctx); err != nil {
+			rec.Error = also(rec.Error, err.Error())
+		}
+	}
+	j.sending.Go(func() { j.failed(context.WithoutCancel(ctx), rec) })
+}
+
+// failed sends the alert that a job failed.
+func (j *job) failed(ctx context.Context, rec Record) {
+	what := string(rec.Kind)
+	if rec.Reason == ReasonUpdate {
+		what = "mod update"
+	}
+	j.event(ctx, notify.KindJobFailed, map[string]any{"Job": what + " of " + j.name, "Error": rec.Error})
 }
 
 // resume goes on with the record of a process that died.
@@ -345,11 +368,7 @@ func (j *job) conclude(ctx context.Context) {
 	ctx = context.WithoutCancel(ctx)
 	switch {
 	case rec.Phase == PhaseFailed:
-		what := string(rec.Kind)
-		if rec.Reason == ReasonUpdate {
-			what = "mod update"
-		}
-		j.event(ctx, notify.KindJobFailed, map[string]any{"Job": what + " of " + j.name, "Error": rec.Error})
+		j.failed(ctx, rec)
 	case rec.Phase == PhaseDone && rec.Kind != KindStop && len(rec.Installed) > 0:
 		j.event(ctx, notify.KindModUpdateApplied, map[string]any{"Count": len(rec.Installed)})
 	}
@@ -389,6 +408,8 @@ func (j *job) event(ctx context.Context, kind notify.Kind, data map[string]any) 
 	if j.Event == nil {
 		return
 	}
+	j.sendMu.Lock()
+	defer j.sendMu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, eventTimeout)
 	defer cancel()
 	j.Event(ctx, notify.Event{Kind: kind, Instance: j.name, Data: data})
