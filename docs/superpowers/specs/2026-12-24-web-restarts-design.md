@@ -117,8 +117,8 @@ lock: systemd refuses a second one, also while it waits to restart the first. On
 | `dzo instance upgrade` | `upgrade`, with the build | launches, then follows; the build switch and `--wipe` run in the job |
 
 Kinds are `restart`, `stop` and `start`. A start is a restart without the countdown and the stop: it installs
-waiting updates with their snapshot and hooks (F16) **(call: it follows from "updates happen at the restart",
-and players' clients have the new version by then)**. `--now` and a plain `dzo stop` are jobs with a countdown
+waiting updates with their snapshot and hooks (F16), by
+the owner's rule in section 2. `--now` and a plain `dzo stop` are jobs with a countdown
 of 0. Ctrl-C while following stops following, not the job, and prints how to cancel **(call)**.
 
 The other commands that start or stop a server directly (`instance start|stop|restart|remove`, `restore`,
@@ -204,11 +204,15 @@ serialises this, a file that is already gone is not an error, and `dzo serve` is
 - **The check only decides.** The Steam refresh stays limited by `check_interval`, with a tolerance of a few
   minutes for timer jitter. The waiting list is computed fresh for every server on every run. The policy uses
   the current time per server. The restart itself is a job, so several servers count down at once.
+- **Every restart installs the waiting mod updates (owner's rule).** Every restart and start job does it,
+  whatever its reason and the time of day, under every update policy. The update engine asks for a restart of
+  its own only when none comes in time and the rules allow it. Not covered: systemd bringing a crashed server
+  back (at once, with the mods it had), and a new server build, which still needs `dzo instance upgrade`.
 - **Quiet hours win over `max_delay`.** `max_delay` still overrides `window`, `batch_delay`,
   `min_restart_interval`, `apply_with_scheduled_restart` and `restart_minute`. An update restart starts only if
-  both the present and the planned restart time are outside quiet hours **(call: otherwise a countdown that
-  starts at 19:45 restarts the server at 20:15)**. Scheduled and manual restarts ignore quiet hours and install
-  what is waiting.
+  both the present and the planned restart time are outside quiet hours; otherwise a countdown that
+  starts at 19:45 would restart the server at 20:15. The update then waits for the next restart, or for the end
+  of the quiet hours. Scheduled and manual restarts ignore quiet hours.
 - `min_restart_interval` counts from the last restart of any reason, taken from the history **(call)**. With an
   empty history the old `last_restart_at` counts.
 
