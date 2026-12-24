@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -228,6 +229,10 @@ var ErrNotFound = errors.New("moderation: not found")
 type Store struct {
 	db  *sql.DB
 	dir string // evidence files
+	// Logf, if set, is told what failed beside an answer. Set it before the first call.
+	Logf func(format string, a ...any)
+	// untouched means that the last use of a session could not be written, which is logged once.
+	untouched atomic.Bool
 }
 
 // Close closes the database.

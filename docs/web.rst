@@ -197,7 +197,9 @@ step stays.
 after ``serve.login.session_max_days`` (default 7) at the latest. Only what you do counts as a request. A page that
 refreshes itself, or a map that stays open or that you move, does not keep the session. So a page that is only
 left open, for example a map on a wall display, ends at the login page after ``session_idle_hours``. For such a
-display, set a higher number. ``session_max_days`` still applies. Logging out, ``dzo user reset``, disabling a
+display, set a higher number. ``session_max_days`` still applies. If dzo cannot write the last use of a session, for
+example because the disk is full, the web goes on. The log of ``dzo serve`` says so once, and the session can end
+too early. Logging out, ``dzo user reset``, disabling a
 person and removing their last grant end it at once. Changing or removing the password also ends it,
 and so does removing a second factor (an authenticator app or a
 passkey). That works in the browser or with ``dzo user

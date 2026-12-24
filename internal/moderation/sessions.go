@@ -30,7 +30,8 @@ func (s *Store) CreateSession(ctx context.Context, hash, steamID, client string,
 }
 
 // Session finds a session that is neither idle for longer than idle nor older than max, and notes the use
-// (at most once a minute). Anything else is ErrNotFound.
+// (at most once a minute). Anything else is ErrNotFound. If the use cannot be noted, as on a full disk, the
+// session is good all the same. The next look sees it as idle for longer than it is.
 func (s *Store) Session(ctx context.Context, hash string, now time.Time, idle, max time.Duration) (LoginSession, error) {
 	out, err := s.PeekSession(ctx, hash, now, idle, max)
 	if err != nil {
@@ -38,10 +39,14 @@ func (s *Store) Session(ctx context.Context, hash string, now time.Time, idle, m
 	}
 	res, err := s.db.ExecContext(ctx, `UPDATE login_sessions SET last_used = ? WHERE hash = ? AND last_used < ?`, now.Unix(), hash, now.Add(-touchEvery).Unix())
 	if err != nil {
-		return LoginSession{}, wrap("session", err)
+		if ctx.Err() == nil && !s.untouched.Swap(true) && s.Logf != nil {
+			s.Logf("the use of the login sessions cannot be saved, they may end early: %v", err)
+		}
+		return out, nil
 	}
 	if n, _ := res.RowsAffected(); n == 1 { //nolint:errcheck // sqlite reports it
 		out.LastUsed = time.Unix(now.Unix(), 0).UTC()
+		s.untouched.Store(false)
 	}
 	return out, nil
 }

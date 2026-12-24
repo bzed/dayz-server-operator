@@ -5,6 +5,7 @@ package moderation
 
 import (
 	"database/sql"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -309,6 +310,55 @@ func TestSessionTouchThrottled(t *testing.T) {
 	assert.Equal(t, t0.Add(2*time.Minute).Unix(), got.LastUsed.Unix(), "after a minute it is touched")
 	got, _ = s.Session(ctx, "h1", t0.Add(2*time.Minute+10*time.Second), time.Hour, time.Hour)
 	assert.Equal(t, t0.Add(2*time.Minute).Unix(), got.LastUsed.Unix())
+}
+
+// On a full disk an admin needs the web most.
+func TestSessionWhoseUseCannotBeWritten(t *testing.T) {
+	s, _ := newStore(t)
+	putAnn(t, s, Grant{"*", "admin"})
+	var logged []string
+	s.Logf = func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }
+	ctx := t.Context()
+	exec := func(q string) {
+		_, err := s.db.ExecContext(ctx, q)
+		require.NoError(t, err)
+	}
+	fails := `CREATE TRIGGER full BEFORE UPDATE ON login_sessions BEGIN SELECT RAISE(ABORT, 'the disk is full'); END`
+	require.NoError(t, s.CreateSession(ctx, "h1", steamA, "1.2.3.4", t0))
+	require.NoError(t, s.CreateSession(ctx, "new", steamA, "", t0.Add(59*time.Minute)))
+	exec(fails)
+	for m := 2; m < 60; m++ {
+		got, err := s.Session(ctx, "h1", t0.Add(time.Duration(m)*time.Minute), time.Hour, 24*time.Hour)
+		require.NoError(t, err)
+		assert.Equal(t, steamA, got.SteamID)
+		assert.Equal(t, t0.Unix(), got.LastUsed.Unix(), "what is known")
+		_, err = s.Session(ctx, "new", t0.Add(59*time.Minute), time.Hour, 24*time.Hour) // nothing to write
+		require.NoError(t, err)
+	}
+	require.Len(t, logged, 1, "not for each request")
+	assert.Contains(t, logged[0], "the disk is full")
+	assert.NotContains(t, logged[0], "h1")
+
+	exec(`DROP TRIGGER full`)
+	_, err := s.Session(ctx, "h1", t0.Add(59*time.Minute), time.Hour, 24*time.Hour)
+	require.NoError(t, err)
+	exec(fails)
+	_, err = s.Session(ctx, "h1", t0.Add(70*time.Minute), time.Hour, 24*time.Hour)
+	require.NoError(t, err)
+	assert.Len(t, logged, 2, "it had worked again")
+
+	// The limits hold.
+	_, err = s.Session(ctx, "h1", t0.Add(120*time.Minute), time.Hour, 24*time.Hour)
+	require.ErrorIs(t, err, ErrNotFound, "nobody knows that it was used")
+	require.NoError(t, s.CreateSession(ctx, "h2", steamA, "", t0))
+	_, err = s.Session(ctx, "h2", t0.Add(25*time.Hour), 48*time.Hour, 24*time.Hour)
+	require.ErrorIs(t, err, ErrNotFound)
+
+	// A session that cannot be read is none.
+	exec(`DROP TABLE login_sessions`)
+	_, err = s.Session(ctx, "h1", t0, time.Hour, time.Hour)
+	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrNotFound)
 }
 
 // A look at a session is no use of it: it ends as if nobody had looked.
