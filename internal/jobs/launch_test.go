@@ -34,11 +34,16 @@ type fakeSystemd struct {
 	sleep []func() // what happens in the next sleeps of the launcher
 }
 
+// The lock is needed: when two processes make a directory at the same time, the mkdir of the Rust coreutils (Ubuntu
+// 26.04) can succeed for both.
 const systemdRunScript = `#!/bin/sh
 printf '%s\n' "$@" > DIR/args
 echo run >> DIR/runs
 if [ -e DIR/fail ]; then cat DIR/fail >&2; exit 1; fi
-if ! mkdir DIR/unit 2>/dev/null; then echo "Unit was already loaded." >&2; exit 1; fi
+exec 9> DIR/lock
+flock 9
+if [ -d DIR/unit ]; then echo "Unit was already loaded." >&2; exit 1; fi
+mkdir DIR/unit
 while [ "$1" != job ]; do shift; done
 id=$3
 [ -e DIR/other ] && id=$(cat DIR/other)
