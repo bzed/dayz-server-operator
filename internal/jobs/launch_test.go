@@ -39,7 +39,8 @@ printf '%s\n' "$@" > DIR/args
 echo run >> DIR/runs
 if [ -e DIR/fail ]; then cat DIR/fail >&2; exit 1; fi
 if ! mkdir DIR/unit 2>/dev/null; then echo "Unit was already loaded." >&2; exit 1; fi
-for id do :; done
+while [ "$1" != job ]; do shift; done
+id=$3
 [ -e DIR/other ] && id=$(cat DIR/other)
 echo "$id" > DIR/unit/id.new
 mv DIR/unit/id.new DIR/unit/id
@@ -551,7 +552,9 @@ func (f *fakeSystemd) serve(b *bench) {
 			if err != nil {
 				continue
 			}
-			_, _ = b.runner.Run(ctx, "x", strings.TrimSpace(string(id))) // the record says how it went
+			// The record says how it went; the log of the bench has what the record cannot say.
+			_, err = b.runner.Run(ctx, "x", strings.TrimSpace(string(id)))
+			b.runner.Log("the process of %q ended: %v", id, err)
 			_ = os.RemoveAll(filepath.Join(f.dir, "unit"))
 		}
 	})
@@ -599,7 +602,26 @@ func TestRestartAndStopAllAtOnce(t *testing.T) {
 		assert.Equal(t, []string{"stop"}, b.did())
 		assert.Len(t, f.lines("runs"), 2)
 		assert.Empty(t, f.requests())
+		if t.Failed() {
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			require.Fail(t, "what happened", "stop %s, restart: %v, history: %+v, log:\n%s", stopID, restartErr, b.history(), strings.Join(b.logged, "\n"))
+		}
 	}
+}
+
+// The process of a launch can end before it begins its job, and another job can have the unit before the launcher
+// looks again. That is not the job of the launcher.
+func TestALaunchDoesNotTakeAnotherJobForItsOwn(t *testing.T) {
+	f := newSystemd(t, newStore(t))
+	f.sleep = []func(){func() {
+		f.unitDown()
+		f.running(jobs.KindRestart, jobs.PhaseAnnouncing)
+	}}
+	_, err := f.l.Launch(t.Context(), ask(jobs.KindStart))
+	require.ErrorContains(t, err, "ended before it began")
+	assert.Empty(t, f.requests())
+	assert.Less(t, f.clk.Now().Sub(at), time.Second)
 }
 
 func TestTwoStopsAtOnceBothCount(t *testing.T) {

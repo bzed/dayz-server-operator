@@ -182,7 +182,8 @@ func (l Launcher) launch(ctx context.Context, r Request) error {
 // has done nothing. A process that takes its time is no error, nor is an end of ctx: the job goes on.
 func (l Launcher) awaitBegin(ctx context.Context, r Request) error {
 	for since := l.now(); !l.begun(r) && ctx.Err() == nil && l.now().Sub(since) < beginWait; l.sleep(ctx, takeOverPoll) {
-		if up, _, err := l.unit(ctx, r.Instance); err != nil || up {
+		// The unit can be that of the next job already. Without an id it is just coming or going.
+		if up, id, err := l.unit(ctx, r.Instance); err != nil || up && (id == "" || id == r.ID) {
 			continue
 		}
 		if !l.begun(r) { // it may have begun and ended since the last look
