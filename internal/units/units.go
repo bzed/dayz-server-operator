@@ -284,8 +284,14 @@ func instanceFile(o Options, inst *resolve.Instance) (File, error) {
 	return f, nil
 }
 
+// about says in an error of the units which instance it is about, "" for none or several: the job of another
+// server must not name that instance.
+func about(instance string, err error) error {
+	return &site.ScopeError{Instance: instance, Err: err}
+}
+
 // Desired returns the unit files of the whole installation, and warnings
-// about instances that cannot be deployed yet.
+// about instances that cannot be deployed yet. An error is a *site.ScopeError.
 func Desired(o Options, tree *site.Tree) (files []File, warnings []string, err error) {
 	// The update check runs at least hourly: it decides about restarts on every run, and a run a day
 	// could fall into quiet_hours every time. check_interval limits how often it asks Steam.
@@ -295,13 +301,13 @@ func Desired(o Options, tree *site.Tree) (files []File, warnings []string, err e
 	for _, name := range tree.InstanceNames() {
 		inst, err := resolve.Resolve(o.Cfg, tree, name)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, about(name, err)
 		}
 		adminMod = adminMod || inst.AdminEnabled()
 		if len(inst.Missing) == 0 {
 			f, err := instanceFile(o, inst)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, about(name, err)
 			}
 			p := Pending(inst)
 			if g, ok := unitGens(o, name); ok && len(p) == 0 {
@@ -326,7 +332,7 @@ func Desired(o Options, tree *site.Tree) (files []File, warnings []string, err e
 		if len(inst.Restarts.Schedule) > 0 {
 			t, err := restartTimer(o, inst)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, about(name, err)
 			}
 			files = append(files, timerFiles(t)...)
 		}
@@ -335,7 +341,7 @@ func Desired(o Options, tree *site.Tree) (files []File, warnings []string, err e
 			for _, s := range inst.Backup.Schedule {
 				bt, err := site.ParseBackupTime(s)
 				if err != nil {
-					return nil, nil, fmt.Errorf("instance %s: %w", name, err)
+					return nil, nil, about(name, fmt.Errorf("instance %s: %w", name, err))
 				}
 				cal = append(cal, bt.OnCalendar(0))
 			}
@@ -482,14 +488,14 @@ func Sync(ctx context.Context, o Options, tree *site.Tree, lc instance.Lifecycle
 		}
 		if f.instance != "" {
 			if err := markUnread(o, f.instance); err != nil {
-				return res, err
+				return res, about(f.instance, err)
 			}
 		}
 		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
-			return res, err
+			return res, about(f.instance, err)
 		}
 		if err := writeAtomic(path, []byte(f.Content), 0o644); err != nil { //nolint:gosec // unit files are read by systemd
-			return res, err
+			return res, about(f.instance, err)
 		}
 	}
 	instances := map[string]string{} // by the file of the unit
@@ -520,11 +526,11 @@ func Sync(ctx context.Context, o Options, tree *site.Tree, lc instance.Lifecycle
 			if !dryRun {
 				if name := instances[p]; name != "" {
 					if err := markUnread(o, name); err != nil {
-						return res, err
+						return res, about(name, err)
 					}
 				}
 				if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
-					return res, err
+					return res, about(instances[p], err)
 				}
 			}
 		}
@@ -532,7 +538,7 @@ func Sync(ctx context.Context, o Options, tree *site.Tree, lc instance.Lifecycle
 	dropIns, err := removeDropIns(o, want, dryRun)
 	res.Removed = append(res.Removed, dropIns...)
 	if err != nil {
-		return res, err
+		return res, about("", err)
 	}
 	if dryRun {
 		return res, nil
@@ -549,7 +555,7 @@ func Sync(ctx context.Context, o Options, tree *site.Tree, lc instance.Lifecycle
 		inst, err := resolve.Resolve(o.Cfg, tree, name)
 		if err == nil && len(inst.Missing) == 0 && !held[name] {
 			if err := Record(inst); err != nil {
-				return res, err
+				return res, about(name, err)
 			}
 		}
 	}

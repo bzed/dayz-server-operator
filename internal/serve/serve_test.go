@@ -173,6 +173,7 @@ type fakeControl struct {
 	hubs        *admin.Registry
 	reloaded    chan []string // the names of the site, only of servers that have a hub
 	ended       chan struct{}
+	begun       chan struct{} // if set, a launch closes it and goes on until it is ended
 }
 
 func (f *fakeControl) Reloaded(tree *site.Tree) {
@@ -190,7 +191,12 @@ func (f *fakeControl) Watch(ctx context.Context) {
 	close(f.ended)
 }
 
-func (f *fakeControl) Launch(_ context.Context, r jobs.Request) (string, error) {
+func (f *fakeControl) Launch(ctx context.Context, r jobs.Request) (string, error) {
+	if f.begun != nil {
+		close(f.begun)
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
 	return "job of " + r.Instance, nil
 }
 
@@ -213,6 +219,31 @@ func TestTheAPIUsesTheControl(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "job of alpha", res.JobID)
 	cancel()
+	require.NoError(t, <-done)
+}
+
+// A stop that dzo serve takes back at its end must not look like one that goes on.
+func TestAShutdownAnswersAnOpenStop(t *testing.T) {
+	cfg, tree := fixture(t)
+	reg := admin.NewRegistry(TokenDir(cfg))
+	secret, _, err := api.NewTokenStore(APITokens(cfg)).Create("op", api.RoleOperator, nil, false, false, time.Hour)
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	addr, done := make(chan string, 1), make(chan error, 1)
+	ctl := &fakeControl{hubs: reg, reloaded: make(chan []string, 1), ended: make(chan struct{}), begun: make(chan struct{})}
+	go func() {
+		done <- Run(ctx, cfg, Options{
+			Version: "test", Hubs: reg, Control: ctl, Logf: t.Logf,
+			Load:  func() (*site.Tree, error) { return tree, nil },
+			Ready: func(a, _ string) { addr <- a },
+		})
+	}()
+	go func() {
+		<-ctl.begun
+		cancel()
+	}()
+	_, err = apiclient.New("http://"+<-addr, secret).Stop(t.Context(), "alpha", api.CountdownBody{Now: true})
+	require.ErrorContains(t, err, "shutting down")
 	require.NoError(t, <-done)
 }
 

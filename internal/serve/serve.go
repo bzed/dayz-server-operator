@@ -360,6 +360,7 @@ func Run(ctx context.Context, cfg *config.Config, o Options) error {
 	defer func() { fcancel(); frec.Wait() }()
 	frec.Set(fctx, factions.FromRegistry(reg), reg.Names())
 	apiSrv := api.New(cfg.Serve.Installation, o.Version, reg, api.NewTokenStore(APITokens(cfg)), audit)
+	apiSrv.EndWith(ctx)
 	defer apiSrv.Close()
 	if o.Control != nil {
 		apiSrv.Control = o.Control

@@ -101,8 +101,15 @@ func (l Launcher) Launch(ctx context.Context, r Request) (id string, err error) 
 	if err := l.Store.PutRequest(r); err != nil {
 		return "", err
 	}
-	if err := l.launch(ctx, r); err != nil && !l.withdraw(r) {
-		return "", err
+	if err := l.launch(ctx, r); err != nil {
+		begun, lerr := l.withdraw(ctx, r)
+		switch {
+		case begun:
+		case lerr != nil:
+			return "", fmt.Errorf("%w; it is not known whether the %s was taken back in time: %w", err, r.Kind, lerr)
+		default:
+			return "", err
+		}
 	}
 	return r.ID, nil
 }
@@ -170,7 +177,7 @@ func (l Launcher) Relaunch(ctx context.Context, r Record) error {
 //
 // It takes the lock of the record; do not hold it.
 func (l Launcher) Cancel(ctx context.Context, name, id, by string) (Record, error) {
-	unlock, err := l.Store.Lock(name)
+	unlock, err := l.Store.LockContext(ctx, name)
 	if err != nil {
 		return Record{}, err
 	}
@@ -266,7 +273,7 @@ func (l Launcher) await(ctx context.Context, r Request) (begun bool, err error) 
 		if !up {
 			return l.begun(r), nil // a short stop may have taken over and ended since the last look
 		}
-		rec, begun, err := l.offer(r, id)
+		rec, begun, err := l.offer(ctx, r, id)
 		if begun || err != nil {
 			return begun, err
 		}
@@ -296,8 +303,8 @@ func (l Launcher) await(ctx context.Context, r Request) (begun bool, err error) 
 // All controls are written under the lock of the record, by a launcher that has looked at the one that
 // is there: the file has room for one, and a stop that nobody took yet must not be replaced. It is
 // waited for, and then this stop takes over from that one.
-func (l Launcher) offer(r Request, id string) (rec Record, begun bool, err error) {
-	unlock, err := l.Store.Lock(r.Instance)
+func (l Launcher) offer(ctx context.Context, r Request, id string) (rec Record, begun bool, err error) {
+	unlock, err := l.Store.LockContext(ctx, r.Instance)
 	if err != nil {
 		return Record{}, false, err
 	}
@@ -339,9 +346,14 @@ func (l Launcher) begun(r Request) bool {
 }
 
 // withdraw takes a request back that could not be launched, so that nothing does it later. It reports
-// that this came too late.
-func (l Launcher) withdraw(r Request) (begun bool) {
-	if unlock, err := l.Store.Lock(r.Instance); err == nil { // the runner reads the request under it
+// that this came too late. The error says that this is not known: another process, which can be the job, kept
+// the lock of the record. It goes on when ctx has ended.
+func (l Launcher) withdraw(ctx context.Context, r Request) (begun bool, err error) {
+	// Longer than a job asks systemd below that lock.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*l.timeout())
+	defer cancel()
+	unlock, err := l.Store.LockContext(ctx, r.Instance) // the runner reads the request under it
+	if err == nil {
 		defer unlock()
 	}
 	begun = l.begun(r)
@@ -349,7 +361,7 @@ func (l Launcher) withdraw(r Request) (begun bool) {
 		_, _ = l.Store.TakeControl(r.Instance, r.ID)
 	}
 	_, _ = l.Store.TakeRequest(r.ID) // the watchdog removes one that is left
-	return begun
+	return begun, err
 }
 
 // run starts the unit of a job. Of the request only the id is on the command line, which everybody on the

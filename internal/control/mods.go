@@ -19,10 +19,16 @@ import (
 
 // modState is what the site and the installed mods say about a server.
 type modState struct {
+	countdown
+	mods    []string  // that wait for its next start
+	started time.Time // when it started last
+	err     error     // why it is not known which mods wait
+}
+
+// countdown is the one that a server is configured with.
+type countdown struct {
 	announce jobs.Timeline
-	mods     []string  // that wait for its next start
-	started  time.Time // when it started last
-	err      error     // why it is not known which mods wait
+	known    bool
 }
 
 // modCache resolves a server only if its answer can be another one than the last time.
@@ -61,7 +67,7 @@ func (m *modCache) of(name string) modState {
 		}
 		inst, err := resolve.Resolve(m.cfg, m.tree, name)
 		if err != nil {
-			return modState{announce: e.announce, err: err}
+			return modState{countdown: e.countdown, err: err}
 		}
 		files := units.WaitingFiles(m.cfg, inst)
 		if !slices.Equal(files, e.files) {
@@ -69,12 +75,12 @@ func (m *modCache) of(name string) modState {
 			continue
 		}
 		a := inst.Restarts.Announce
-		announce := jobs.Configured(a.Minutes, a.Lock, a.Kick, a.Text)
+		configured := countdown{announce: jobs.Configured(a.Minutes, a.Lock, a.Kick, a.Text), known: true}
 		if _, err := units.InUse(inst); err != nil { // units.Waiting takes a broken record for none
-			return modState{announce: announce, err: err}
+			return modState{countdown: configured, err: err}
 		}
 		e = modEntry{files: files, stamps: stamps, modState: modState{
-			announce: announce, mods: units.Waiting(inst), started: units.Started(inst),
+			countdown: configured, mods: units.Waiting(inst), started: units.Started(inst),
 		}}
 		m.servers[name] = e
 		return e.modState

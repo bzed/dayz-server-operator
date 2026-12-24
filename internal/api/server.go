@@ -71,7 +71,8 @@ type Server struct {
 	// Beat is how often an open stream sends a sign of life, and the state of the restarts if the client
 	// missed an event with it (default 15 s).
 	Beat time.Duration
-	// Logf receives the login log lines (one per step, never a secret); nil logs nothing.
+	// Logf receives the log lines of the logins (one per step, never a secret), and of the launches that have
+	// no result when they are answered; nil logs nothing.
 	Logf func(format string, args ...any)
 
 	now func() time.Time
@@ -79,8 +80,10 @@ type Server struct {
 	cleanupWait time.Duration
 	// controlWait is how long the routes of Control wait for the outcome (default maxWait); tests shorten it.
 	controlWait time.Duration
-	beside      *background
-	login       *auth.Backoff
+	// endWait is how long they wait when dzo serve ends (default endLimit); tests shorten it.
+	endWait time.Duration
+	beside  *background
+	login   *auth.Backoff
 	// hashSlots bounds the password hashes that run at once (64 MiB each).
 	hashSlots chan struct{}
 	actions   *admin.Limiter
@@ -146,7 +149,7 @@ func New(installation, version string, hubs *admin.Registry, tokens *TokenStore,
 		Installation: installation, Version: version, Hubs: hubs, Tokens: tokens, Audit: audit,
 		now: time.Now, actions: admin.NewLimiter(actionsPerMin, time.Minute), targets: admin.NewLimiter(perTargetPerMin, time.Minute),
 	}
-	s.beside = newBackground()
+	s.beside = newBackground(context.Background())
 	s.hashSlots = make(chan struct{}, hashSlotCount())
 	s.login = auth.NewBackoff(func() time.Time { return s.now() }) // s.now is replaced by tests
 	return s

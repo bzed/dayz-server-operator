@@ -68,9 +68,16 @@ type Control struct {
 
 // server is what the files say about one server.
 type server struct {
-	announce jobs.Timeline
-	stamps   []stamp // of the files when they were read
-	files    files
+	countdown         // as it was known last
+	stamps    []stamp // of the files when they were read
+	files     files
+}
+
+// learn takes the countdown of a newer answer, if that has one.
+func (s *server) learn(c countdown) {
+	if c.known {
+		s.countdown = c
+	}
 }
 
 // files is the content of the files of the jobs of a server. The errors are of those that cannot be read.
@@ -114,7 +121,7 @@ func (c *Control) Reloaded(tree *site.Tree) {
 	for _, name := range tree.InstanceNames() {
 		m := c.mods.of(name)
 		c.problem("server "+name, m.err)
-		servers[name] = &server{announce: m.announce}
+		servers[name] = &server{countdown: m.countdown}
 	}
 	c.mu.Lock()
 	c.servers, c.reloaded = servers, c.now()
@@ -137,17 +144,23 @@ func (c *Control) oldest() time.Time {
 }
 
 // State asks for the present state of a server. A file that cannot be read, or a server that the site does
-// not describe correctly, is an error, beside the state that says what is unknown. A systemd that does not answer is none: the state says so.
+// not describe correctly, is an error, beside the state that says what is unknown. A systemd that does not
+// answer is none: the state says so.
 func (c *Control) State(ctx context.Context, name string) (jobs.State, error) {
 	c.mu.Lock()
+	var s server
 	known, oldest := c.servers[name], c.oldest()
+	if known != nil {
+		s.countdown = known.countdown
+	}
 	c.mu.Unlock()
 	if known == nil {
 		return jobs.State{}, unknown(name)
 	}
 	a := c.ask(ctx, []string{name})
-	f := c.read(name)
-	return compose(name, known.announce, f, a, oldest), errors.Join(f.err(), a.waiting[name].err)
+	s.learn(a.waiting[name].countdown) // it belongs to the error below
+	s.files = c.read(name)
+	return compose(name, s, a, oldest), errors.Join(s.files.err(), a.waiting[name].err)
 }
 
 func unknown(name string) error { return fmt.Errorf("control: unknown server %q", name) }
@@ -182,6 +195,16 @@ func (c *Control) Cancel(ctx context.Context, name, id, by string) (jobs.Record,
 // History returns the last restarts of a server, newest first.
 func (c *Control) History(name string, limit int) ([]jobs.Entry, error) {
 	return c.store.History(name, limit)
+}
+
+// NotLaunched notes in the history of a server that a job of this request never began, and why.
+func (c *Control) NotLaunched(r jobs.Request, why string) error {
+	if err := c.has(r.Instance); err != nil {
+		return err
+	}
+	return c.store.Append(r.Instance, jobs.Entry{
+		Time: c.now(), Kind: r.Kind, Reason: r.Reason, Actor: r.Actor, Source: r.Source, Result: jobs.PhaseFailed, Error: why,
+	})
 }
 
 // SetStartAfterReboot changes whether a server in maintenance starts again after a reboot of the host. Without
@@ -277,10 +300,11 @@ func (c *Control) ask(ctx context.Context, names []string) answer {
 }
 
 // compose makes the state of a server. A decision of the update check that is not newer than oldest is left out.
-func compose(name string, announce jobs.Timeline, f files, a answer, oldest time.Time) jobs.State {
+func compose(name string, known server, a answer, oldest time.Time) jobs.State {
+	f := known.files
 	w, asked := a.waiting[name]
 	s := jobs.State{
-		Announce: announce, Job: jobOf(name, f, a), Last: f.last, LastUnknown: f.lastErr != nil,
+		Announce: known.announce, AnnounceUnknown: !known.known, Job: jobOf(name, f, a), Last: f.last, LastUnknown: f.lastErr != nil,
 		Waiting: w.mods, WaitingUnknown: !asked || w.err != nil,
 	}
 	s.Server, _ = a.units.State(instance.ServerUnit(name))

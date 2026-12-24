@@ -57,6 +57,11 @@ func (c *Control) Watch(ctx context.Context) {
 			busy = false
 			c.mu.Lock()
 			c.answer = a
+			for name, w := range a.waiting {
+				if s := c.servers[name]; s != nil && !a.at.Before(c.reloaded) {
+					s.learn(w.countdown)
+				}
+			}
 			c.mu.Unlock()
 		}
 	}
@@ -89,7 +94,7 @@ func (c *Control) look() {
 			}
 		}
 		if hub, ok := c.o.Hubs.Hub(name); ok {
-			hub.SetRestart(compose(name, s.announce, s.files, c.answer, c.oldest()))
+			hub.SetRestart(compose(name, *s, c.answer, c.oldest()))
 		}
 	}
 }

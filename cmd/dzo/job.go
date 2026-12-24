@@ -132,12 +132,12 @@ func jobRunner(cmd *cobra.Command, cfg *config.Config, configPath, name string) 
 // so that a site that breaks later does not end it. Check, Ready and Down read the site when they run.
 func jobSteps(cmd *cobra.Command, cfg *config.Config, configPath, name string) jobs.Steps {
 	lc := instance.Lifecycle{UserMode: true}
-	scrub := scrubber(cfg, name)
+	shown := recordError(cfg, name, "the log of the job", func(f string, a ...any) { _, _ = fmt.Fprintf(cmd.ErrOrStderr(), f+"\n", a...) })
 	runtime := filepath.Join(cfg.Paths.Instances, name, "runtime")
 	deploy, upgrade := deployFunc(cmd, cfg, configPath, name, lc), upgradeFunc(cmd, cfg, configPath, name, lc)
 	s := jobs.Steps{
-		Check: func(ctx context.Context) error { return scrubError(scrub, checkRender(ctx, cmd, cfg, name)) },
-		Ready: func(context.Context) error { return scrubError(scrub, deployable(configPath, name)) },
+		Check: func(ctx context.Context) error { return shown(checkRender(ctx, cmd, cfg, name)) },
+		Ready: func(context.Context) error { return shown(deployable(configPath, name)) },
 		Got:   func(r jobs.Record) []string { return broughtMods(runtime, r.Points) },
 		Down: func(ctx context.Context, r jobs.Record, done func(string) bool, finish func(string) error) ([]string, error) {
 			step := deploy
@@ -145,7 +145,7 @@ func jobSteps(cmd *cobra.Command, cfg *config.Config, configPath, name string) j
 				step = upgrade
 			}
 			installed, err := step(ctx, r, done, finish)
-			return installed, scrubError(scrub, err)
+			return installed, shown(err)
 		},
 	}
 	inst, err := siteInstance(cfg, name)
@@ -190,7 +190,7 @@ func siteInstance(cfg *config.Config, name string) (*resolve.Instance, error) {
 func deployable(configPath, name string) error {
 	cfg, err := config.Load(configPath)
 	if err != nil {
-		return err
+		return &site.ScopeError{Err: err}
 	}
 	inst, err := siteInstance(cfg, name)
 	if err != nil {
@@ -558,6 +558,23 @@ func scrubber(cfg *config.Config, name string) func(string) string {
 	}
 }
 
+// recordError makes of an error the one that the record and the history of a job of a server show. Who reads
+// them may only know about that server: what is about the site or another server is not in it. Then the
+// whole error goes to logf, which is that log, and has to hide the secrets.
+func recordError(cfg *config.Config, name, log string, logf func(format string, a ...any)) func(error) error {
+	scrub := scrubber(cfg, name)
+	return func(err error) error {
+		if err == nil {
+			return nil
+		}
+		text, all := site.TextFor(name, err, "the site has an error that is not about this server, ask an admin ("+log+" has the details)")
+		if !all {
+			logf("%v", err)
+		}
+		return &scrubbed{scrub(text), err}
+	}
+}
+
 // scrubbed is an error whose text hides the secrets. What it is, is still known.
 type scrubbed struct {
 	text string
@@ -566,11 +583,3 @@ type scrubbed struct {
 
 func (e *scrubbed) Error() string { return e.text }
 func (e *scrubbed) Unwrap() error { return e.err }
-
-// scrubError is err without secrets: the record and the history of a job show its text.
-func scrubError(scrub func(string) string, err error) error {
-	if err == nil {
-		return nil
-	}
-	return &scrubbed{scrub(err.Error()), err}
-}

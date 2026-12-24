@@ -203,6 +203,11 @@ func TestResolveAllPortConflict(t *testing.T) {
 	tree.Instances["beta"] = b
 	_, err := ResolveAll(cfg, tree)
 	require.ErrorContains(t, err, "port 2303", "want a port conflict")
+	for _, name := range []string{"alpha", "beta"} {
+		text, all := site.TextFor(name, err, "ask an admin")
+		assert.Equal(t, "ask an admin", text, "it names two servers")
+		assert.False(t, all)
+	}
 }
 
 func TestResolveAllPropagatesError(t *testing.T) {
@@ -210,6 +215,10 @@ func TestResolveAllPropagatesError(t *testing.T) {
 	delete(cfg.Products, "dayz-experimental")
 	_, err := ResolveAll(cfg, tree)
 	require.Error(t, err)
+	text, _ := site.TextFor("alpha", err, "ask an admin")
+	assert.Equal(t, "ask an admin", text)
+	text, _ = site.TextFor("beta", err, "ask an admin")
+	assert.Equal(t, err.Error(), text)
 }
 
 func TestBrokenCurrentLink(t *testing.T) {

@@ -40,6 +40,8 @@ func (f *fakeControl) SetStartAfterReboot(_ context.Context, _ string, v bool) e
 	return nil
 }
 
+func (f *fakeControl) NotLaunched(jobs.Request, string) error { return nil }
+
 func (f *fakeControl) History(_ string, limit int) ([]jobs.Entry, error) {
 	return make([]jobs.Entry, limit), nil
 }

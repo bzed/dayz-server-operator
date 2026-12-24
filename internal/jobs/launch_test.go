@@ -755,3 +755,58 @@ func TestRelaunch(t *testing.T) {
 	r.ID = "--help"
 	require.ErrorContains(t, f.l.Relaunch(t.Context(), r), "invalid job id")
 }
+
+// Another process can hold the lock of the record for long. Whoever waits for a launch or a cancel does not.
+func TestAHeldLockDoesNotBlock(t *testing.T) {
+	f := newSystemd(t, newStore(t))
+	f.l.Timeout = 200 * time.Millisecond // also of the withdrawal
+	running := f.running(jobs.KindRestart, jobs.PhaseAnnouncing)
+	unlock, err := f.store.Lock("x")
+	require.NoError(t, err)
+	within := func(what string, do func(ctx context.Context) error) error {
+		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- do(ctx) }()
+		select {
+		case err := <-done:
+			return err
+		case <-time.After(20 * time.Second):
+			unlock()
+			require.FailNow(t, "it waits for the lock", what)
+			return nil
+		}
+	}
+	err = within("cancel", func(ctx context.Context) error {
+		_, err := f.l.Cancel(ctx, "x", running.ID, "bob")
+		return err
+	})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	err = within("stop", func(ctx context.Context) error {
+		_, err := f.l.Launch(ctx, ask(jobs.KindStop))
+		return err
+	})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.ErrorContains(t, err, "it is not known whether")
+	unlock()
+	f.noControl()
+	assert.Empty(t, f.requests(), "nothing does it later")
+}
+
+// A launch that was ended still waits a moment for the lock, so that it can say for sure what became of the request.
+func TestAnEndedLaunchStillTakesItsRequestBack(t *testing.T) {
+	f := newSystemd(t, newStore(t))
+	f.running(jobs.KindRestart, jobs.PhaseAnnouncing)
+	ctx, cancel := context.WithCancel(t.Context())
+	f.sleep = []func(){func() {
+		unlock, err := f.store.Lock("x")
+		require.NoError(t, err)
+		time.AfterFunc(150*time.Millisecond, unlock)
+		cancel()
+	}}
+	_, err := f.l.Launch(ctx, ask(jobs.KindStop))
+	require.ErrorIs(t, err, context.Canceled)
+	assert.NotContains(t, err.Error(), "not known")
+	f.noControl()
+	assert.Empty(t, f.requests())
+}

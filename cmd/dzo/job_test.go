@@ -622,7 +622,12 @@ func TestJobWithABrokenSite(t *testing.T) {
 			rec, err := r.Run(t.Context(), "x", e.request(restart))
 			require.NoError(t, err)
 			assert.Equal(t, jobs.PhaseFailed, rec.Phase)
-			assert.NotEmpty(t, rec.Error)
+			if name == "the configuration" { // it is that of every server
+				assert.Contains(t, rec.Error, "not about this server")
+				assert.NotContains(t, rec.Error, "yaml")
+			} else {
+				assert.NotContains(t, rec.Error, "not about this server")
+			}
 			assert.Contains(t, *said, "#kick -1", "the countdown went on to its end")
 			assert.Equal(t, []string{"say -1 The restart was cancelled", "#unlock"}, (*said)[len(*said)-2:])
 			assert.NotContains(t, e.calls(), "stop dzo-x.service")

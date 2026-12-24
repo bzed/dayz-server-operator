@@ -318,18 +318,18 @@ func Resolve(cfg *config.Config, t *site.Tree, name string) (*Instance, error) {
 }
 
 // ResolveAll resolves every instance (sorted by name) and checks that no two
-// of them claim the same port.
+// of them claim the same port. An error is a *site.ScopeError.
 func ResolveAll(cfg *config.Config, t *site.Tree) ([]*Instance, error) {
 	var out []*Instance
 	owner := map[int]string{}
 	for _, name := range t.InstanceNames() {
 		inst, err := Resolve(cfg, t, name)
 		if err != nil {
-			return nil, err
+			return nil, &site.ScopeError{Instance: name, Err: err}
 		}
 		for _, p := range []int{inst.Ports.Game, inst.Ports.RCon, inst.Ports.Query} {
 			if other, dup := owner[p]; dup && p != 0 {
-				return nil, fmt.Errorf("port %d is used by both instance %q and %q", p, other, name)
+				return nil, &site.ScopeError{Err: fmt.Errorf("port %d is used by both instance %q and %q", p, other, name)}
 			}
 			owner[p] = name
 		}

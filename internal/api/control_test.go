@@ -43,6 +43,21 @@ type fakeControl struct {
 	history  []jobs.Entry
 	histErr  error
 	limit    int
+	failed   []string
+}
+
+func (f *fakeControl) NotLaunched(r jobs.Request, why string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.failed = append(f.failed, fmt.Sprintf("%s %s by %s: %s", r.Kind, r.Instance, r.Actor, why))
+	return nil
+}
+
+// notLaunched returns what went to the history.
+func (f *fakeControl) notLaunched() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.failed)
 }
 
 func (f *fakeControl) Launch(ctx context.Context, r jobs.Request) (string, error) {
@@ -329,6 +344,15 @@ func TestRestartWithoutKnownDefaults(t *testing.T) {
 	code, _ := e.do("POST", alphaPath+"/stop", tok, "{}")
 	assert.Equal(t, 202, code)
 	assert.Equal(t, 7, f.launched()[0].Minutes)
+	// It may be unknown without an error too.
+	f.states["alpha"], f.stateErr = jobs.State{AnnounceUnknown: true}, nil
+	code, _ = e.do("POST", alphaPath+"/restart", tok, "{}")
+	assert.Equal(t, 503, code)
+	assert.Empty(t, f.launched())
+	// It is known, and is none.
+	f.states["alpha"] = jobs.State{}
+	code, _ = e.do("POST", alphaPath+"/restart", tok, "{}")
+	assert.Equal(t, 202, code)
 }
 
 func TestStopBody(t *testing.T) {
@@ -677,6 +701,21 @@ func TestEveryActionIsAudited(t *testing.T) {
 	check("alpha", "restart", "5 minutes, lock 7, kick 2: a b", "minutes >= lock", false)
 	do("POST", alphaPath+"/start", "")
 	check("alpha", "start", "", "running already", false)
+	// Of a countdown that is not known only what was given.
+	f.states["alpha"] = jobs.State{Server: "active", AnnounceUnknown: true}
+	for body, want := range map[string]string{
+		`{}`: "", `{"minutes":5,"kick":0}`: "5 minutes, kick 0", `{"lock":2,"text":"a\u00fcb"}`: "lock 2: aüb",
+	} {
+		do("POST", alphaPath+"/restart", body)
+		check("alpha", "restart", "", "is not known", false)
+		assert.Equal(t, want, e.audited("alpha")[0].Detail)
+	}
+	do("POST", alphaPath+"/stop", `{"start_after_reboot":false}`)
+	assert.Equal(t, "stays down after a reboot", e.audited("alpha")[0].Detail)
+	do("POST", "/api/v1/instances/stop", `{"minutes":5}`)
+	assert.Equal(t, "5 minutes", e.audited("alpha")[0].Detail)
+	delete(f.states, "alpha")
+	unknown := len(e.audited("")) - 10 // the entries of this part
 	do("POST", alphaPath+"/job/cancel", `{}`)
 	check("alpha", "cancel", "", "id", false)
 	do("PUT", alphaPath+"/maintenance", `{}`)
@@ -697,7 +736,7 @@ func TestEveryActionIsAudited(t *testing.T) {
 	assert.Equal(t, "server.stop_all", entries[0].Action)
 	assert.Empty(t, entries[0].Instance, "no server was asked")
 	assert.False(t, entries[0].OK)
-	require.Len(t, entries, 18)
+	require.Len(t, entries, 18+unknown)
 }
 
 func TestControlIsRateLimited(t *testing.T) {
@@ -752,14 +791,18 @@ func TestALongLaunchGoesOnBesideItsRequest(t *testing.T) {
 			return ctx.Err()
 		}
 	}
+	var logs lines
+	e.srv.Logf = func(f string, a ...any) { logs.add(fmt.Sprintf(f, a...)) }
 	tok := e.token(RoleAdmin, nil, false)
 	code, b := e.do("POST", alphaPath+"/stop", tok, "{}")
 	assert.Equal(t, 202, code)
 	assert.Equal(t, JobResult{Instance: "alpha", Pending: true}, jobResult(t, b))
+	assert.Contains(t, logs.text(), "server.stop of alpha by t-admin", "a crash of dzo serve must not leave nothing")
 	assert.Empty(t, e.audited("alpha"), "the result is not known yet")
 	send(t, release, nil)
 	require.Eventually(t, func() bool { return len(e.audited("alpha")) == 1 }, 10*time.Second, 5*time.Millisecond)
 	assert.True(t, e.audited("alpha")[0].OK)
+	assert.Empty(t, f.notLaunched())
 
 	e.srv.controlWait = time.Second
 	code, b = e.do("POST", "/api/v1/instances/stop", tok, "{}")
@@ -768,6 +811,37 @@ func TestALongLaunchGoesOnBesideItsRequest(t *testing.T) {
 	send(t, release, busyWith())
 	require.Eventually(t, func() bool { return len(e.audited("alpha")) == 2 }, 10*time.Second, 5*time.Millisecond)
 	assert.Contains(t, e.audited("alpha")[0].Result, "announcing")
+	// The client does not know it, and the audit log is for admins.
+	require.Eventually(t, func() bool { return len(f.notLaunched()) == 1 }, 10*time.Second, 5*time.Millisecond)
+	assert.Equal(t, "stop alpha by t-admin: a restart of alpha is running (announcing, manual by mara)", f.notLaunched()[0])
+	assert.Contains(t, logs.text(), "announcing")
+}
+
+// An error that the client got is not in the history: nothing happened to the server.
+func TestAnAnsweredErrorIsNotInTheHistory(t *testing.T) {
+	e, f := newControlEnv(t)
+	f.launch = func(context.Context, jobs.Request) error { return busyWith() }
+	code, _ := e.do("POST", alphaPath+"/stop", e.token(RoleOperator, nil, false), "{}")
+	assert.Equal(t, 409, code)
+	assert.Empty(t, f.notLaunched())
+}
+
+// lines collects log lines.
+type lines struct {
+	mu sync.Mutex
+	l  []string
+}
+
+func (l *lines) add(s string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.l = append(l.l, s)
+}
+
+func (l *lines) text() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return strings.Join(l.l, "\n")
 }
 
 func send(t *testing.T, to chan<- error, err error) {
@@ -832,4 +906,74 @@ func TestCloseEndsTheLaunches(t *testing.T) {
 	assert.Equal(t, 503, code)
 	assert.Empty(t, f.launched())
 	e.srv.Close() // again is no error
+}
+
+// At the end of dzo serve an open request gets the result, and not "it goes on".
+func TestTheEndOfServeIsNotPending(t *testing.T) {
+	for name, c := range map[string]struct {
+		launch func(ctx context.Context, answered <-chan struct{}) error
+		code   int
+		text   string
+	}{
+		"taken back": {func(ctx context.Context, _ <-chan struct{}) error {
+			<-ctx.Done()
+			return fmt.Errorf("jobs: %w", ctx.Err())
+		}, 503, "dzo serve is shutting down, the request was taken back"},
+		"too late to take it back": {func(ctx context.Context, _ <-chan struct{}) error {
+			<-ctx.Done()
+			return nil
+		}, 202, ""},
+		"not known": {func(ctx context.Context, answered <-chan struct{}) error {
+			<-answered
+			return ctx.Err()
+		}, 503, "it is not known"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, f := newControlEnv(t)
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			e.srv.EndWith(ctx)
+			if name == "not known" {
+				e.srv.endWait = 20 * time.Millisecond
+			}
+			begun, answered := make(chan struct{}), make(chan struct{})
+			f.launch = func(ctx context.Context, _ jobs.Request) error {
+				close(begun)
+				return c.launch(ctx, answered)
+			}
+			tok := e.token(RoleOperator, nil, false)
+			go func() {
+				<-begun
+				stop()
+			}()
+			code, b := e.do("POST", alphaPath+"/stop", tok, "{}")
+			close(answered)
+			assert.Equal(t, c.code, code, string(b))
+			assert.NotContains(t, string(b), "pending")
+			if c.text != "" {
+				assert.Contains(t, errorText(t, b), c.text)
+			}
+			e.srv.Close()
+			assert.Len(t, e.audited("alpha"), 1)
+		})
+	}
+}
+
+// Whoever names servers in the body means these, and not all of them.
+func TestStartRefusesABody(t *testing.T) {
+	e, f := newControlEnv(t)
+	f.states["alpha"], f.states["beta"] = jobs.State{Server: "inactive"}, jobs.State{Server: "inactive"}
+	tok := e.token(RoleAdmin, nil, false)
+	for path, ok := range map[string]int{"/api/v1/instances/start": 200, alphaPath + "/start": 202} {
+		for _, body := range []string{`{"instances":["beta"]}`, `["beta"]`, `"beta"`, `x`} {
+			code, b := e.do("POST", path, tok, body)
+			assert.Equal(t, 400, code, "%s %s: %s", path, body, b)
+		}
+		assert.Empty(t, f.launched())
+		for _, body := range []string{``, `{}`} {
+			code, b := e.do("POST", path, tok, body)
+			assert.Equal(t, ok, code, "%s %s: %s", path, body, b)
+		}
+		assert.NotEmpty(t, f.launched())
+	}
 }

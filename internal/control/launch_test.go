@@ -132,3 +132,51 @@ func TestHistoryIsNewestFirst(t *testing.T) {
 	require.Len(t, h, 2)
 	assert.Equal(t, "3", h[0].ID)
 }
+
+// A restart takes its countdown from State. It must be the one of the answer that has no error.
+func TestTheCountdownBelongsToTheError(t *testing.T) {
+	e := newEnv(t)
+	e.server("x", 2302)
+	b, err := os.ReadFile(filepath.Join(e.dir, "site/instances/x/instance.yaml"))
+	require.NoError(t, err)
+	e.write("site/instances/x/instance.yaml", string(b)+"overlays: [late]\n")
+	e.reload()
+	st, err := e.c.State(t.Context(), "x")
+	require.Error(t, err)
+	assert.True(t, st.AnnounceUnknown)
+	assert.Zero(t, st.Announce)
+	stop := e.watch()
+	e.until("x", func(s jobs.State) bool { return s.AnnounceUnknown }, "the status says so")
+
+	require.NoError(t, os.MkdirAll(filepath.Join(e.dir, "site/overlays/late"), 0o750))
+	st, err = e.c.State(t.Context(), "x")
+	require.NoError(t, err)
+	assert.False(t, st.AnnounceUnknown)
+	assert.Equal(t, 30, st.Announce.Minutes)
+	e.forward(2 * askEvery) // Watch asks again
+	e.until("x", func(s jobs.State) bool { return !s.AnnounceUnknown && s.Announce.Minutes == 30 }, "and the status too")
+	stop()
+
+	// Once known it stays so, until the site is loaded again.
+	require.NoError(t, os.Remove(filepath.Join(e.dir, "site/overlays/late")))
+	e.mod("g3")
+	st, err = e.c.State(t.Context(), "x")
+	require.Error(t, err)
+	assert.False(t, st.AnnounceUnknown)
+	assert.Equal(t, 30, st.Announce.Minutes)
+}
+
+func TestAFailedLaunchIsInTheHistory(t *testing.T) {
+	e := newEnv(t)
+	r := jobs.Request{Instance: "x", Kind: jobs.KindStop, Reason: jobs.ReasonManual, Actor: "mara", Source: "web"}
+	require.NoError(t, e.c.NotLaunched(r, "systemd did not answer"))
+	st, err := e.c.State(t.Context(), "x")
+	require.NoError(t, err)
+	require.NotNil(t, st.Last)
+	st.Last.Time = time.Time{}
+	assert.Equal(t, jobs.Entry{
+		Kind: jobs.KindStop, Reason: jobs.ReasonManual, Actor: "mara", Source: "web", Result: jobs.PhaseFailed, Error: "systemd did not answer",
+	}, *st.Last)
+	r.Instance = "nope"
+	require.Error(t, e.c.NotLaunched(r, "x"))
+}

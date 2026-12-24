@@ -24,6 +24,9 @@ const (
 	stateLimit = 10 * time.Second
 	// atOnce is how many servers one request works on beside each other.
 	atOnce = 16
+	// endLimit is how long a request waits for its outcome when dzo serve ends. serve.Run waits 5 seconds for
+	// the requests.
+	endLimit = 4 * time.Second
 
 	maxErrorText = 1000 // bytes
 )
@@ -39,6 +42,8 @@ type Control interface {
 	Cancel(ctx context.Context, name, id, by string) (jobs.Record, error)
 	// SetStartAfterReboot changes the maintenance mark; ErrNotInMaintenance without one.
 	SetStartAfterReboot(ctx context.Context, name string, v bool) error
+	// NotLaunched notes in the history that a launch failed, and why.
+	NotLaunched(r jobs.Request, why string) error
 	// History returns the last restarts, newest first.
 	History(name string, limit int) ([]jobs.Entry, error)
 	// State returns what is known also beside an error.
@@ -107,24 +112,29 @@ func (b CountdownBody) Timeline(def jobs.Timeline) (jobs.Timeline, error) {
 
 // background are the launches that go on beside their requests.
 type background struct {
-	ctx  context.Context
-	stop context.CancelFunc
+	parent context.Context
+	ctx    context.Context
+	stop   context.CancelFunc
 
 	mu     sync.Mutex
 	closed bool
 	wg     sync.WaitGroup
 }
 
-func newBackground() *background {
-	ctx, stop := context.WithCancel(context.Background())
-	return &background{ctx: ctx, stop: stop}
+func newBackground(parent context.Context) *background {
+	ctx, stop := context.WithCancel(parent)
+	return &background{parent: parent, ctx: ctx, stop: stop}
 }
+
+// ending reports whether the launches are being ended. It is true before the context of a request that has the
+// same parent ends.
+func (b *background) ending() bool { return b.parent.Err() != nil || b.ctx.Err() != nil }
 
 // run runs f beside the caller, unless close was called.
 func (b *background) run(f func(ctx context.Context)) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.closed {
+	if b.closed || b.ending() {
 		return false
 	}
 	b.wg.Go(func() { f(b.ctx) })
@@ -143,6 +153,10 @@ func (b *background) close() {
 // taken yet is taken back.
 func (s *Server) Close() { s.beside.close() }
 
+// EndWith makes the launches end with ctx too, which is the one that ends the requests. So a request that ends
+// knows whether its client left or dzo serve ends. Call it before the first request.
+func (s *Server) EndWith(ctx context.Context) { s.beside = newBackground(ctx) }
+
 // refusal is an error of a request that Control did not see.
 type refusal struct {
 	code int
@@ -159,6 +173,8 @@ func refuse(code int, format string, a ...any) error {
 type deed struct {
 	entry admin.AuditEntry
 	do    func(ctx context.Context) (id string, err error)
+	// launch is the request of a deed that starts a job, nil for another one.
+	launch *jobs.Request
 }
 
 // outcome is what came of a deed. While open, that is not known yet.
@@ -199,7 +215,8 @@ func (s *Server) limited(c *call, name string) error {
 
 // carryOut does the deeds beside each other and audits each when it has ended. It returns when all have, or
 // when answer comes or the client goes. The rest goes on then: a stop must not be withdrawn half way because
-// a proxy or a browser did not wait.
+// a proxy or a browser did not wait. If dzo serve ends, it takes them back, and there is a short wait for what
+// came of that.
 func (s *Server) carryOut(ctx context.Context, answer <-chan time.Time, deeds []deed) []outcome {
 	out := make([]outcome, len(deeds))
 	type result struct {
@@ -207,33 +224,104 @@ func (s *Server) carryOut(ctx context.Context, answer <-chan time.Time, deeds []
 		outcome
 	}
 	results := make(chan result, len(deeds))
+	var (
+		mu       sync.Mutex
+		answered bool // guarded by mu: nobody reads results any more
+	)
 	began := s.beside.run(func(ctx context.Context) {
 		spread(len(deeds), func(i int) {
 			ctx, cancel := context.WithTimeout(ctx, launchLimit)
 			defer cancel()
 			id, err := deeds[i].do(ctx)
+			if errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) && s.beside.ending() {
+				err = refuse(http.StatusServiceUnavailable, "dzo serve is shutting down, the request was taken back")
+			}
 			s.logDeed(deeds[i].entry, id, err)
-			results <- result{i, outcome{id: id, err: err}}
+			mu.Lock()
+			late := answered
+			if !late {
+				results <- result{i, outcome{id: id, err: err}}
+			}
+			mu.Unlock()
+			if late && err != nil {
+				s.failedLate(deeds[i], err)
+			}
 		})
 	})
-	for i := range out {
-		out[i].open = began
-		if !began {
+	if !began {
+		for i := range out {
 			out[i].err = refuse(http.StatusServiceUnavailable, "dzo serve is shutting down")
 			s.logDeed(deeds[i].entry, "", out[i].err)
 		}
+		return out
 	}
-	for left := len(deeds); began && left > 0; left-- {
+	for i := range out {
+		out[i].open = true
+	}
+	left := len(deeds)
+	wait := func(until <-chan time.Time, gone, ending <-chan struct{}) {
+		for left > 0 {
+			select {
+			case r := <-results:
+				out[r.i] = r.outcome
+				left--
+			case <-until:
+				return
+			case <-gone:
+				return
+			case <-ending:
+				return
+			}
+		}
+	}
+	wait(answer, ctx.Done(), s.beside.ctx.Done())
+	ending := s.beside.ending()
+	if left > 0 && ending {
+		limit := s.endWait
+		if limit <= 0 {
+			limit = endLimit
+		}
+		t := time.NewTimer(limit)
+		defer t.Stop()
+		wait(t.C, nil, nil)
+	}
+	mu.Lock()
+	answered = true
+	mu.Unlock()
+	for drained := false; !drained; { // what came in between
 		select {
 		case r := <-results:
 			out[r.i] = r.outcome
-		case <-answer:
-			return out
-		case <-ctx.Done():
-			return out
+		default:
+			drained = true
 		}
 	}
+	for i := range out {
+		if !out[i].open {
+			continue
+		}
+		e, next := deeds[i].entry, "goes on with it"
+		if ending {
+			next = "ends"
+			out[i].open = false
+			out[i].err = refuse(http.StatusServiceUnavailable, "dzo serve is shutting down, it is not known whether the request was taken back in time")
+		}
+		s.logf("%s of %s by %s: there is no result yet, dzo serve %s", e.Action, e.Instance, e.Actor, next)
+	}
 	return out
+}
+
+// failedLate tells that a deed failed after its request was answered. The audit log has it, but that is for
+// admins, so a launch also goes to the history of the server.
+func (s *Server) failedLate(d deed, err error) {
+	_, text := controlError(err, RoleAdmin)
+	s.logf("%s of %s by %s failed after the answer: %s", d.entry.Action, d.entry.Instance, d.entry.Actor, text)
+	if d.launch == nil {
+		return
+	}
+	if err := s.Control.NotLaunched(*d.launch, text); err != nil {
+		s.logf("the history of %s was not written: %v", d.entry.Instance, err)
+	}
 }
 
 // spread runs do for 0 to n-1 beside each other and waits for the end of all.
@@ -334,7 +422,7 @@ func answerAll(w http.ResponseWriter, deeds []deed, out []outcome) {
 }
 
 func launchDeed(ctl Control, e admin.AuditEntry, r jobs.Request) deed {
-	return deed{entry: e, do: func(ctx context.Context) (string, error) { return ctl.Launch(ctx, r) }}
+	return deed{entry: e, launch: &r, do: func(ctx context.Context) (string, error) { return ctl.Launch(ctx, r) }}
 }
 
 func failedDeed(e admin.AuditEntry, err error) deed {
@@ -366,7 +454,7 @@ func countdownRequest(ctx context.Context, ctl Control, c *call, name string, ki
 		defer cancel()
 		st, err := ctl.State(ctx, name)
 		def = st.Announce
-		if err != nil && def == (jobs.Timeline{}) && b.needsDefaults() {
+		if b.needsDefaults() && (st.AnnounceUnknown || err != nil && def == (jobs.Timeline{})) {
 			return r, refuse(http.StatusServiceUnavailable, "the configured countdown of %s is not known: give minutes, lock and kick, or now", name)
 		}
 	}
@@ -380,16 +468,35 @@ func countdownRequest(ctx context.Context, ctl Control, c *call, name string, ki
 	return r, nil
 }
 
-// asked is what the audit log says about a countdown.
-func asked(r jobs.Request) string {
-	text := fmt.Sprintf("%d minutes, lock %d, kick %d", r.Minutes, r.Lock, r.Kick)
-	if r.Kind == jobs.KindStop && !r.StartAfterReboot {
-		text += ", " + afterReboot(false)
+// asked is what the audit log says about the countdown r of the body b, and err is why there is none. Without
+// the numbers of the settings it has only those of the body: zeros would look like a restart at once.
+func asked(r jobs.Request, b CountdownBody, err error) string {
+	var parts []string
+	var refused *refusal
+	if errors.As(err, &refused) {
+		if b.Minutes != nil {
+			parts = append(parts, fmt.Sprintf("%d minutes", *b.Minutes))
+		}
+		if b.Lock != nil {
+			parts = append(parts, fmt.Sprintf("lock %d", *b.Lock))
+		}
+		if b.Kick != nil {
+			parts = append(parts, fmt.Sprintf("kick %d", *b.Kick))
+		}
+		if b.Text != nil {
+			r.Text = *b.Text
+		}
+	} else {
+		parts = append(parts, fmt.Sprintf("%d minutes, lock %d, kick %d", r.Minutes, r.Lock, r.Kick))
 	}
+	if r.Kind == jobs.KindStop && !r.StartAfterReboot {
+		parts = append(parts, afterReboot(false))
+	}
+	text := strings.Join(parts, ", ")
 	if r.Text != "" {
 		text += ": " + jobs.OneLine(r.Text, jobs.MaxText)
 	}
-	return text
+	return strings.TrimPrefix(text, ": ")
 }
 
 func afterReboot(start bool) string {
@@ -416,7 +523,7 @@ func (s *Server) countDown(kind jobs.Kind) handler {
 			return
 		}
 		req, err := countdownRequest(r.Context(), ctl, c, c.hub.Name, kind, b)
-		e.Detail = asked(req)
+		e.Detail = asked(req, b, err)
 		if err != nil {
 			s.deny(w, e, c.role(), err)
 			return
@@ -438,7 +545,15 @@ func startConflict(name string, st jobs.State) error {
 	return refuse(http.StatusConflict, "%s is running already", name)
 }
 
+// noBody refuses the body of a start, which has no options: one that names servers must not start all of them.
+func noBody(w http.ResponseWriter, r *http.Request) bool {
+	return r.ContentLength == 0 || decode(w, r, &struct{}{})
+}
+
 func (s *Server) startServer(w http.ResponseWriter, r *http.Request, c *call, ctl Control, answer <-chan time.Time) {
+	if !noBody(w, r) {
+		return
+	}
 	e := s.controlEntry(c, c.hub.Name, "start")
 	err := s.limited(c, c.hub.Name)
 	if err == nil {
@@ -549,7 +664,7 @@ func (s *Server) stopAll(w http.ResponseWriter, r *http.Request, c *call, ctl Co
 	deeds := make([]deed, len(names))
 	for i, name := range names {
 		e := s.controlEntry(c, name, action)
-		e.Detail = asked(reqs[i])
+		e.Detail = asked(reqs[i], b, errs[i])
 		var invalid *jobs.InvalidError
 		switch {
 		case errors.As(errs[i], &invalid): // they go down together or not at all
@@ -567,6 +682,9 @@ func (s *Server) stopAll(w http.ResponseWriter, r *http.Request, c *call, ctl Co
 
 // startAll starts every server that does not run. The jobs wait for each other.
 func (s *Server) startAll(w http.ResponseWriter, r *http.Request, c *call, ctl Control, answer <-chan time.Time) {
+	if !noBody(w, r) {
+		return
+	}
 	const action = "start_all"
 	if err := s.limited(c, "*"); err != nil {
 		s.deny(w, s.controlEntry(c, "", action), RoleAdmin, err)

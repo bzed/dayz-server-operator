@@ -433,6 +433,9 @@ this part too. This example shows a server that restarts for a mod update:
      - ``true`` when dzo cannot read the history. Then ``last`` is left out
    * - ``announce``
      - the countdown that a restart of this server has by default: ``minutes``, ``lock``, ``kick`` and ``text``
+   * - ``announce_unknown``
+     - ``true`` when dzo does not know this countdown, because the configuration of the server is not valid. Then
+       the numbers in ``announce`` are ``0``, and this does not mean a restart without a countdown
 
 A job has these fields. Fields without a value are left out.
 
@@ -462,7 +465,9 @@ A job has these fields. Fields without a value are left out.
    * - ``actor``, ``source``, ``ended_by``
      - who asked for the job and from where, and who ended it
    * - ``note``, ``error``
-     - what the job says about itself, and why it failed
+     - what the job says about itself, and why it failed. An error of the site that is not about this server is only
+       named as such, because the reader may not know the other servers. The log of the job on the host has the
+       details (:ref:`jobs <jobs>`)
    * - ``id``, ``instance``, ``updated``
      - the id of the job, its server, and since when the job has this state
 
@@ -501,7 +506,7 @@ These routes do the same as ``dzo restart``, ``dzo stop`` and ``dzo start`` (:do
        that is down gets the maintenance mark too
    * - ``POST /instances/<i>/start``
      - install the updates that wait and start the server. This ends the maintenance. ``409`` when the server runs
-       already
+       already. A start has no body: a body other than ``{}`` answers ``400``
    * - ``POST /instances/<i>/job/cancel`` ``{"id"}``
      - end a countdown and unlock the server. ``id`` is the ``id`` of the ``job`` in the state of the restarts, and
        it is required: a page that is old cannot cancel a later restart
@@ -512,7 +517,8 @@ These routes do the same as ``dzo restart``, ``dzo stop`` and ``dzo start`` (:do
    * - ``POST /instances/stop`` (the body of a stop)
      - stop all servers of the installation, all at the same time
    * - ``POST /instances/start``
-     - start all servers that do not run, one after another. A server that runs is not in the answer
+     - start all servers that do not run, one after another. A server that runs is not in the answer. You cannot
+       name servers in a body: a body other than ``{}`` answers ``400``
 
 The body of a restart or a stop
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -522,8 +528,10 @@ All fields are optional, and so is the body. An unknown field answers ``400``.
 * ``minutes``, ``lock`` and ``kick`` are whole numbers of minutes before the server goes down: when the countdown starts,
   when dzo locks the server, and when it kicks the players. ``1440 >= minutes >= lock >= kick >= 0`` must
   be true, else the answer is ``400``. A ``lock`` or ``kick`` that you leave out comes from ``restarts.announce`` of the
-  server, and dzo lowers it to fit the numbers that you give: ``{"minutes": 3}`` with a configured ``lock`` of 5
-  locks the server at 3. ``minutes`` that you leave out comes from there too, but does not change to fit.
+  server, and dzo changes it to fit the numbers that you give. It lowers both: ``{"minutes": 3}`` with a configured
+  ``lock`` of 5 locks the server at 3. It raises ``lock`` to a higher ``kick`` that you give: ``{"kick": 9}`` with a
+  configured ``lock`` of 5 locks the server at 9. ``minutes`` that you leave out comes from there too, but does not
+  change to fit.
 * ``text`` is the message to the players: at most 400 bytes, on one line, without control characters. Other
   texts answer ``400``. Without it, a restart uses ``restarts.announce.text``. A stop has no message then,
   because the configured one speaks of a restart.
@@ -549,10 +557,18 @@ for each server. A server that fails does not stop the others, so read every ent
 
 ``{"instance", "pending": true}`` means that the result is not known yet. A stop can wait up to 45 seconds
 until the job that runs hands over. The API answers after 25 seconds at most, so that the answer comes before the
-time limit of a reverse proxy (usually 60 seconds). dzo goes on with the request, for two minutes at most. It
-also goes on when the client closes the connection: this does not withdraw a stop. Look at the state of the restarts
-to see the job. If it does not show the job after two minutes, the launch failed: send the request again. The audit log
-has the reason. If ``dzo serve`` stops during this time, it takes back a request that no job has taken yet.
+time limit of a reverse proxy (usually 60 seconds). dzo goes on with the request, for approximately two minutes at most.
+It also goes on when the client closes the connection: this does not withdraw a stop. A request for all servers launches
+the jobs of 16 servers at the same time, and the others wait for these. So with more than 16 servers it can take
+longer: two more minutes for each 16 servers.
+
+Look at the state of the restarts to see the job. If a restart, stop or start fails after this answer, the history of the
+server gets an entry with the ``result`` ``failed`` and the reason in ``error``. This entry has no ``id``, because there
+was no job. Then send the request again. The audit log and the log of ``dzo serve`` have the reason too. For a cancel
+and for the maintenance they are the only place.
+
+If ``dzo serve`` stops while a request waits, it takes back a request that no job has taken yet. The answer is
+``503``, and its text says if the request was taken back or if this is not known.
 
 The errors of these routes have ``{"error"}``:
 

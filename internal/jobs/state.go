@@ -33,8 +33,10 @@ type State struct {
 	// Last is the newest entry of the history; without LastUnknown nil means that there is none.
 	Last        *Entry `json:"last,omitempty"`
 	LastUnknown bool   `json:"last_unknown,omitempty"`
-	// Announce is the countdown that a restart of the server has by default.
-	Announce Timeline `json:"announce"`
+	// Announce is the countdown that a restart of the server has by default. It is empty with
+	// AnnounceUnknown, which does not mean a restart at once.
+	Announce        Timeline `json:"announce"`
+	AnnounceUnknown bool     `json:"announce_unknown,omitempty"`
 }
 
 // anAdmin stands for a name that the reader may not see.

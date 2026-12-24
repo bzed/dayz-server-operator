@@ -109,6 +109,20 @@ If nothing occurs, look at the watchdog: ``systemctl --user status dzo-watchdog.
 ``journalctl --user -u dzo-watchdog``. If the timer does not exist, run ``dzo units sync``. The watchdog cannot work
 while ``config.yaml`` does not load.
 
+"the site has an error that is not about this server"
+------------------------------------------------------
+
+**Symptom:** a restart, stop or start of a server fails with this text, but the configuration of that server is correct.
+
+A job loads the whole site. The error is in ``config.yaml``, in ``site.yaml``, in a shared integration, or in the
+configuration of another server. The API shows the error of a job also to people who may only see one server. For this
+reason the text does not name the file or the other server.
+
+#. Look at the log of the job on the host: ``<paths.db>/jobs/<name>.log``. It has the full error. If the text
+   names the log of ``dzo-watchdog``, use ``journalctl --user -u dzo-watchdog``.
+#. Correct the file, and check the site with ``dzo site validate``.
+#. Run the command again.
+
 Players cannot join after a cancelled or interrupted restart
 ------------------------------------------------------------
 

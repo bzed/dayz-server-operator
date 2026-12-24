@@ -83,17 +83,18 @@ func runWatchdog(cmd *cobra.Command, cfg *config.Config, configPath string) erro
 		logf := func(format string, a ...any) {
 			say(cmd.ErrOrStderr(), name, "%s", scrubber(cfg, name)(fmt.Sprintf(format, a...)))
 		}
+		shown := recordError(cfg, name, "the log of dzo-watchdog", logf)
 		w.Log = logf
 		w.Unlock = func(ctx context.Context, name string) error {
 			inst, err := resolved(name)
 			if err != nil {
-				return err
+				return shown(err)
 			}
 			dial, err := jobDialer(cfg, inst, logf)
 			if err != nil {
-				return err
+				return shown(err)
 			}
-			return scrubError(scrubber(cfg, name), jobs.Unlock(ctx, dial))
+			return shown(jobs.Unlock(ctx, dial))
 		}
 		w.PutBack = func(ctx context.Context, r jobs.Record) error {
 			if r.PrevBuild != "" { // as after an upgrade that failed
@@ -101,7 +102,7 @@ func runWatchdog(cmd *cobra.Command, cfg *config.Config, configPath string) erro
 					logf("%v", err)
 				}
 			}
-			return scrubError(scrubber(cfg, name), putBack(ctx, cmd, cfg, configPath, name, r.PrevBuild, l.LC))
+			return shown(putBack(ctx, cmd, cfg, configPath, name, r.PrevBuild, l.LC))
 		}
 		w.Alert = func(ctx context.Context, name, what string) {
 			send := newNotifier(cfg)
