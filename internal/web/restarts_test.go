@@ -360,30 +360,47 @@ func TestPollsOfThePages(t *testing.T) {
 	}
 }
 
-// The stream of a page is open for as long as the page is, so it is no use of the session.
-func TestTheStreamOfAPageIsAPoll(t *testing.T) {
+// The stream of a page is open for as long as the page is, and the map asks for tiles also when it follows a
+// player. Neither is a use of the session. What only has such a name is one.
+func TestTheStreamAndTheTilesAreNoUse(t *testing.T) {
 	e := newEnv(t, api.RoleAdmin)
+	for _, name := range []string{"stream", "tiles"} {
+		e.api.Hubs.Add(admin.NewHub(name))
+	}
 	rest := e.toAPI()
-	asked := make(chan string, 10)
+	asked := make(chan string, 20)
 	between := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		asked <- r.Header.Get("X-Dzo-Poll")
 		rest.ServeHTTP(w, r)
 	}))
 	t.Cleanup(between.Close)
 	e.get("/")
-	e.srv.forgetInfo(e.session)
 	e.srv.backend("main").Client.Base = between.URL
-	e.srv.pollWait = time.Nanosecond // is not for streams
-	ctx, cancel := context.WithCancel(t.Context())
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, e.web.URL+"/b/main/i/alpha/stream?only=feed,status", nil)
-	require.NoError(t, err)
-	resp, err := http.DefaultClient.Do(req)
-	require.NoError(t, err)
-	require.Equal(t, 200, resp.StatusCode)
-	cancel()
-	_ = resp.Body.Close()
-	assert.Equal(t, "1", <-asked, "the check of the session")
-	assert.Equal(t, "1", <-asked, "the stream")
+	e.srv.pollWait = time.Nanosecond // is not for these
+	for _, tc := range []struct {
+		path string
+		poll string
+	}{
+		{"/b/main/i/alpha/stream?only=feed,status", "1"},
+		{"/b/main/i/stream/stream?only=feed,status", "1"},
+		{"/b/main/tiles/enoch/metadata.json", "1"},
+		{"/b/main/i/stream", ""},
+		{"/b/main/i/tiles", ""},
+	} {
+		e.srv.forgetInfo(e.session)
+		ctx, cancel := context.WithCancel(t.Context())
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, e.web.URL+tc.path, nil)
+		require.NoError(t, err)
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		cancel()
+		_ = resp.Body.Close()
+		assert.Equal(t, tc.poll, <-asked, "%s: the check of the session", tc.path)
+		assert.Equal(t, tc.poll, <-asked, "%s: the request itself", tc.path)
+		for len(asked) > 0 {
+			<-asked
+		}
+	}
 }
 
 // strip is the text of a page, with single spaces.

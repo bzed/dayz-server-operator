@@ -451,6 +451,33 @@ func TestBusyIsAConflict(t *testing.T) {
 	assert.NotContains(t, text, "/srv/dayz")
 }
 
+// An answer calls people as the state does. The audit log keeps the Steam ID.
+func TestBusyCallsPeopleByName(t *testing.T) {
+	w := newWebEnv(t)
+	busy := busyWith()
+	busy.Record.Actor = "my web:" + steamB
+	f := &fakeControl{states: map[string]jobs.State{"alpha": {Server: "active", Job: &busy.Record}}, launch: func(context.Context, jobs.Request) error { return busy }}
+	f.cancel = func(context.Context) error { return busy }
+	w.srv.Control = f
+	tok, session := w.webToken(RoleAdmin), w.login(steamA, g("*", RoleAdmin))
+	w.login(steamB, g("*", RoleAdmin))
+	const want = "a restart of alpha is running (announcing, manual by P2)"
+	for path, body := range map[string]string{"/restart": `{"now":true}`, "/stop": `{"now":true}`, "/start": "", "/job/cancel": `{"id":"x"}`} {
+		code, b := w.as("POST", alphaPath+path, tok, session, body)
+		assert.Equal(t, 409, code, path)
+		assert.Equal(t, want, errorText(t, b), path)
+	}
+	code, b := w.as("POST", "/api/v1/instances/stop", tok, session, `{"now":true}`)
+	require.Equal(t, 200, code)
+	assert.Equal(t, want, jobResults(t, b)[0].Error)
+	entries, err := w.srv.Audit.Tail("alpha", 10)
+	require.NoError(t, err)
+	require.Len(t, entries, 5)
+	for _, e := range entries {
+		assert.Contains(t, e.Result, "my web:"+steamB, e.Action)
+	}
+}
+
 // A stop that was handed to the running job, and could not be taken back for sure, may still happen. "Busy" alone
 // would say that nothing does.
 func TestAnUnknownOutcomeIsNotOnlyBusy(t *testing.T) {

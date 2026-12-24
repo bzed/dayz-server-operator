@@ -486,8 +486,10 @@ A role below ``operator`` does not see who did something: ``actor``, ``by`` and 
 ``message``), ``error`` and ``note`` are left out too.
 
 From ``operator`` up these three fields name a person who used the web interface by their display name (``name`` in
-``GET /users``), if they have one. If not, they have ``<token name>:<Steam ID>``. This is also the text in the audit
-log and in the files of the jobs, which always keep the Steam ID. The history of the restarts has the same names.
+``GET /users``). Without a display name, they have the newest name of this person in the player database. Without that,
+they have ``<token name>:<Steam ID>``. This is also the text in the audit log and in the files of the jobs, which always
+keep the Steam ID. The history of the restarts, the texts in ``error`` and the errors of the routes below have the same
+names. dzo keeps a name for one minute, so a new name can show that much later.
 
 dzo looks at the files of the jobs once a second. It asks systemd once a minute, and also after a change of these
 files and after a reload of the site. While a server is ``activating``, ``deactivating`` or ``queued``, it asks

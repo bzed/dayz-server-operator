@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -45,6 +46,9 @@ const (
 // ---- the per-session facts of a request ----
 
 type ctxKey struct{}
+
+// unusedKey marks the context of a request that is no use of the session, see unused.
+type unusedKey struct{}
 
 // sessionData is what the session check found for a request.
 type sessionData struct {
@@ -103,7 +107,7 @@ func (s *Server) userClient(b *Backend, r *http.Request, session string) *apicli
 	if proxy != "" {
 		c = c.ForProxy(proxy)
 	}
-	if isPoll(r) || strings.HasSuffix(r.URL.Path, "/stream") {
+	if isPoll(r) || r.Context().Value(unusedKey{}) != nil {
 		c = c.ForPoll()
 	}
 	return c
@@ -313,8 +317,11 @@ func (s *Server) toLogin(w http.ResponseWriter, r *http.Request, clear bool) {
 }
 
 // requireSession lets only logged-in people through to next.
-func (s *Server) requireSession(next http.Handler) http.Handler {
+func (s *Server) requireSession(next *http.ServeMux) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, route := next.Handler(r); slices.Contains(unused, route) {
+			r = r.WithContext(context.WithValue(r.Context(), unusedKey{}, true))
+		}
 		if isPoll(r) { // the page says soon that it is not current, and asks again
 			ctx, cancel := context.WithTimeout(r.Context(), cmp.Or(s.pollWait, pollWait))
 			defer cancel()

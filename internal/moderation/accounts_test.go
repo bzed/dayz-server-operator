@@ -42,6 +42,25 @@ func TestPutPersonReplacesGrants(t *testing.T) {
 	assert.ErrorIs(t, err, ErrNotFound)
 }
 
+// A person is called by the name an admin gave them, else by the newest one in the game, never by the login name.
+func TestDisplayName(t *testing.T) {
+	s, _ := newStore(t)
+	name := func() string {
+		n, err := s.DisplayName(t.Context(), steamA)
+		require.NoError(t, err)
+		return n
+	}
+	assert.Empty(t, name())
+	require.NoError(t, s.PutPerson(t.Context(), Person{SteamID: steamA, Username: "ann", Grants: []Grant{{"*", "admin"}}}, t0))
+	assert.Empty(t, name())
+	require.NoError(t, s.PlayerJoined(t.Context(), "alpha", steamA, "Old", t0))
+	require.NoError(t, s.PlayerJoined(t.Context(), "alpha", steamA, "New", t0.Add(time.Hour)))
+	require.NoError(t, s.PlayerJoined(t.Context(), "alpha", steamB, "Other", t0.Add(2*time.Hour)))
+	assert.Equal(t, "New", name())
+	putAnn(t, s)
+	assert.Equal(t, "Ann", name())
+}
+
 func TestPutPersonValidates(t *testing.T) {
 	s, _ := newStore(t)
 	for name, p := range map[string]Person{

@@ -83,6 +83,7 @@ type Server struct {
 	// endWait is how long they wait when dzo serve ends (default endLimit); tests shorten it.
 	endWait time.Duration
 	beside  *background
+	called  nameCache
 	login   *auth.Backoff
 	// hashSlots bounds the password hashes that run at once (64 MiB each).
 	hashSlots chan struct{}
@@ -112,6 +113,7 @@ type Accounts interface {
 	ResetCredentials(ctx context.Context, steamID string) error
 	Person(ctx context.Context, steamID string) (moderation.Person, error)
 	PersonByUsername(ctx context.Context, username string) (moderation.Person, error)
+	DisplayName(ctx context.Context, steamID string) (string, error)
 	Credentials(ctx context.Context, steamID string) (moderation.Credentials, error)
 	UseTOTPStep(ctx context.Context, steamID string, step int64) (bool, error)
 	UseRecoveryCode(ctx context.Context, steamID, hash string) (bool, error)

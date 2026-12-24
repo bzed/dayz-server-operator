@@ -72,6 +72,7 @@ func (b *browser) wantDropAt(t *testing.T, x, z float64) {
 }
 
 func TestE2EDragAcrossAVehicleFollowsThePointer(t *testing.T) {
+	t.Parallel()
 	_, b := dragEnv(t)
 	x, z := b.atPx(t, 200, 0)
 	b.drag(t, ".pm-wrap", [][2]float64{{200, 0}}, 20)
@@ -79,6 +80,7 @@ func TestE2EDragAcrossAVehicleFollowsThePointer(t *testing.T) {
 }
 
 func TestE2EUpdateBeforeDragStartDoesNotBreakTheDrag(t *testing.T) {
+	t.Parallel()
 	e, b := dragEnv(t)
 	x, z := b.atPx(t, 200, 0)
 	b.press(t, ".pm-wrap")
@@ -99,6 +101,7 @@ func TestE2EUpdateBeforeDragStartDoesNotBreakTheDrag(t *testing.T) {
 // A flick: the button goes up in the frame after the last move, when the icon is a few pixels behind the
 // pointer. The click that follows lands on the map, not on the icon, and must not cancel the drop.
 func TestE2EFastReleaseKeepsTheDrop(t *testing.T) {
+	t.Parallel()
 	_, b := dragEnv(t)
 	b.press(t, ".pm-wrap")
 	b.moveBy(t, [][2]float64{{200, 0}}, 20)
@@ -108,6 +111,7 @@ func TestE2EFastReleaseKeepsTheDrop(t *testing.T) {
 }
 
 func TestE2EDropStaysUntilConfirmed(t *testing.T) {
+	t.Parallel()
 	e, b := dragEnv(t)
 	b.drag(t, ".pm-wrap", [][2]float64{{200, 0}}, 20)
 	require.Eventually(t, func() bool { return strings.Contains(b.menuText(), "Teleport") }, 5*time.Second, 50*time.Millisecond)
@@ -126,6 +130,7 @@ func TestE2EDropStaysUntilConfirmed(t *testing.T) {
 }
 
 func TestE2EZoomKeepsAPendingDrop(t *testing.T) {
+	t.Parallel()
 	e, b := dragEnv(t)
 	defer e.answerCommands(true, "teleported")()
 	x, z := b.atPx(t, 200, 0)
@@ -141,6 +146,7 @@ func TestE2EZoomKeepsAPendingDrop(t *testing.T) {
 }
 
 func TestE2EDragAtMaxZoom(t *testing.T) {
+	t.Parallel()
 	e, b := dragEnv(t)
 	var maxZ float64
 	b.run(t, chromedp.Evaluate(`document.getElementById('map')._dzoMap.getMaxZoom()`, &maxZ))
@@ -152,6 +158,7 @@ func TestE2EDragAtMaxZoom(t *testing.T) {
 }
 
 func TestE2EPlainClickLeavesTheIconLive(t *testing.T) {
+	t.Parallel()
 	e, b := dragEnv(t)
 	b.press(t, ".pm-wrap")
 	b.release(t)
@@ -162,6 +169,7 @@ func TestE2EPlainClickLeavesTheIconLive(t *testing.T) {
 }
 
 func TestE2EPlayerLeavingClosesTheConfirmation(t *testing.T) {
+	t.Parallel()
 	e, b := dragEnv(t)
 	b.drag(t, ".pm-wrap", [][2]float64{{200, 0}}, 20)
 	require.Eventually(t, func() bool { return strings.Contains(b.menuText(), "Teleport") }, 5*time.Second, 50*time.Millisecond)
@@ -170,6 +178,7 @@ func TestE2EPlayerLeavingClosesTheConfirmation(t *testing.T) {
 }
 
 func TestE2EViewerCannotDragAndTheIconStaysLive(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleViewer)
 	useRealAssets(t, e.assets)
 	b := newBrowser(t)
@@ -186,6 +195,7 @@ func TestE2EViewerCannotDragAndTheIconStaysLive(t *testing.T) {
 // Dragging a car's icon asks to move it; confirming sends vehicle_move, and the icon stays at the drop
 // until the answer.
 func TestE2EDragAVehicleMovesIt(t *testing.T) {
+	t.Parallel()
 	e, b := dragEnv(t)
 	defer e.answerCommands(true, "moved")()
 	x, z := b.atPx(t, 100, 150)
@@ -223,6 +233,7 @@ func storedEnv(t *testing.T, role api.Role) (*env, *browser) {
 // Dragging the marker of a stored vehicle asks to move its spawn point (where the vehicle comes back
 // when an owner retrieves it); confirming sends storedvehicle_move.
 func TestE2EDragAStoredVehicleMovesItsSpawnPoint(t *testing.T) {
+	t.Parallel()
 	e, b := storedEnv(t, api.RoleAdmin)
 	defer e.answerCommands(true, "moved")()
 	x, z := b.atPx(t, 0, 150)
@@ -241,6 +252,7 @@ func TestE2EDragAStoredVehicleMovesItsSpawnPoint(t *testing.T) {
 // A viewer sees the marker of a stored vehicle but cannot drag it (the spawn point move needs the
 // teleport permission, like the menu items).
 func TestE2EViewerCannotDragAStoredVehicleMarker(t *testing.T) {
+	t.Parallel()
 	_, b := storedEnv(t, api.RoleViewer)
 	require.Zero(t, b.count(".leaflet-marker-draggable"))
 }

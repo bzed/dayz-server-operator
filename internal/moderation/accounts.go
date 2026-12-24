@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"regexp"
 	"sort"
 	"strings"
@@ -133,6 +134,18 @@ func (s *Store) person(ctx context.Context, where string, arg string) (Person, e
 // Person returns one person, or ErrNotFound.
 func (s *Store) Person(ctx context.Context, steamID string) (Person, error) {
 	return s.person(ctx, `steam_id = ?`, steamID)
+}
+
+// DisplayName is what a person is called where others see it: the name an admin gave them, else the newest one they
+// had in the game, "" without either. It is never the login name.
+func (s *Store) DisplayName(ctx context.Context, steamID string) (string, error) {
+	var name string
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT NULLIF(name, '') FROM people WHERE steam_id = ?1),
+		(SELECT name FROM player_names WHERE steam_id = ?1 ORDER BY last_seen DESC, first_seen DESC LIMIT 1), '')`, steamID).Scan(&name)
+	if err != nil {
+		return "", fmt.Errorf("moderation: display name: %w", err)
+	}
+	return name, nil
 }
 
 // PersonByUsername finds a person by login name (case-insensitive), or ErrNotFound.

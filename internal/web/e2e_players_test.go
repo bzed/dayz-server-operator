@@ -18,6 +18,7 @@ import (
 )
 
 func TestE2EPlayerPageFromThePanel(t *testing.T) {
+	t.Parallel()
 	e, st, f := playerSetup(t, api.RoleModerator)
 	useRealAssets(t, e.assets)
 	seedPlayer(t, st, webSteam, "Fritz", time.Now())
@@ -43,6 +44,7 @@ func TestE2EPlayerPageFromThePanel(t *testing.T) {
 }
 
 func TestE2EVerdictsStackOnAPhone(t *testing.T) {
+	t.Parallel()
 	e, st, _ := playerSetup(t, api.RoleModerator)
 	useRealAssets(t, e.assets)
 	seedPlayer(t, st, webSteam, "Fritz the Cat with a very long name that has to wrap somewhere on a phone", time.Now())

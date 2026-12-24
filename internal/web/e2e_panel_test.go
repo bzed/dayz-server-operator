@@ -56,6 +56,7 @@ func (g *gate) waitHeld(t *testing.T) {
 // A poll of the player table that is already on its way cannot be stopped. Its answer must not take away a
 // panel, neither one that is open nor one that is still loading.
 func TestE2EPollOnItsWayKeepsThePanel(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		pollFirst bool
@@ -64,6 +65,7 @@ func TestE2EPollOnItsWayKeepsThePanel(t *testing.T) {
 		{name: "the panel is loading", pollFirst: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			e := newEnv(t, api.RoleAdmin)
 			useRealAssets(t, e.assets)
 			poll, panel := newGate("/players"), newGate("/panel")

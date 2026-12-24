@@ -38,6 +38,7 @@ func (b *browser) openVehiclePanel(t *testing.T, e *env) {
 }
 
 func TestE2EVehicleRepairAndFlipSendTheCommands(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
 	defer e.answerCommands(true, "done")()
@@ -63,6 +64,7 @@ func TestE2EVehicleRepairAndFlipSendTheCommands(t *testing.T) {
 }
 
 func TestE2EVehicleDeleteAsksForConfirmation(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
 	defer e.answerCommands(true, "deleted")()
@@ -83,6 +85,7 @@ func TestE2EVehicleDeleteAsksForConfirmation(t *testing.T) {
 // A vehicle with a player inside cannot be deleted (DayZ 1.30 crashes the server after it, DZG-3111): its
 // Delete button is disabled and the panel says why.
 func TestE2EVehicleWithCrewCannotBeDeleted(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
 	e.hub.Sync(admin.SyncRequest{Proto: 1, Vehicles: []admin.Vehicle{
@@ -112,6 +115,7 @@ func noCommandOf(t *testing.T, e *env, kind string) {
 // The unlock of a locked vehicle is not one click: "Unlock…" opens a box that names the owner and the
 // consequence, and only "Unlock now" sends the command. "Keep locked" closes the box and sends nothing.
 func TestE2EVehicleUnlockNeedsTheArmStep(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
 	e.hub.Sync(admin.SyncRequest{Proto: 1, Hello: true, Features: []string{admin.FeatureVehicleKeys}, Vehicles: []admin.Vehicle{
@@ -146,6 +150,7 @@ func TestE2EVehicleUnlockNeedsTheArmStep(t *testing.T) {
 
 // The unregister of the key needs the arm step too, and its box says that it cannot be undone.
 func TestE2EVehicleUnregisterKeyNeedsTheArmStep(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
 	e.hub.Sync(admin.SyncRequest{Proto: 1, Hello: true, Features: []string{admin.FeatureVehicleKeys}, Vehicles: []admin.Vehicle{
@@ -208,6 +213,7 @@ func vehicleNote(t *testing.T, b *browser) (shown bool, text string) {
 // A link to a vehicle the list no longer reports (deleted, uncovered, despawned by the time the list
 // loads) says so, instead of doing nothing.
 func TestE2EVehicleLinkToAGoneVehicleSaysSo(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
 	b := newBrowser(t)
@@ -221,6 +227,7 @@ func TestE2EVehicleLinkToAGoneVehicleSaysSo(t *testing.T) {
 // The link works without the map: the instance page opens at the vehicle's row, highlights it and
 // opens its actions.
 func TestE2EVehicleLinkOpensTheActions(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
 	e.hub.Sync(admin.SyncRequest{Proto: 1, Vehicles: []admin.Vehicle{
@@ -236,6 +243,7 @@ func TestE2EVehicleLinkOpensTheActions(t *testing.T) {
 // The covered vehicle of the list has its Actions button; its panel offers only Uncover, and the flash
 // names the new id of the vehicle.
 func TestE2EVehicleUncoverSendsTheCommand(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
 	e.hub.Sync(admin.SyncRequest{Proto: 1, Hello: true, Features: []string{admin.FeatureVehicleKeys}, Vehicles: []admin.Vehicle{

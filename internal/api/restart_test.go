@@ -147,18 +147,23 @@ func TestPeopleAreCalledByName(t *testing.T) {
 	tok := w.webToken(RoleAdmin)
 	operator, viewer := w.login(steamA, g("alpha", RoleOperator)), w.login(steamB, g("alpha", RoleViewer))
 	require.NoError(t, w.m.st.PutPerson(t.Context(), moderation.Person{SteamID: steamC, Username: "nameless", Grants: []moderation.Grant{g("*", RoleAdmin)}}, banNow))
-	const stranger = "web:76561198000000099"
+	const stranger, player = "web:76561198000000099", "76561198000000098"
+	require.NoError(t, w.m.st.PlayerJoined(t.Context(), "alpha", player, "Old Name", banNow.Add(-time.Hour)))
+	require.NoError(t, w.m.st.PlayerJoined(t.Context(), "alpha", player, "Mara", banNow))
+	require.NoError(t, w.m.st.PlayerJoined(t.Context(), "alpha", steamA, "in the game", banNow))
 	hub, _ := w.hubs.Hub("alpha")
 	state := func(actor, ender string) jobs.State {
+		text := "a restart of alpha is running (locked, manual by " + ender + "), says a stop by " + ender
 		return jobs.State{
-			Job:         &jobs.Record{Request: jobs.Request{ID: "1", Actor: actor}, EndedBy: ender, Phase: jobs.PhaseFailed},
-			Maintenance: &jobs.Mark{By: actor}, Last: &jobs.Entry{ID: "2", Actor: actor, EndedBy: ender},
+			Job:         &jobs.Record{Request: jobs.Request{ID: "1", Actor: actor}, EndedBy: ender, Phase: jobs.PhaseFailed, Error: text},
+			Maintenance: &jobs.Mark{By: actor}, Last: &jobs.Entry{ID: "2", Actor: actor, EndedBy: ender, Error: text},
 		}
 	}
 	for _, tc := range []struct{ actor, want string }{
 		{"web:" + steamA, "P1"},
 		{"web:" + steamC, "web:" + steamC}, // has only a login name, which is not for operators
 		{stranger, stranger},
+		{"web:" + player, "Mara"}, // the newest name in the game
 		{"anna", "anna"},
 		{steamA, steamA}, // no one of the web
 		{"", ""},
@@ -202,6 +207,22 @@ func TestPeopleAreCalledByName(t *testing.T) {
 			}
 		}
 	}
+}
+
+// A status goes out for every event of every stream, and does not ask the database about the same person each time.
+func TestNamesAreKeptForAWhile(t *testing.T) {
+	w := newWebEnv(t)
+	now := banNow
+	w.srv.now = func() time.Time { return now }
+	call := func() string { return w.srv.namesIn(t.Context()).of("web:" + steamA) }
+	assert.Equal(t, "web:"+steamA, call())
+	require.NoError(t, w.m.st.PlayerJoined(t.Context(), "alpha", steamA, "Mara", banNow))
+	assert.Equal(t, "web:"+steamA, call(), "kept")
+	now = now.Add(nameLife)
+	assert.Equal(t, "Mara", call())
+	require.NoError(t, w.m.st.PutPerson(t.Context(), moderation.Person{SteamID: steamA, Name: "Ann"}, banNow))
+	now = now.Add(nameLife)
+	assert.Equal(t, "Ann", call())
 }
 
 // The role of a person can change while the stream is open.

@@ -97,6 +97,16 @@ func (s *Server) backend(name string) *Backend {
 	return nil
 }
 
+const (
+	instRoute   = "/b/{backend}/i/{instance}" // the routes of an instance begin with it
+	streamRoute = "GET " + instRoute + "/stream"
+	tilesRoute  = "GET /b/{backend}/tiles/{map}/{rest...}"
+)
+
+// unused are the routes that a page asks for by itself without a header that says so, so they are no use of the
+// session: a stream is open for as long as its page, and the map asks for tiles also when it follows a player.
+var unused = []string{streamRoute, tilesRoute}
+
 // Handler returns the web interface's http.Handler.
 func (s *Server) Handler() http.Handler {
 	// root holds what needs no login: the login pages and the files they use. Everything else is the
@@ -132,7 +142,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /{$}", s.dashboard)
 	mux.HandleFunc("GET /servers", s.servers)
 
-	const inst = "/b/{backend}/i/{instance}"
+	const inst = instRoute
 	mux.HandleFunc("GET /b/{backend}/audit", s.audit)
 	mux.HandleFunc("GET /b/{backend}/players", s.playersPage)
 	mux.HandleFunc("GET /b/{backend}/players/{steamid}", s.playerPage)
@@ -159,11 +169,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET "+inst+"/vehicles/{id}/panel", s.vehiclePanel)
 	mux.HandleFunc("GET "+inst+"/types", s.typesFragment)
 	mux.HandleFunc("GET "+inst+"/vehicle-types", s.vehicleTypesFragment)
-	mux.HandleFunc("GET /b/{backend}/tiles/{map}/{rest...}", s.tiles)
+	mux.HandleFunc(tilesRoute, s.tiles)
 	mux.HandleFunc("GET "+inst+"/map", s.mapPage)
 	mux.HandleFunc("GET "+inst+"/events", s.eventsPage)
 	mux.HandleFunc("GET "+inst+"/feed", s.feedFragment)
-	mux.HandleFunc("GET "+inst+"/stream", s.stream)
+	mux.HandleFunc(streamRoute, s.stream)
 	mux.HandleFunc("GET "+inst+"/restart/bar", s.restartBar)
 	mux.HandleFunc("GET "+inst+"/restart/full", s.restartFull)
 	mux.HandleFunc("POST "+inst+"/message", s.act(actMessage))

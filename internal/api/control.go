@@ -364,10 +364,16 @@ func (s *Server) logDeed(e admin.AuditEntry, id string, err error) {
 }
 
 // deny audits and answers a request that was refused before anything was done.
-func (s *Server) deny(w http.ResponseWriter, e admin.AuditEntry, role Role, err error) {
+func (s *Server) deny(w http.ResponseWriter, r *http.Request, e admin.AuditEntry, role Role, err error) {
 	s.logDeed(e, "", err)
-	code, text := controlError(err, role)
+	code, text := s.answerError(r, err, role)
 	fail(w, code, "%s", text)
+}
+
+// answerError is controlError with the names of people, for a client. The logs keep the Steam IDs.
+func (s *Server) answerError(r *http.Request, err error, role Role) (code int, text string) {
+	code, text = controlError(err, role)
+	return code, s.namesIn(r.Context()).text(text)
 }
 
 // controlError is the status and the text that answer an error. Below operator the text does not say who did
@@ -428,9 +434,9 @@ func plain(err error) string {
 }
 
 // answerJob answers what came of the deed of one server.
-func answerJob(w http.ResponseWriter, c *call, o outcome) {
+func (s *Server) answerJob(w http.ResponseWriter, r *http.Request, c *call, o outcome) {
 	if o.err != nil {
-		code, text := controlError(o.err, c.role())
+		code, text := s.answerError(r, o.err, c.role())
 		fail(w, code, "%s", text)
 		return
 	}
@@ -438,12 +444,12 @@ func answerJob(w http.ResponseWriter, c *call, o outcome) {
 }
 
 // answerAll answers what came of the deeds of several servers. Only an admin on every instance gets it.
-func answerAll(w http.ResponseWriter, deeds []deed, out []outcome) {
+func (s *Server) answerAll(w http.ResponseWriter, r *http.Request, deeds []deed, out []outcome) {
 	res := make([]JobResult, len(deeds))
 	for i, o := range out {
 		res[i] = JobResult{Instance: deeds[i].entry.Instance, JobID: o.id, Pending: o.open}
 		if o.err != nil {
-			_, res[i].Error = controlError(o.err, RoleAdmin)
+			_, res[i].Error = s.answerError(r, o.err, RoleAdmin)
 		}
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -543,20 +549,20 @@ func (s *Server) countDown(kind jobs.Kind) handler {
 		}
 		e := s.controlEntry(c, c.hub.Name, string(kind))
 		if err := s.limited(c, c.hub.Name); err != nil {
-			s.deny(w, e, c.role(), err)
+			s.deny(w, r, e, c.role(), err)
 			return
 		}
 		if kind != jobs.KindStop && b.StartAfterReboot != nil {
-			s.deny(w, e, c.role(), refuse(http.StatusBadRequest, "start_after_reboot is for a stop"))
+			s.deny(w, r, e, c.role(), refuse(http.StatusBadRequest, "start_after_reboot is for a stop"))
 			return
 		}
 		req, err := countdownRequest(r.Context(), ctl, c, c.hub.Name, kind, b)
 		e.Detail = asked(req, b, err)
 		if err != nil {
-			s.deny(w, e, c.role(), err)
+			s.deny(w, r, e, c.role(), err)
 			return
 		}
-		answerJob(w, c, s.carryOut(r.Context(), answer, []deed{launchDeed(ctl, e, req)})[0])
+		s.answerJob(w, r, c, s.carryOut(r.Context(), answer, []deed{launchDeed(ctl, e, req)})[0])
 	})
 }
 
@@ -591,11 +597,11 @@ func (s *Server) startServer(w http.ResponseWriter, r *http.Request, c *call, ct
 		err = startConflict(c.hub.Name, st)
 	}
 	if err != nil {
-		s.deny(w, e, c.role(), err)
+		s.deny(w, r, e, c.role(), err)
 		return
 	}
 	req := byPerson(c, c.hub.Name, jobs.KindStart)
-	answerJob(w, c, s.carryOut(r.Context(), answer, []deed{launchDeed(ctl, e, req)})[0])
+	s.answerJob(w, r, c, s.carryOut(r.Context(), answer, []deed{launchDeed(ctl, e, req)})[0])
 }
 
 // cancelJob ends a countdown. The id is that of the countdown the person saw, so that an old page does not
@@ -613,10 +619,10 @@ func (s *Server) cancelJob(w http.ResponseWriter, r *http.Request, c *call, ctl 
 		err = refuse(http.StatusBadRequest, "missing id: the job that is to be cancelled")
 	}
 	if err != nil {
-		s.deny(w, e, c.role(), err)
+		s.deny(w, r, e, c.role(), err)
 		return
 	}
-	answerJob(w, c, s.carryOut(r.Context(), answer, []deed{{entry: e, do: func(ctx context.Context) (string, error) {
+	s.answerJob(w, r, c, s.carryOut(r.Context(), answer, []deed{{entry: e, do: func(ctx context.Context) (string, error) {
 		rec, err := ctl.Cancel(ctx, c.hub.Name, id, c.actor)
 		return rec.ID, err
 	}}})[0])
@@ -635,7 +641,7 @@ func (s *Server) setMaintenance(w http.ResponseWriter, r *http.Request, c *call,
 		err = refuse(http.StatusBadRequest, "missing start_after_reboot")
 	}
 	if err != nil {
-		s.deny(w, e, c.role(), err)
+		s.deny(w, r, e, c.role(), err)
 		return
 	}
 	e.Detail = afterReboot(*b.StartAfterReboot)
@@ -646,14 +652,14 @@ func (s *Server) setMaintenance(w http.ResponseWriter, r *http.Request, c *call,
 		o.err = refuse(http.StatusGatewayTimeout, "it takes long, look at the state of the server later")
 	}
 	if o.err != nil {
-		code, text := controlError(o.err, c.role())
+		code, text := s.answerError(r, o.err, c.role())
 		fail(w, code, "%s", text)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), stateLimit)
 	defer cancel()
 	st, _ := ctl.State(ctx, c.hub.Name) // the change is made, and the state says what is not known
-	writeJSON(w, http.StatusOK, s.namesIn(r.Context())(restartAs(st, c.role())))
+	writeJSON(w, http.StatusOK, s.namesIn(r.Context()).state(restartAs(st, c.role())))
 }
 
 // restarts is the history of a server, newest first.
@@ -665,7 +671,7 @@ func (s *Server) restarts(w http.ResponseWriter, r *http.Request, c *call, ctl C
 	}
 	out, named := make([]jobs.Entry, len(h)), s.namesIn(r.Context())
 	for i := range h {
-		out[i] = *named(restartAs(jobs.State{Last: &h[i]}, c.role())).Last
+		out[i] = *named.state(restartAs(jobs.State{Last: &h[i]}, c.role())).Last
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -679,7 +685,7 @@ func (s *Server) stopAll(w http.ResponseWriter, r *http.Request, c *call, ctl Co
 	}
 	const action = "stop_all"
 	if err := s.limited(c, "*"); err != nil {
-		s.deny(w, s.controlEntry(c, "", action), RoleAdmin, err)
+		s.deny(w, r, s.controlEntry(c, "", action), RoleAdmin, err)
 		return
 	}
 	names := s.Hubs.Names()
@@ -697,7 +703,7 @@ func (s *Server) stopAll(w http.ResponseWriter, r *http.Request, c *call, ctl Co
 		switch {
 		case errors.As(errs[i], &invalid): // they go down together or not at all
 			e.Instance = ""
-			s.deny(w, e, RoleAdmin, refuse(http.StatusBadRequest, "%s: %s", name, plain(invalid)))
+			s.deny(w, r, e, RoleAdmin, refuse(http.StatusBadRequest, "%s: %s", name, plain(invalid)))
 			return
 		case errs[i] != nil:
 			deeds[i] = failedDeed(e, errs[i])
@@ -705,7 +711,7 @@ func (s *Server) stopAll(w http.ResponseWriter, r *http.Request, c *call, ctl Co
 			deeds[i] = launchDeed(ctl, e, reqs[i])
 		}
 	}
-	answerAll(w, deeds, s.carryOut(r.Context(), answer, deeds))
+	s.answerAll(w, r, deeds, s.carryOut(r.Context(), answer, deeds))
 }
 
 // startAll starts every server that does not run. The jobs wait for each other.
@@ -715,7 +721,7 @@ func (s *Server) startAll(w http.ResponseWriter, r *http.Request, c *call, ctl C
 	}
 	const action = "start_all"
 	if err := s.limited(c, "*"); err != nil {
-		s.deny(w, s.controlEntry(c, "", action), RoleAdmin, err)
+		s.deny(w, r, s.controlEntry(c, "", action), RoleAdmin, err)
 		return
 	}
 	names := s.Hubs.Names()
@@ -740,5 +746,5 @@ func (s *Server) startAll(w http.ResponseWriter, r *http.Request, c *call, ctl C
 		e.OK, e.Result = true, "every server runs already"
 		_ = s.Audit.Log(e) // nothing was done
 	}
-	answerAll(w, deeds, s.carryOut(r.Context(), answer, deeds))
+	s.answerAll(w, r, deeds, s.carryOut(r.Context(), answer, deeds))
 }

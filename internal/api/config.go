@@ -119,7 +119,7 @@ func (s *Server) applyConfig(w http.ResponseWriter, r *http.Request, c *call, ct
 	}
 	e := admin.AuditEntry{Actor: c.actor, Source: c.src, Client: c.client, Action: PermConfigApply}
 	if err := s.limited(c, "*config"); err != nil {
-		s.deny(w, e, RoleAdmin, err)
+		s.deny(w, r, e, RoleAdmin, err)
 		return
 	}
 	o := s.carryOut(r.Context(), answer, []deed{{entry: e, do: func(ctx context.Context) (string, error) {

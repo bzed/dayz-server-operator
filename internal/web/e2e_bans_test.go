@@ -16,6 +16,7 @@ import (
 )
 
 func TestE2EBanFormCreates(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
 	b := newBrowser(t)
@@ -36,6 +37,7 @@ func TestE2EBanFormCreates(t *testing.T) {
 }
 
 func TestE2ERevokeAsksForConfirmation(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
 	code, body := e.postForm("/b/main/bans", url.Values{"steam_id": {webSteam}, "reason": {"first"}, "duration": {"permanent"}, "scope": {"global"}}, true)

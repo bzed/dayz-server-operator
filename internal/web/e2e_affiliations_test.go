@@ -40,6 +40,7 @@ func (b *browser) look(sel string) string {
 // The group button stays disabled until another option is picked; its confirm names the old and the new group;
 // picking the original option again disables it.
 func TestE2EGroupFormDisabledUntilChanged(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleOperator)
 	useRealAssets(t, e.assets)
 	defer e.answerCommands(true, "moved")()
@@ -77,6 +78,7 @@ func TestE2EGroupFormDisabledUntilChanged(t *testing.T) {
 // The Join select of the panel posts to the member endpoint of the territory it names, and not before one is
 // chosen.
 func TestE2EJoinTerritoryPicksTheEndpoint(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleOperator)
 	useRealAssets(t, e.assets)
 	defer e.answerCommands(true, "added")()

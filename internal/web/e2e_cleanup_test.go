@@ -17,6 +17,7 @@ import (
 )
 
 func TestE2ECleanupFlow(t *testing.T) {
+	t.Parallel()
 	e := cleanupFixture(t, api.RoleAdmin, admin.FeatureDriver)
 	useRealAssets(t, e.assets)
 	defer e.answerCommands(true, "deleted")()

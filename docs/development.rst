@@ -509,6 +509,11 @@ dzo serves. htmx, Leaflet and Fork Awesome are compiled into the binary, so
 the tests need nothing but a browser. A missing browser fails the test, it
 never skips it.
 
+Every test has its own server and its own browser, and the tests run beside each
+other. Begin a new test with ``t.Parallel()``, and do not share anything between
+tests. Four tests run at a time. ``make e2e E2E_PARALLEL=2`` changes this number, for
+a small machine.
+
 ``DZO_E2E_CHROME``
    the browser binary; default: chromedp's lookup (``google-chrome``,
    ``chromium``)

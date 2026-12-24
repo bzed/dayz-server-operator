@@ -27,6 +27,7 @@ func (b *browser) markerStyle(sel string) string {
 }
 
 func TestE2EMapShowsPlayersAndVehicles(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
 	b := newBrowser(t)
@@ -40,6 +41,7 @@ func TestE2EMapShowsPlayersAndVehicles(t *testing.T) {
 }
 
 func TestE2EMapFollowsTheStream(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
 	b := newBrowser(t)
@@ -82,10 +84,10 @@ func panMap(t *testing.T, b *browser, at, by [2]float64) {
 	var r []float64
 	b.run(t, chromedp.Evaluate(`(function(){var r=document.getElementById('map').getBoundingClientRect();return [r.left,r.top,r.width,r.height];})()`, &r))
 	require.Len(t, r, 4)
-	dragPos = [2]float64{r[0] + r[2]*at[0], r[1] + r[3]*at[1]}
+	b.pointer = [2]float64{r[0] + r[2]*at[0], r[1] + r[3]*at[1]}
 	b.run(t,
-		input.DispatchMouseEvent(input.MouseMoved, dragPos[0], dragPos[1]),
-		input.DispatchMouseEvent(input.MousePressed, dragPos[0], dragPos[1]).WithButton(input.Left).WithClickCount(1),
+		input.DispatchMouseEvent(input.MouseMoved, b.pointer[0], b.pointer[1]),
+		input.DispatchMouseEvent(input.MousePressed, b.pointer[0], b.pointer[1]).WithButton(input.Left).WithClickCount(1),
 	)
 	b.moveBy(t, [][2]float64{by}, 10)
 	b.run(t, chromedp.Sleep(100*time.Millisecond)) // the hand rests a moment, as with b.drag
@@ -93,6 +95,7 @@ func panMap(t *testing.T, b *browser, at, by [2]float64) {
 }
 
 func TestE2EMapOpensOnALink(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
 	b := newBrowser(t)
@@ -103,6 +106,7 @@ func TestE2EMapOpensOnALink(t *testing.T) {
 }
 
 func TestE2EMapIgnoresABadLink(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
 	b := newBrowser(t)
@@ -129,6 +133,7 @@ func aliceOnly(e *env, alive admin.Flag, x, z float64) {
 
 // The player link marks the player's marker and puts it in the middle of the map, and no note is needed.
 func TestE2EMapZoomsToAPlayer(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	aliceOnly(e, true, 7500, 7600)
 	b := mapOnPlayer(t, e, "player=7656&name=alice")
@@ -140,6 +145,7 @@ func TestE2EMapZoomsToAPlayer(t *testing.T) {
 
 // A player who walks keeps the map on them until the user pans.
 func TestE2EMapFollowsTheWantedPlayer(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	aliceOnly(e, true, 7500, 7600)
 	b := mapOnPlayer(t, e, "player=7656&name=alice")
@@ -151,6 +157,7 @@ func TestE2EMapFollowsTheWantedPlayer(t *testing.T) {
 
 // A pan of the user stops the map from following, or the map would fight the hand on every sync.
 func TestE2EMapStopsFollowingAfterADrag(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	aliceOnly(e, true, 7500, 7600)
 	b := mapOnPlayer(t, e, "player=7656&name=alice")
@@ -165,6 +172,7 @@ func TestE2EMapStopsFollowingAfterADrag(t *testing.T) {
 
 // A player who is not in the list is respawning, loading in or gone: the map says so and zooms when they appear.
 func TestE2EMapSaysAPlayerIsNotOnTheMap(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	b := mapOnPlayer(t, e, "player=76561198000000099&name=Ghost")
 	require.Eventually(t, func() bool { shown, _ := b.note(); return shown }, 10*time.Second, 100*time.Millisecond, "the map says that the player is not on it")
@@ -182,6 +190,7 @@ func TestE2EMapSaysAPlayerIsNotOnTheMap(t *testing.T) {
 
 // A dead player who has not respawned keeps the body on the map: the map zooms to it and says that it is a body.
 func TestE2EMapSaysAPlayerIsDead(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	aliceOnly(e, false, 7500, 7600)
 	b := mapOnPlayer(t, e, "player=7656&name=alice")
@@ -199,6 +208,7 @@ func TestE2EMapSaysAPlayerIsDead(t *testing.T) {
 
 // The name comes from the URL: the note shows it as text and never as markup.
 func TestE2EMapPlayerNoteEscapes(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	b := mapOnPlayer(t, e, "player=76561198000000099&name="+url.QueryEscape("<img src=x onerror=alert(1)>"))
 	require.Eventually(t, func() bool {
@@ -210,6 +220,7 @@ func TestE2EMapPlayerNoteEscapes(t *testing.T) {
 
 // A player value that is not a steam id is ignored: no marker is marked, no note is shown.
 func TestE2EMapIgnoresABadPlayerLink(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
 	b := newBrowser(t)
@@ -224,6 +235,7 @@ func TestE2EMapIgnoresABadPlayerLink(t *testing.T) {
 
 // A player link and a place link in the same URL: both are marked, and the zoom to the player wins.
 func TestE2EMapPlayerLinkWinsOverAPlace(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	aliceOnly(e, true, 7500, 7600)
 	b := mapOnPlayer(t, e, "player=7656&name=alice&x=100&z=200")
@@ -234,6 +246,7 @@ func TestE2EMapPlayerLinkWinsOverAPlace(t *testing.T) {
 
 // A name with markup in the link shows in the note as text: there is no element made from it.
 func TestE2EMapPlayerNoteShowsMarkupAsText(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	b := mapOnPlayer(t, e, "player=76561198000000099&name="+url.QueryEscape("<b>alice</b>"))
 	require.Eventually(t, func() bool {
@@ -245,6 +258,7 @@ func TestE2EMapPlayerNoteShowsMarkupAsText(t *testing.T) {
 
 // A player who is on another instance is not in this list: the note says so and the map keeps its view.
 func TestE2EMapDoesNotZoomToAPlayerOfAnotherInstance(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	aliceOnly(e, true, 7500, 7600)
 	b := mapOnPlayer(t, e, "player=76561198000000099&name=Ghost")
@@ -263,6 +277,7 @@ func (b *browser) clickMenuItem(t *testing.T, text string) {
 // The map link of a stored vehicle (sv=<id>) draws one archive marker whose menu offers the two garage
 // actions; both send the position through the same routes as the panel forms.
 func TestE2EMapShowsAStoredVehicle(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
 	e.hub.Sync(admin.SyncRequest{Proto: 1, Hello: true, Features: []string{admin.FeatureGarage}})
@@ -292,6 +307,7 @@ func TestE2EMapShowsAStoredVehicle(t *testing.T) {
 // The Vehicles layer draws the vehicles in the world only: a vehicle in the Expansion garage is not in
 // the world, and one that is stored while watched leaves the map.
 func TestE2EMapSkipsStoredVehiclesInLayer(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
 	b := newBrowser(t)
@@ -320,6 +336,7 @@ func (b *browser) hover(t *testing.T, sel string) {
 }
 
 func TestE2ERebuiltHouseShowsItsDecay(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
 	b := newBrowser(t)
@@ -342,6 +359,7 @@ func TestE2ERebuiltHouseShowsItsDecay(t *testing.T) {
 }
 
 func TestE2ESandstormDrawsAQuietArea(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
 	b := newBrowser(t)
@@ -366,6 +384,7 @@ func TestE2ESandstormDrawsAQuietArea(t *testing.T) {
 }
 
 func TestE2EVehicleLinkOpensTheMap(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
 	e.hub.Sync(admin.SyncRequest{Proto: 1, Vehicles: []admin.Vehicle{{ID: "o1", Kind: "car", Type: "Offroad_02", Owner: "Bob", X: 7500, Z: 7600}}})
@@ -381,6 +400,7 @@ func TestE2EVehicleLinkOpensTheMap(t *testing.T) {
 // scrolls to the row, highlights it and opens its actions. The id holds dots, which a CSS selector
 // reads as a class, so the row is found with getElementById, like the page finds it.
 func TestE2EMapVehicleOpensItsActions(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
 	b := newBrowser(t)

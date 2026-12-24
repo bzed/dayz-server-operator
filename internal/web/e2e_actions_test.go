@@ -56,6 +56,7 @@ func (b *browser) openPlayerPanel(t *testing.T, e *env) {
 }
 
 func TestE2EKickDialogSendsTheKick(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
 	resetKicked()
@@ -73,6 +74,7 @@ func TestE2EKickDialogSendsTheKick(t *testing.T) {
 }
 
 func TestE2EKillAsksForConfirmation(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
 	defer e.answerCommands(true, "killed")()
@@ -91,6 +93,7 @@ func TestE2EKillAsksForConfirmation(t *testing.T) {
 }
 
 func TestE2EPollingWaitsWhileAPanelIsOpen(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
 	b := newBrowser(t)
@@ -109,6 +112,7 @@ func TestE2EPollingWaitsWhileAPanelIsOpen(t *testing.T) {
 }
 
 func TestE2EMessageFormResets(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
 	defer e.answerCommands(true, "sent")()

@@ -69,18 +69,22 @@ func useRealAssets(t *testing.T, dst string) {
 	}
 }
 
+// Every test has its own server and its own browser, so the tests run beside each other, as many as make e2e allows
+// (-parallel). Most of their time goes to waiting for the polls of the pages.
+
 // browser is one headless Chrome with its own profile directory. Everything that goes wrong in the page,
 // a JavaScript exception, a console error or a CSP report, fails the test when it ends.
 type browser struct {
 	ctx     context.Context
 	dialogs chan<- bool // the answer for the next window.confirm: true accepts
+	pointer [2]float64  // where the pointer is between press and release, in viewport coordinates
 	// expect makes a problem that contains text an expected one, for a test that breaks a connection on purpose.
 	expect func(text string)
 }
 
 func newBrowser(t *testing.T) *browser {
 	t.Helper()
-	return newBrowserWithin(t, 30*time.Second)
+	return newBrowserWithin(t, time.Minute) // others run beside it
 }
 
 // newBrowserWithin is newBrowser with another budget for the whole test: the live tier waits for a real
@@ -198,7 +202,7 @@ func (b *browser) clickUntil(t *testing.T, sel string, done func() bool) {
 		}
 		_ = chromedp.Run(b.ctx, chromedp.Click(sel, chromedp.ByQuery))
 		return false
-	}, 15*time.Second, 300*time.Millisecond, "clicking %s had no effect", sel)
+	}, 15*time.Second, 50*time.Millisecond, "clicking %s had no effect", sel)
 }
 
 // followLink waits until the link sel is visible and clicks it. The look-up and the click are one step in the
@@ -230,15 +234,12 @@ func (b *browser) drag(t *testing.T, sel string, path [][2]float64, steps int) {
 	b.release(t)
 }
 
-// dragPos is where the pointer is, in viewport coordinates, between press and release.
-var dragPos [2]float64
-
 func (b *browser) press(t *testing.T, sel string) {
 	t.Helper()
 	var r []float64
 	b.run(t, chromedp.Evaluate(`(function(){var r=document.querySelector(`+jsString(sel)+`).getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2];})()`, &r))
 	require.Len(t, r, 2)
-	dragPos = [2]float64{r[0], r[1]}
+	b.pointer = [2]float64{r[0], r[1]}
 	b.run(t,
 		input.DispatchMouseEvent(input.MouseMoved, r[0], r[1]),
 		input.DispatchMouseEvent(input.MousePressed, r[0], r[1]).WithButton(input.Left).WithClickCount(1),
@@ -248,19 +249,19 @@ func (b *browser) press(t *testing.T, sel string) {
 func (b *browser) moveBy(t *testing.T, path [][2]float64, steps int) {
 	t.Helper()
 	for _, d := range path {
-		from := dragPos
+		from := b.pointer
 		for i := 1; i <= steps; i++ {
 			f := float64(i) / float64(steps)
 			x, y := from[0]+d[0]*f, from[1]+d[1]*f
 			b.run(t, input.DispatchMouseEvent(input.MouseMoved, x, y).WithButton(input.Left).WithButtons(1), chromedp.Sleep(16*time.Millisecond))
 		}
-		dragPos = [2]float64{from[0] + d[0], from[1] + d[1]}
+		b.pointer = [2]float64{from[0] + d[0], from[1] + d[1]}
 	}
 }
 
 func (b *browser) release(t *testing.T) {
 	t.Helper()
-	b.run(t, input.DispatchMouseEvent(input.MouseReleased, dragPos[0], dragPos[1]).WithButton(input.Left).WithClickCount(1))
+	b.run(t, input.DispatchMouseEvent(input.MouseReleased, b.pointer[0], b.pointer[1]).WithButton(input.Left).WithClickCount(1))
 }
 
 // mapZoom sets the zoom of the map without animation and waits until the map is really there. A zoom that

@@ -49,9 +49,7 @@ func (b *browser) truth(js string) bool {
 }
 
 func TestE2ERestartShowsUpLive(t *testing.T) {
-	e := newEnv(t, api.RoleAdmin)
-	useRealAssets(t, e.assets)
-	b := newBrowserWithin(t, 90*time.Second)
+	t.Parallel()
 	for _, tc := range []struct{ name, path, ready, sel string }{
 		{"dashboard", "/", ".rows .rhead", ".rows .rhead"},
 		{"overview", alpha, ".rhead", ".rhead"},
@@ -60,6 +58,10 @@ func TestE2ERestartShowsUpLive(t *testing.T) {
 		{"events", alpha + "/events", "#evlog", ".rline"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t, api.RoleAdmin)
+			useRealAssets(t, e.assets)
+			b := newBrowser(t)
 			e.hub.SetRestart(jobs.State{Server: "active"})
 			b.run(t, chromedp.EmulateViewport(1200, 800), chromedp.Navigate(e.url(tc.path)), chromedp.WaitVisible(tc.ready, chromedp.ByQuery), chromedp.Evaluate(`window.samePage = true`, nil))
 			b.shows(t, tc.sel, "no restart scheduled", "before")
@@ -77,6 +79,7 @@ func TestE2ERestartShowsUpLive(t *testing.T) {
 
 // Between two refreshes the page counts by itself, with the clock of the host.
 func TestE2ERestartCountsDown(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
 	e.hub.SetRestart(inMinutes(12))
@@ -85,6 +88,8 @@ func TestE2ERestartCountsDown(t *testing.T) {
 	b.shows(t, ".rline", "in 12 min", "at first")
 	require.Contains(t, b.titleOf(".rline .rtext"), "Your time: ")
 	b.run(t, chromedp.Evaluate(`(function(){
+		// no answer of the server comes in between, which would set the clock
+		window.addEventListener('htmx:beforeSwap', function (e) { e.stopImmediatePropagation(); e.detail.shouldSwap = false; }, true);
 		var real = Date.now;
 		Date.now = function () { return real() + 5 * 60000; };
 	})()`, nil))
@@ -98,6 +103,7 @@ func (b *browser) titleOf(sel string) string {
 }
 
 func TestE2ERestartBarOnAPhone(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
 	failed := inMinutes(12)
@@ -128,6 +134,7 @@ func TestE2ERestartBarOnAPhone(t *testing.T) {
 
 // The list of the last restarts is not cut off on a phone.
 func TestE2ERestartListOnAPhone(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
 	e.api.Control = webControl{history: []jobs.Entry{{
@@ -143,6 +150,7 @@ func TestE2ERestartListOnAPhone(t *testing.T) {
 
 // What a person does on the page survives the refresh: the focus, an open list, an open menu.
 func TestE2ERestartRefreshDisturbsNobody(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
 	last := jobs.Entry{Time: time.Now(), Kind: jobs.KindRestart, Reason: jobs.ReasonManual, Actor: "anna", Result: jobs.PhaseDone}
@@ -169,48 +177,53 @@ func TestE2ERestartRefreshDisturbsNobody(t *testing.T) {
 // During a countdown every answer of the server differs a little. The page touches only what a person can see
 // change: the focus and a selected text stay, also when something else on the page changes.
 func TestE2ERestartRefreshKeepsFocusAndSelection(t *testing.T) {
-	e := newEnv(t, api.RoleAdmin)
-	useRealAssets(t, e.assets)
-	e.api.Control = webControl{history: []jobs.Entry{{Time: time.Now(), Kind: jobs.KindRestart, Reason: jobs.ReasonManual, Actor: "anna", Result: jobs.PhaseDone}}}
-	b := newBrowserWithin(t, 120*time.Second)
-	for _, tc := range []struct{ page, part, focus string }{
-		{alpha, `[data-live][hx-get$="/restart/full"]`, ".rhist summary"},
-		{"/", `[data-live][hx-get="/servers"]`, "#srv-alpha"},
+	t.Parallel()
+	for _, tc := range []struct{ name, page, part, focus string }{
+		{"overview", alpha, `[data-live][hx-get$="/restart/full"]`, ".rhist summary"},
+		{"dashboard", "/", `[data-live][hx-get="/servers"]`, "#srv-alpha"},
 	} {
-		s := inMinutes(12)
-		e.hub.SetRestart(s)
-		b.run(t, chromedp.Navigate(e.url(tc.page)), chromedp.WaitVisible(".rhead", chromedp.ByQuery), chromedp.Focus(tc.focus, chromedp.ByQuery),
-			chromedp.Evaluate(`(function(){
-				var part = document.querySelector(`+jsString(tc.part)+`), why = part.querySelector('.rhead .rwhy');
-				window.part = part; window.focused = document.activeElement; window.asked = 0; window.all = 0; window.touched = [];
-				getSelection().selectAllChildren(why);
-				document.addEventListener('htmx:afterRequest', function (e) { if (!e.detail.elt.hasAttribute('data-live')) { return; } window.all++; if (e.detail.elt === part) { window.asked++; } });
-				new MutationObserver(function (l) { l.forEach(function (m) {
-					var at = m.target.nodeType === 1 ? m.target : m.target.parentNode;
-					if (at === part || !at || at.closest('.rfull, .rhist') || !at.isConnected) { window.touched.push(m.type + ' in ' + (at && (at.className || at.nodeName))); }
-				}); }).observe(part, { childList: true, characterData: true, subtree: true });
-			})()`, nil))
-		stays := func(when string) {
-			assert.True(t, b.truth(`document.activeElement === focused && focused !== document.body && focused.isConnected`), "%s: the focus %s", tc.page, when)
-			assert.True(t, b.truth(`getSelection().toString() === 'Mod update: RevGuns, VPP'`), "%s: the selection %s", tc.page, when)
-		}
-		require.Eventually(t, func() bool { return b.truth(`asked >= 4`) }, 40*time.Second, 100*time.Millisecond)
-		stays("after four refreshes")
-		assert.True(t, b.truth(`touched.length === 0`), "%s: nothing was put into the page again", tc.page)
-		assert.True(t, b.truth(`all <= 7`), "%s: the parts do not make each other ask", tc.page)
-		s.Waiting = []string{"CF"}
-		e.hub.SetRestart(s)
-		b.shows(t, ".rfull", "1 mod update waiting, this restart installs it", tc.page)
-		stays("after a change beside it")
-		s.Waiting = nil
-		e.hub.SetRestart(s)
-		require.Eventually(t, func() bool { return !strings.Contains(b.textOf(".rfull"), "waiting") }, 6*time.Second, 50*time.Millisecond, tc.page)
-		stays("after it is gone again")
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t, api.RoleAdmin)
+			useRealAssets(t, e.assets)
+			e.api.Control = webControl{history: []jobs.Entry{{Time: time.Now(), Kind: jobs.KindRestart, Reason: jobs.ReasonManual, Actor: "anna", Result: jobs.PhaseDone}}}
+			b := newBrowserWithin(t, 120*time.Second)
+			s := inMinutes(12)
+			e.hub.SetRestart(s)
+			b.run(t, chromedp.Navigate(e.url(tc.page)), chromedp.WaitVisible(".rhead", chromedp.ByQuery), chromedp.Focus(tc.focus, chromedp.ByQuery),
+				chromedp.Evaluate(`(function(){
+					var part = document.querySelector(`+jsString(tc.part)+`), why = part.querySelector('.rhead .rwhy');
+					window.part = part; window.focused = document.activeElement; window.asked = 0; window.all = 0; window.touched = [];
+					getSelection().selectAllChildren(why);
+					document.addEventListener('htmx:afterRequest', function (e) { if (!e.detail.elt.hasAttribute('data-live')) { return; } window.all++; if (e.detail.elt === part) { window.asked++; } });
+					new MutationObserver(function (l) { l.forEach(function (m) {
+						var at = m.target.nodeType === 1 ? m.target : m.target.parentNode;
+						if (at === part || !at || at.closest('.rfull, .rhist') || !at.isConnected) { window.touched.push(m.type + ' in ' + (at && (at.className || at.nodeName))); }
+					}); }).observe(part, { childList: true, characterData: true, subtree: true });
+				})()`, nil))
+			stays := func(when string) {
+				assert.True(t, b.truth(`document.activeElement === focused && focused !== document.body && focused.isConnected`), "%s: the focus %s", tc.page, when)
+				assert.True(t, b.truth(`getSelection().toString() === 'Mod update: RevGuns, VPP'`), "%s: the selection %s", tc.page, when)
+			}
+			require.Eventually(t, func() bool { return b.truth(`asked >= 4`) }, 40*time.Second, 100*time.Millisecond)
+			stays("after four refreshes")
+			assert.True(t, b.truth(`touched.length === 0`), "%s: nothing was put into the page again", tc.page)
+			assert.True(t, b.truth(`all <= 7`), "%s: the parts do not make each other ask", tc.page)
+			s.Waiting = []string{"CF"}
+			e.hub.SetRestart(s)
+			b.shows(t, ".rfull", "1 mod update waiting, this restart installs it", tc.page)
+			stays("after a change beside it")
+			s.Waiting = nil
+			e.hub.SetRestart(s)
+			require.Eventually(t, func() bool { return !strings.Contains(b.textOf(".rfull"), "waiting") }, 6*time.Second, 50*time.Millisecond, tc.page)
+			stays("after it is gone again")
+		})
 	}
 }
 
 // When the clocks of the server and the page differ by a moment, the minutes do not jump to and fro.
 func TestE2ERestartMinutesAreThoseOfThePage(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
 	s := inMinutes(12)
@@ -233,6 +246,7 @@ func TestE2ERestartMinutesAreThoseOfThePage(t *testing.T) {
 
 // Every time on the countdown line is at its mark, at every width and also when the times are close together.
 func TestE2ERestartCountdownLine(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
 	b := newBrowserWithin(t, 120*time.Second)
@@ -272,6 +286,7 @@ func TestE2ERestartCountdownLine(t *testing.T) {
 
 // What a page asks for by itself says so, and what a person does does not.
 func TestE2EPollsSayWhatTheyAre(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
 	var feeds atomic.Int64
@@ -293,8 +308,7 @@ func TestE2EPollsSayWhatTheyAre(t *testing.T) {
 		});
 	})()`, nil))
 	require.Eventually(t, func() bool { return b.truth(`Object.keys(polls).length === 5`) }, 25*time.Second, 100*time.Millisecond)
-	b.run(t, chromedp.Click("[data-rowpanel]", chromedp.ByQuery))
-	require.Eventually(t, func() bool { return b.truth(`clicks > 0`) }, 5*time.Second, 50*time.Millisecond)
+	b.clickUntil(t, "[data-rowpanel]", func() bool { return b.truth(`clicks > 0`) }) // a poll replaces the table just now
 	assert.True(t, b.truth(`wrong.length === 0`))
 
 	b.run(t, chromedp.Navigate(e.url(alpha+"/events")), chromedp.WaitVisible("#evlog", chromedp.ByQuery))
@@ -307,6 +321,7 @@ func TestE2EPollsSayWhatTheyAre(t *testing.T) {
 
 // A stream that the browser gave up is opened again, but ever more seldom, and not while nobody looks.
 func TestE2ERestartStreamBacksOff(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
 	var away atomic.Bool
@@ -325,6 +340,7 @@ func TestE2ERestartStreamBacksOff(t *testing.T) {
 	b := newBrowserWithin(t, 90*time.Second)
 	b.expect("Failed to load resource")
 	b.expect("ERR_INCOMPLETE_CHUNKED_ENCODING")
+	b.expect("Response Status Error Code 502") // of a request that was under way when the connections were closed
 	b.run(t, chromedp.Navigate(e.url(alpha+"/events")), chromedp.WaitVisible(".rline", chromedp.ByQuery), chromedp.Evaluate(`(function(){
 		var real = window.setTimeout;
 		window.waits = [];
@@ -362,40 +378,45 @@ func (discard) Errorf(string, ...any) {}
 
 // While dzo serve is away the pages say that the time is not current, and then go on without a reload.
 func TestE2ERestartIsMarkedAsNotCurrent(t *testing.T) {
-	e := newEnv(t, api.RoleAdmin)
-	useRealAssets(t, e.assets)
-	var away atomic.Bool
-	proxy := e.apiProxy(func(w http.ResponseWriter, _ *http.Request) bool {
-		if away.Load() {
-			http.Error(w, "away", http.StatusBadGateway)
-		}
-		return away.Load()
-	})
-	b := newBrowserWithin(t, 90*time.Second)
-	b.expect("Failed to load resource")
-	b.expect("ERR_INCOMPLETE_CHUNKED_ENCODING")
-	b.expect("Response Status Error Code 502") // htmx says it too
-	for _, page := range []string{alpha + "/map", alpha + "/events", alpha, "/"} {
-		sel := ".rline .rstale"
-		if page == "/" {
-			sel = ".rhead .rstale"
-		}
-		visible := func() bool { return b.truth(`document.querySelector('` + sel + `').checkVisibility()`) }
-		e.hub.SetRestart(inMinutes(12))
-		b.run(t, chromedp.Navigate(e.url(page)), chromedp.WaitVisible(".rtext", chromedp.ByQuery))
-		require.Never(t, visible, 300*time.Millisecond, 100*time.Millisecond, page)
-		away.Store(true)
-		proxy.CloseClientConnections()
-		require.Eventually(t, visible, 20*time.Second, 100*time.Millisecond, "%s: marked as not current", page)
-		require.Contains(t, b.textOf(".rtext"), "in 12 min", "it still shows what it knew: "+page)
-		away.Store(false)
-		e.hub.SetRestart(inMinutes(5))
-		require.Eventually(t, func() bool { return !visible() && strings.Contains(b.textOf(".rtext"), "in 5 min") }, 20*time.Second, 100*time.Millisecond, "%s: current again", page)
+	t.Parallel()
+	for name, page := range map[string]string{"map": alpha + "/map", "events": alpha + "/events", "overview": alpha, "dashboard": "/"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t, api.RoleAdmin)
+			useRealAssets(t, e.assets)
+			var away atomic.Bool
+			proxy := e.apiProxy(func(w http.ResponseWriter, _ *http.Request) bool {
+				if away.Load() {
+					http.Error(w, "away", http.StatusBadGateway)
+				}
+				return away.Load()
+			})
+			b := newBrowserWithin(t, 90*time.Second)
+			b.expect("Failed to load resource")
+			b.expect("ERR_INCOMPLETE_CHUNKED_ENCODING")
+			b.expect("Response Status Error Code 502") // htmx says it too
+			sel := ".rline .rstale"
+			if page == "/" {
+				sel = ".rhead .rstale"
+			}
+			visible := func() bool { return b.truth(`document.querySelector('` + sel + `').checkVisibility()`) }
+			e.hub.SetRestart(inMinutes(12))
+			b.run(t, chromedp.Navigate(e.url(page)), chromedp.WaitVisible(".rtext", chromedp.ByQuery))
+			require.Never(t, visible, 300*time.Millisecond, 100*time.Millisecond, page)
+			away.Store(true)
+			proxy.CloseClientConnections()
+			require.Eventually(t, visible, 20*time.Second, 100*time.Millisecond, "%s: marked as not current", page)
+			require.Contains(t, b.textOf(".rtext"), "in 12 min", "it still shows what it knew: "+page)
+			away.Store(false)
+			e.hub.SetRestart(inMinutes(5))
+			require.Eventually(t, func() bool { return !visible() && strings.Contains(b.textOf(".rtext"), "in 5 min") }, 20*time.Second, 100*time.Millisecond, "%s: current again", page)
+		})
 	}
 }
 
 // A hidden page asks for nothing, and an answer that is the same leaves the page as it is.
 func TestE2ERestartPollsLittle(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
 	e.hub.SetRestart(jobs.State{Server: "active"})
@@ -421,6 +442,7 @@ func TestE2ERestartPollsLittle(t *testing.T) {
 }
 
 func TestE2ERestartPagesOfAnOlderServe(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
 	next := time.Now().Add(47*time.Minute + 30*time.Second)

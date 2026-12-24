@@ -24,6 +24,7 @@ func (b *browser) firstID() string {
 }
 
 func TestE2EEventsPageTailsTheFeed(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
 	seedFeed(e)
@@ -58,6 +59,7 @@ func TestE2EEventsPageTailsTheFeed(t *testing.T) {
 
 // The "new events" button shows only while the reader is scrolled up and something new came in.
 func TestE2EEventsNewButtonShowsOnlyWhenScrolledUp(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
 	for i := range 60 {
@@ -83,6 +85,7 @@ func TestE2EEventsNewButtonShowsOnlyWhenScrolledUp(t *testing.T) {
 }
 
 func TestE2EEventsFilterHidesAGroup(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
 	seedFeed(e)
@@ -94,6 +97,7 @@ func TestE2EEventsFilterHidesAGroup(t *testing.T) {
 }
 
 func TestE2EEventsInputSendsChat(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
 	defer e.answerCommands(true, "sent")()
@@ -117,6 +121,7 @@ func (b *browser) inView(sel string) bool {
 }
 
 func TestE2EPlayerLinkHighlightsTheRow(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
 	b := newBrowser(t)
@@ -128,6 +133,7 @@ func TestE2EPlayerLinkHighlightsTheRow(t *testing.T) {
 }
 
 func TestE2EPlayerLinkOfAnOfflinePlayer(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
 	b := newBrowser(t)

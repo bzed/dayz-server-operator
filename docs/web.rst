@@ -195,7 +195,7 @@ step stays.
 
 **Sessions.** A session ends after ``serve.login.session_idle_hours`` (default 12) without a request, and
 after ``serve.login.session_max_days`` (default 7) at the latest. Only what you do counts as a request. A page that
-refreshes itself, or a map that stays open, does not keep the session. Logging out, ``dzo user reset``, disabling a
+refreshes itself, or a map that stays open or that you move, does not keep the session. Logging out, ``dzo user reset``, disabling a
 person and removing their last grant end it at once. Changing or removing the password also ends it,
 and so does removing a second factor (an authenticator app or a
 passkey). That works in the browser or with ``dzo user
@@ -355,9 +355,10 @@ there is no answer within 10 seconds, the page keeps the last text and marks it 
 connection breaks, the page opens it again. It waits 5 seconds first, and up to a minute when it fails again.
 
 A role below ``operator`` does not see who did something: the pages show ``an admin``. Others see the name. For a
-person who used the web interface this is their display name (``dzo user grant ... --name``). A person without a
-display name is shown with their Steam ID, because the username is a login name. For what you did yourself, the page
-then shows your username.
+person who used the web interface this is their display name (``dzo user grant ... --name``). Without a display name it
+is the newest name that they had in the game, from the player database. A person who has neither is shown with their
+Steam ID, because the username is a login name. For what you did yourself, the page then shows your username. A new
+name shows after a minute at most.
 
 An older ``dzo serve`` reports only the time of the next restart. The pages then show only this time.
 
