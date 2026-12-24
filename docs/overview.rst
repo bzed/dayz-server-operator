@@ -79,7 +79,8 @@ What runs on the host
    * - ``dzo-<name>.service.d/``
      - keeps systemd from starting a server in :ref:`maintenance <maintenance>`
    * - ``dzo-watchdog.timer``
-     - looks after restart jobs that lost their service (``dzo watchdog``), every minute
+     - finishes or undoes what a dead restart job left behind, and ends the :ref:`maintenance <maintenance>` after a
+       reboot of the host (``dzo watchdog``), every minute. See :ref:`watchdog`
    * - ``dzo-backup-<name>.timer``
      - scheduled snapshots of an instance (``backup.schedule``)
    * - ``dzo-update-check.timer``

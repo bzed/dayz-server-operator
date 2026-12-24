@@ -432,14 +432,16 @@ func (j *job) endTurn() {
 
 // setMark puts the stopped server into maintenance.
 func (j *job) setMark() error {
-	r := j.record()
-	err := j.Store.SetMark(j.name, Mark{
-		Since: j.now(), By: r.Actor, Message: r.Text, BootID: j.BootID, StartAfterReboot: r.StartAfterReboot,
-	})
+	err := j.Store.SetMark(j.name, j.record().mark(j.now(), j.BootID))
 	if err != nil {
 		j.log("%v", err)
 	}
 	return err
+}
+
+// mark is the maintenance mark that a stop leaves.
+func (r Record) mark(since time.Time, bootID string) Mark {
+	return Mark{Since: since, By: r.Actor, Message: r.Text, BootID: bootID, StartAfterReboot: r.StartAfterReboot}
 }
 
 func (j *job) clearMark() error {
@@ -454,16 +456,22 @@ func (j *job) clearMark() error {
 func (j *job) unlock(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), unlockTimeout)
 	defer cancel()
-	c, err := j.Steps.Dial(ctx)
-	if err == nil {
-		err = instance.Unlock(ctx, c)
-		if cl, ok := c.(io.Closer); ok {
-			_ = cl.Close() // the unlock was answered, or failed
-		}
-	}
-	if err != nil {
+	if err := Unlock(ctx, j.Steps.Dial); err != nil {
 		j.log("%v", err)
 		return errStillLocked
 	}
 	return nil
+}
+
+// Unlock lets the players in again on a server. dial connects to its RCon.
+func Unlock(ctx context.Context, dial func(context.Context) (instance.Commander, error)) error {
+	c, err := dial(ctx)
+	if err != nil {
+		return err
+	}
+	err = instance.Unlock(ctx, c)
+	if cl, ok := c.(io.Closer); ok {
+		_ = cl.Close() // the unlock was answered, or failed
+	}
+	return err
 }

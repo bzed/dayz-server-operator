@@ -47,6 +47,12 @@ func (l Lifecycle) Start(ctx context.Context, name string) error {
 	return err
 }
 
+// StartNoBlock is Start without the wait: no error means that systemd has taken the start.
+func (l Lifecycle) StartNoBlock(ctx context.Context, name string) error {
+	_, err := l.run(ctx, "start", "--no-block", unitName(name))
+	return err
+}
+
 // Stop runs `systemctl stop dzo-<name>.service` ("stop and stay stopped").
 func (l Lifecycle) Stop(ctx context.Context, name string) error {
 	_, err := l.run(ctx, "stop", unitName(name))

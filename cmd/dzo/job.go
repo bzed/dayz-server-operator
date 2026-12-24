@@ -149,17 +149,13 @@ func jobSteps(cmd *cobra.Command, cfg *config.Config, configPath, name string) j
 		},
 	}
 	inst, err := siteInstance(cfg, name)
-	var password string
 	if err == nil {
-		password, err = runfiles.RConPassword(cfg.Paths.Secrets, name)
+		s.Dial, err = jobDialer(cfg, inst, func(f string, a ...any) { _, _ = fmt.Fprintf(cmd.ErrOrStderr(), f+"\n", a...) })
 	}
 	if err != nil {
 		s.Dial = func(context.Context) (instance.Commander, error) { return nil, err }
 		return s
 	}
-	s.Dial = rconDialer(inst.RConAddr(), password, rconTry, func(f string, a ...any) {
-		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), f+"\n", a...)
-	})
 	s.Notify = lazyNotifier(cfg, name)
 	s.Rules = func(r jobs.Record) []instance.AnnounceRule {
 		a := inst.Restarts.Announce
@@ -169,6 +165,15 @@ func jobSteps(cmd *cobra.Command, cfg *config.Config, configPath, name string) j
 		return resolve.AnnouncementOf(a, "").Rules
 	}
 	return s
+}
+
+// jobDialer connects to the RCon of a server for a countdown, or to unlock it.
+func jobDialer(cfg *config.Config, inst *resolve.Instance, logf func(string, ...any)) (func(context.Context) (instance.Commander, error), error) {
+	password, err := runfiles.RConPassword(cfg.Paths.Secrets, inst.Name)
+	if err != nil {
+		return nil, err
+	}
+	return rconDialer(inst.RConAddr(), password, rconTry, logf), nil
 }
 
 // siteInstance resolves a server from the site as it is now.

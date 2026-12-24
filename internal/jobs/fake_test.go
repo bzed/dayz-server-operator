@@ -216,6 +216,10 @@ func (s fakeServer) Start(ctx context.Context, name string) error {
 	return s.run(ctx, name, "start", s.b.onStart, "active")
 }
 
+func (s fakeServer) StartNoBlock(context.Context, string) error {
+	return errors.New("a job waits for its start")
+}
+
 func (s fakeServer) run(ctx context.Context, name, what string, f func(context.Context) error, state string) error {
 	if name != s.b.name {
 		return errors.New("wrong server " + name)

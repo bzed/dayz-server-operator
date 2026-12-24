@@ -82,6 +82,10 @@ Instances
        It never starts or stops a game server. It reloads ``dzo serve`` if that runs (:ref:`applying`).
        ``--deploy`` writes the new generations of instances with pending
        updates now
+   * - ``dzo watchdog``
+     - finish or undo what a dead :ref:`job <jobs>` left behind, and start the servers in
+       :ref:`maintenance <maintenance>` after a reboot of the host (``dzo-watchdog.timer`` runs this every minute, see
+       :ref:`watchdog`). It prints nothing if there is nothing to do. It exits with an error if it failed for a server
    * - ``dzo instance clone <old> <new> [--force]``
      - copy an instance's data into a new instance of the site repository
    * - ``dzo instance remove <name> [--keep-snapshots] [--delete-logs] [--yes]``

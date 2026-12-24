@@ -83,6 +83,26 @@ day and ``updates.policy`` make no difference. The exceptions are a restart by s
 a crash, and ``dzo instance start | restart``: they use the unit as it is. A new server build always needs ``dzo
 instance upgrade``. See :doc:`mods-and-updates`.
 
+.. _watchdog:
+
+The watchdog
+~~~~~~~~~~~~
+
+The service of a job can go away before the job ends: after a reboot of the host, or if the job crashes too many
+times. Then ``dzo watchdog`` looks after the server. ``dzo-watchdog.timer`` runs this command every minute, also while
+``dzo serve`` is down. It does not touch a server whose job runs.
+
+* **The job died in the countdown.** The watchdog unlocks the server. The server keeps running, and the restart does
+  not take place. The result of the job is ``interrupted``.
+* **The job died later, and the server is down.** The watchdog starts the job again, and the job goes on. It does this
+  once for each job. If the job dies again, its result is ``failed`` and the watchdog starts the server without it.
+* **The job died later, and the server runs.** The watchdog unlocks the server. The result is ``interrupted``.
+* **A stop died** while it stopped the server. The watchdog starts the job again, once. If the host was rebooted, the
+  server starts instead, unless you gave ``--no-start-after-reboot``.
+
+In each case Discord gets an alert that a job failed, and the result is in the restart history of the server. If the
+unlock fails, the alert says so.
+
 .. _stopping-the-server:
 
 Stopping the server
@@ -264,6 +284,9 @@ A server that ``dzo stop`` stopped is in maintenance. dzo writes a mark for it,
   server that ran) end it too.
 * After a reboot of the host the maintenance ends, and the server starts again. This is the default. With
   ``--no-start-after-reboot`` the server stays stopped until you start it. The option applies to this stop only.
+  :ref:`dzo watchdog <watchdog>` starts the server, not later than one minute after the boot. If this start fails, Discord gets an
+  alert, and you start the server with ``dzo start``.
+* If a server runs although it has a mark, the watchdog removes the mark.
 
 A server that is down after a crash or a failed render is not in maintenance. The next scheduled restart tries to
 start it.

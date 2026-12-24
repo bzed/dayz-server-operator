@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -33,7 +34,8 @@ const (
 	historySuffix = ".jsonl"
 	lockSuffix    = ".lock"
 
-	startLock = "jobs/.start.lock" // no server name starts with a dot
+	startLock    = "jobs/.start.lock" // no server name starts with a dot
+	watchdogLock = "jobs/.watchdog.lock"
 )
 
 const (
@@ -334,11 +336,17 @@ func (s Store) control(name, jobID string, take bool) (Control, bool) {
 
 // tryStart takes the lock that lets one staggered job at a time start its server; ok is false while
 // another job has it. It goes with the process that holds it.
-func (s Store) tryStart() (unlock func(), ok bool, err error) {
+func (s Store) tryStart() (unlock func(), ok bool, err error) { return s.tryLock(startLock) }
+
+// LockWatchdog takes the lock of the watchdog; ok is false while another one has it.
+func (s Store) LockWatchdog() (unlock func(), ok bool, err error) { return s.tryLock(watchdogLock) }
+
+// tryLock locks a lock file without waiting.
+func (s Store) tryLock(rel string) (unlock func(), ok bool, err error) {
 	if s.Dir == "" {
 		return nil, false, errNoDir
 	}
-	file := s.path(startLock)
+	file := s.path(rel)
 	if err := os.MkdirAll(filepath.Dir(file), dirMode); err != nil {
 		return nil, false, fmt.Errorf("jobs: %w", err)
 	}
@@ -351,7 +359,7 @@ func (s Store) tryStart() (unlock func(), ok bool, err error) {
 		if errors.Is(err, syscall.EWOULDBLOCK) {
 			return nil, false, nil
 		}
-		return nil, false, fmt.Errorf("jobs: %s: %w", startLock, err)
+		return nil, false, fmt.Errorf("jobs: %s: %w", rel, err)
 	}
 	return func() { _ = f.Close() }, true, nil // closing it unlocks
 }
@@ -375,6 +383,17 @@ func (s Store) Forget(name string) error {
 }
 
 func (s Store) forgetRequests(name string) error {
+	return s.eachRequest(func(rel string, r Request, _ fs.DirEntry) error {
+		if r.Instance != name {
+			return nil
+		}
+		return s.remove(rel)
+	})
+}
+
+// eachRequest calls f for every file of a request. One that cannot be read (a temporary file, one just
+// taken) is a request of no server.
+func (s Store) eachRequest(f func(rel string, r Request, e fs.DirEntry) error) error {
 	entries, err := os.ReadDir(s.path(requestsDir))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -386,10 +405,38 @@ func (s Store) forgetRequests(name string) error {
 	for _, e := range entries {
 		rel := path.Join(requestsDir, e.Name())
 		var r Request
-		// One that cannot be read (a temporary file, one just taken) belongs to nobody known.
-		if found, err := s.readJSON(rel, &r); err == nil && found && r.Instance == name {
-			errs = append(errs, s.remove(rel))
+		if found, err := s.readJSON(rel, &r); err != nil || !found {
+			r = Request{}
 		}
+		errs = append(errs, f(rel, r, e))
 	}
 	return errors.Join(errs...)
+}
+
+// Names lists the servers that have a record, a request or a maintenance mark, sorted.
+func (s Store) Names() ([]string, error) {
+	var names []string
+	add := func(name string) {
+		if checkName(name) == nil {
+			names = append(names, name)
+		}
+	}
+	var errs []error
+	for _, dir := range []string{jobsDir, maintenanceDir} {
+		entries, err := os.ReadDir(s.path(dir))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, fmt.Errorf("jobs: %w", err))
+		}
+		for _, e := range entries {
+			if name, ok := strings.CutSuffix(e.Name(), recordSuffix); ok {
+				add(name)
+			}
+		}
+	}
+	errs = append(errs, s.eachRequest(func(_ string, r Request, _ fs.DirEntry) error {
+		add(r.Instance)
+		return nil
+	}))
+	slices.Sort(names)
+	return slices.Compact(names), errors.Join(errs...)
 }

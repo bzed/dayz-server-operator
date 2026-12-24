@@ -53,6 +53,13 @@ func TestLifecycleStart(t *testing.T) {
 	assert.True(t, equalStrings(args, want), "args = %v, want %v", args, want)
 }
 
+func TestLifecycleStartNoBlock(t *testing.T) {
+	argsFile := filepath.Join(t.TempDir(), "args.txt")
+	l := Lifecycle{Command: writeFakeSystemctl(t, argsFile, "", 0), UserMode: true}
+	require.NoError(t, l.StartNoBlock(t.Context(), "deerisle"))
+	assert.Equal(t, []string{"--user", "start", "--no-block", "dzo-deerisle.service"}, readArgsFile(t, argsFile))
+}
+
 func TestLifecycleStop(t *testing.T) {
 	argsFile := filepath.Join(t.TempDir(), "args.txt")
 	script := writeFakeSystemctl(t, argsFile, "", 0)

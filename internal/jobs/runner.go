@@ -33,8 +33,9 @@ const (
 type Server interface {
 	// State is the ActiveState of the unit. An error means that it is not known.
 	State(ctx context.Context, name string) (string, error)
-	// Start returns when the server is healthy.
+	// Start returns when the server is healthy, StartNoBlock at once.
 	Start(ctx context.Context, name string) error
+	StartNoBlock(ctx context.Context, name string) error
 	Stop(ctx context.Context, name string) error
 }
 
@@ -204,12 +205,22 @@ func (j *job) begin(ctx context.Context, req Request, last Record) error {
 // interrupted ends a job that has no unit any more, before the watchdog came to it: its record is about
 // to be replaced.
 func (j *job) interrupted(last Record) {
+	dead := j.bury(last, PhaseInterrupted, "")
+	dead.Phase = last.Phase // the one it died in
+	j.dead = &dead
+}
+
+// bury ends the record of a dead job with a result, and writes the history. why is what else there is to
+// say. It does not save the record.
+func (j *job) bury(last Record, result Phase, why string) Record {
 	j.log("the last job, a %s, ended in the phase %s", last.Kind, last.Phase)
 	last.Error = also(last.Error, fmt.Sprintf("the job died in the phase %s", last.Phase))
-	dead := last // with the phase it died in
-	j.dead = &dead
-	last.Phase = PhaseInterrupted
+	if why != "" {
+		last.Error = also(last.Error, why)
+	}
+	last.Phase, last.Queued, last.Updated = result, false, j.now()
 	j.addHistory(last)
+	return last
 }
 
 // tidyUp does for a dead job what the watchdog does: it unlocks the server that it may have left locked,

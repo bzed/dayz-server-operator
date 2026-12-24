@@ -83,6 +83,32 @@ with its version after saving a copy in ``filehistory/``.
 * If you want to keep a manual change, move it into an overlay. Recover the
   changed file with ``dzo mission rollback <name>``.
 
+"Job failed: the job died in the phase ..."
+-------------------------------------------
+
+**Symptom:** Discord reports a failed job with this text, or ``dzo restart`` says that the job died.
+
+The host was rebooted, or the process of the restart job ended, before the job was done. ``dzo watchdog`` looks
+after the server within a minute (:ref:`watchdog`).
+
+#. Look at the state of the server: ``dzo status <name>``.
+#. "the server runs": the restart did not take place. Run ``dzo restart <name>`` again.
+#. "it was started again and goes on": wait for the end of the job. Its log is ``<paths.db>/jobs/<name>.log``.
+#. "the server is started without it": the job died two times. Mod updates can still wait. Look at the log of the job and
+   at ``journalctl --user -u dzo-job@<name>``, correct the cause, then run ``dzo restart <name>``.
+
+If nothing occurs, look at the watchdog: ``systemctl --user status dzo-watchdog.timer`` and
+``journalctl --user -u dzo-watchdog``. If the timer does not exist, run ``dzo units sync``. The watchdog cannot work
+while ``config.yaml`` does not load.
+
+Players cannot join after a cancelled or interrupted restart
+------------------------------------------------------------
+
+**Symptom:** the server runs, but nobody can log in. An alert says ``the server may still be locked``.
+
+The countdown locked the server, and dzo could not unlock it because RCon did not answer. Unlock it by hand:
+``dzo rcon exec --instance <name> '#unlock'``. A restart of the server unlocks it too.
+
 Snapshots fill the disk
 -----------------------
 
