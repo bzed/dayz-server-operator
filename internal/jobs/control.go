@@ -107,6 +107,7 @@ func (j *job) takeOver(c *Control, next Phase) {
 	old := j.record()
 	old.Phase, old.EndedBy = PhaseCancelled, by
 	j.log("a stop by %q takes over", by)
+	j.endTurn() // this job starts nothing any more
 	// Before the record: after a crash in between the control is still there, and this runs again.
 	j.addHistory(old)
 	j.update(func(r *Record) {

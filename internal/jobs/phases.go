@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"time"
 
 	"github.com/bzed/dayz-server-operator/internal/instance"
 	"github.com/bzed/dayz-server-operator/internal/notify"
@@ -16,6 +17,7 @@ import (
 
 const (
 	noteRunning     = "was already running"
+	noteStarting    = "was already starting"
 	noteUnreachable = "RCon was not reachable, no announcement"
 	noteUnfinished  = "the installation before the stop was interrupted, it may be unfinished"
 )
@@ -180,10 +182,7 @@ func (j *job) deploy(ctx context.Context) (Phase, error) {
 	if j.record().Kind == KindStop { // it took over beside a Down that died with its process
 		return j.move(PhaseStopping, func(r *Record) { r.Note = also(r.Note, noteUnfinished) }), nil
 	}
-	if stopped, err := j.awaitTurn(ctx); stopped || err != nil {
-		return PhaseStopping, err
-	}
-	state, stopped, err := j.awaitStopped(ctx)
+	state, stopped, err := j.awaitDown(ctx)
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
@@ -200,9 +199,10 @@ func (j *job) deploy(ctx context.Context) (Phase, error) {
 		_ = j.clearMark() // logged, and void while the server runs
 		return j.move(PhaseDone, func(r *Record) { r.Note = noteRunning }), nil
 	case start && state == "activating":
-		return PhaseStarting, nil // which waits until it answers
+		// Which waits until it answers.
+		return j.move(PhaseStarting, func(r *Record) { r.Note = noteStarting }), nil
 	case start && state == stateStopping:
-		return j.move(PhaseFailed, nil, fmt.Errorf("the server is still %s after %s, it was not started", state, downTimeout)), nil
+		return j.move(PhaseFailed, nil, fmt.Errorf("the server is still %s after %s, it was not started", state, j.stopWait())), nil
 	default:
 		return j.move(PhaseStarting, nil, fmt.Errorf("nothing was installed, the server is %s", state)), nil
 	}
@@ -235,10 +235,37 @@ func (j *job) deploy(ctx context.Context) (Phase, error) {
 // stateStopping is the state of a unit whose server is going down, but still there.
 const stateStopping = "deactivating"
 
+func (j *job) stopWait() time.Duration {
+	if j.StopWait > 0 {
+		return j.StopWait
+	}
+	return defaultStopWait
+}
+
+// awaitDown waits until the server is down and it is the turn of this job, in this order: a server that
+// takes its time to stop must not hold up the starts of the others. It returns the state of the server;
+// if that is not down, the job may not have its turn yet.
+func (j *job) awaitDown(ctx context.Context) (state string, taken bool, err error) {
+	for {
+		state, taken, err = j.awaitStopped(ctx)
+		if taken || err != nil || !instance.Down(state) {
+			return state, taken, err
+		}
+		if taken, err = j.awaitTurn(ctx); taken || err != nil {
+			return "", taken, err
+		}
+		// That may have taken long.
+		if state, err = j.state(ctx); err != nil || state != stateStopping {
+			return state, false, err
+		}
+		j.endTurn()
+	}
+}
+
 // awaitStopped returns the state of the server, after a stop that is under way has ended. taken means
 // that a stop took the job over meanwhile.
 func (j *job) awaitStopped(ctx context.Context) (state string, taken bool, err error) {
-	for end := j.now().Add(downTimeout); ; {
+	for end := j.now().Add(j.stopWait()); ; {
 		state, err = j.state(ctx)
 		if err != nil || state != stateStopping || !j.now().Before(end) {
 			return state, false, err

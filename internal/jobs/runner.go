@@ -23,9 +23,8 @@ const (
 	eventTimeout = 10 * time.Second
 	// unlockTimeout bounds the unlock of a server that could not be stopped.
 	unlockTimeout = 20 * time.Second
-	// downTimeout is how long a start waits for a server that is just stopping. systemd kills it long
-	// before.
-	downTimeout = 5 * time.Minute
+	// defaultStopWait is the StopWait of a Runner without one.
+	defaultStopWait = 5 * time.Minute
 )
 
 // Server starts and stops the unit of a server; instance.Lifecycle is one.
@@ -57,7 +56,10 @@ type Runner struct {
 	Server Server
 	Steps  Steps
 	BootID string // the running boot of the host, see BootID
-	Now    func() time.Time
+	// StopWait is how long a start waits for a server that is just stopping, 0 means five minutes. It
+	// has to be longer than systemd waits before it kills the server.
+	StopWait time.Duration
+	Now      func() time.Time
 	// Sleep waits for d or until ctx ends.
 	Sleep func(ctx context.Context, d time.Duration)
 	// Event sends a notification; the caller adds its targets.
@@ -330,10 +332,10 @@ func (j *job) conclude(ctx context.Context) {
 	}
 }
 
-// didNothing reports whether the job was a start that found the server running. It gets no history
-// entry, which would end a hold and count as the last restart.
+// didNothing reports whether the job was a start that found the server running or starting. It gets no
+// history entry, which would end a hold and count as the last restart.
 func (r Record) didNothing() bool {
-	return r.Kind == KindStart && r.Phase == PhaseDone && r.Note == noteRunning
+	return r.Kind == KindStart && r.Phase == PhaseDone && (r.Note == noteRunning || r.Note == noteStarting)
 }
 
 // addHistory appends the entry of an ended job, unless it is there already.

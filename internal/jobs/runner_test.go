@@ -707,6 +707,92 @@ func TestStaggeredStartsRunOneAfterAnother(t *testing.T) {
 	assert.True(t, benches["c"].marked())
 }
 
+// staggered runs a staggered start beside the test; the channel gives its record.
+func staggered(t *testing.T, b *bench) (id string, ended <-chan jobs.Record) {
+	t.Helper()
+	id = b.ask(jobs.KindStart, func(r *jobs.Request) { r.Stagger = true })
+	c := make(chan jobs.Record, 1)
+	go func() {
+		r, _ := b.runner.Run(t.Context(), b.name, id) // an error leaves the phase empty
+		c <- r
+	}()
+	return id, c
+}
+
+func endOf(t *testing.T, c <-chan jobs.Record) jobs.Record {
+	t.Helper()
+	select {
+	case r := <-c:
+		return r
+	case <-time.After(10 * time.Second):
+		require.Fail(t, "the job does not end")
+		return jobs.Record{}
+	}
+}
+
+func (b *bench) reaches(want func(jobs.Record) bool) {
+	b.t.Helper()
+	require.Eventually(b.t, func() bool {
+		r, found, err := b.store.Load(b.name)
+		return err == nil && found && want(r)
+	}, 10*time.Second, time.Millisecond)
+}
+
+func TestAStartThatWaitsForItsServerDoesNotHoldUpTheOthers(t *testing.T) {
+	s := newStore(t)
+	a, b := newBenchIn(t, s, "a"), newBenchIn(t, s, "b")
+	a.setState("deactivating")
+	a.runner.StopWait = 1000 * time.Hour
+	b.setState("inactive")
+	_, aEnds := staggered(t, a)
+	a.reaches(func(r jobs.Record) bool { return r.Phase == jobs.PhaseDeploying })
+	_, bEnds := staggered(t, b)
+	assert.Equal(t, jobs.PhaseDone, endOf(t, bEnds).Phase)
+	assert.Empty(t, a.did())
+	a.setState("inactive")
+	assert.Equal(t, jobs.PhaseDone, endOf(t, aEnds).Phase)
+	assert.Equal(t, []string{"down", "start"}, a.did())
+}
+
+func TestAStopThatTakesOverGivesTheTurnBack(t *testing.T) {
+	s := newStore(t)
+	a, b := newBenchIn(t, s, "a"), newBenchIn(t, s, "b")
+	a.setState("inactive")
+	b.setState("inactive")
+	release := make(chan struct{})
+	a.onDown = func(context.Context, jobs.Record, func(string) bool, func(string) error) ([]string, error) {
+		<-release
+		return nil, nil
+	}
+	id, aEnds := staggered(t, a)
+	require.Eventually(t, func() bool { return len(a.did()) == 1 }, 10*time.Second, time.Millisecond)
+	a.takeOver(id)
+	_, bEnds := staggered(t, b)
+	assert.Equal(t, jobs.PhaseDone, endOf(t, bEnds).Phase, "while the installation of a still runs")
+	close(release)
+	assert.Equal(t, jobs.KindStop, endOf(t, aEnds).Kind)
+}
+
+func TestTheStateIsReadAgainAfterTheTurn(t *testing.T) {
+	s := newStore(t)
+	a, b := newBenchIn(t, s, "a"), newBenchIn(t, s, "b")
+	a.setState("inactive")
+	b.setState("inactive")
+	release := make(chan struct{})
+	a.onStart = func(context.Context) error { <-release; return nil }
+	_, aEnds := staggered(t, a)
+	a.reaches(func(r jobs.Record) bool { return r.Phase == jobs.PhaseStarting })
+	_, bEnds := staggered(t, b)
+	b.reaches(func(r jobs.Record) bool { return r.Queued })
+	b.setState("active") // somebody started it
+	close(release)
+	assert.Equal(t, jobs.PhaseDone, endOf(t, aEnds).Phase)
+	r := endOf(t, bEnds)
+	assert.Equal(t, jobs.PhaseDone, r.Phase)
+	assert.Equal(t, "was already running", r.Note)
+	assert.Empty(t, b.did(), "nothing is installed below a running server")
+}
+
 func TestUnwritableStoreStillRestarts(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root writes everywhere")
@@ -914,11 +1000,15 @@ func TestStartOfAServerThatStartsAlready(t *testing.T) {
 	assert.Equal(t, jobs.PhaseDone, r.Phase)
 	assert.Equal(t, []string{"start"}, b.did(), "done means that the server answers")
 	assert.Empty(t, r.Error)
+	assert.Equal(t, "was already starting", r.Note)
+	b.run(r.ID)
+	assert.Empty(t, b.history(), "nothing was installed: no entry, also not from a second process")
 
 	b = newBench(t)
 	b.setState("activating")
 	b.onStart = func(context.Context) error { return errBoom }
 	assert.Equal(t, jobs.PhaseFailed, b.run(b.ask(jobs.KindStart, nil)).Phase)
+	assert.Len(t, b.history(), 1)
 }
 
 func TestStartOfAServerThatStops(t *testing.T) {
@@ -945,6 +1035,16 @@ func TestStartOfAServerThatStops(t *testing.T) {
 	assert.Equal(t, jobs.PhaseFailed, r.Phase)
 	assert.Contains(t, r.Error, "still deactivating after 5m0s")
 	assert.Empty(t, b.did())
+
+	b = newBench(t)
+	b.runner.StopWait = 20 * time.Minute
+	stopsAfter(b, 19*time.Minute)
+	assert.Equal(t, jobs.PhaseDone, b.run(b.ask(jobs.KindStart, nil)).Phase)
+
+	b = newBench(t)
+	b.runner.StopWait = time.Minute
+	stopsAfter(b, 2*time.Minute)
+	assert.Contains(t, b.run(b.ask(jobs.KindStart, nil)).Error, "still deactivating after 1m0s")
 
 	b = newBench(t)
 	stopsAfter(b, 24*time.Hour)
