@@ -38,7 +38,7 @@ const (
 	slowService    = "Type=notify\nNotifyAccess=all\nExecStart=sh -c 'WAIT.boot; systemd-notify --ready; exec sleep infinity'\nTimeoutStartSec=300\nRuntimeMaxSec=300\n"
 	// Like that of a server. startLimit ends it.
 	brokenService = "Type=notify\nExecStart=false\nRestart=always\nRestartSec=60\n"
-	startLimit   = "StartLimitIntervalSec=600\nStartLimitBurst=2\n"
+	startLimit    = "StartLimitIntervalSec=600\nStartLimitBurst=2\n"
 	lazyService   = plainService + "ExecStop=WAIT.stop\n"
 	// The oneshot that the server of lazyService waits for.
 	firstService = "Type=oneshot\nExecStart=WAIT.first\nTimeoutStartSec=300\n"

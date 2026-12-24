@@ -161,6 +161,20 @@ func TestAStopThatKeepsTheMark(t *testing.T) {
 		assert.Equal(t, "anna", m.By)
 		assert.False(t, m.StartAfterReboot, "it may have been one that stays down")
 	})
+	t.Run("a mark that cannot be changed", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root writes everywhere")
+		}
+		b := newBench(t)
+		b.setState("inactive")
+		require.NoError(t, b.store.SetMark("x", old))
+		dir := filepath.Dir(b.store.MarkPath("x"))
+		require.NoError(t, os.Chmod(dir, 0o500))
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) }) // so that it can be removed
+		r := b.run(b.ask(jobs.KindStop, func(r *jobs.Request) { r.KeepMark, r.StartAfterReboot = true, false }))
+		assert.Contains(t, r.Note, "is in maintenance, but its mark was not changed")
+		assert.Len(t, b.sent(notify.KindJobFailed), 1)
+	})
 	t.Run("a crash after the mark", func(t *testing.T) {
 		b := newBench(t)
 		b.setState("inactive")
@@ -194,6 +208,19 @@ func TestStopThatCannotWriteTheMarkSaysSo(t *testing.T) {
 	r := b.run(b.ask(jobs.KindStop, nil))
 	assert.Equal(t, jobs.PhaseDone, r.Phase)
 	assert.Contains(t, r.Note, "not marked")
+	alerts := b.sent(notify.KindJobFailed)
+	require.Len(t, alerts, 1, "the next scheduled restart starts it")
+	assert.Equal(t, "stop of x", alerts[0].Data["Job"])
+	assert.Contains(t, alerts[0].Data["Error"], "the server is not marked as in maintenance: ")
+	assert.Equal(t, jobs.PhaseDone, b.history()[0].Result)
+
+	// A process that died after its last write leaves it to the next one.
+	require.NoError(t, os.RemoveAll(filepath.Join(b.store.Dir, "restarts")))
+	b.events = nil
+	b.run(r.ID)
+	assert.Len(t, b.sent(notify.KindJobFailed), 1)
+	b.run(r.ID)
+	assert.Len(t, b.sent(notify.KindJobFailed), 1, "once")
 }
 
 func TestStartInstallsUpdatesAndClearsTheMark(t *testing.T) { // F16
@@ -628,6 +655,15 @@ func TestCancelThatCannotUnlockSaysSo(t *testing.T) {
 	assert.Equal(t, "bob", r.EndedBy)
 	assert.Contains(t, r.Error, "may still be locked")
 	assert.Contains(t, b.history()[0].Error, "may still be locked")
+	alerts := b.sent(notify.KindJobFailed)
+	require.Len(t, alerts, 1, "nobody can log in")
+	assert.Equal(t, map[string]any{"Job": "restart of x", "Error": r.Error}, alerts[0].Data)
+
+	b = newBench(t)
+	id = b.ask(jobs.KindRestart, nil)
+	b.at[jobs.PhaseLocked] = func() { b.cancel(id) }
+	b.run(id)
+	assert.Empty(t, b.sent(notify.KindJobFailed))
 }
 
 func TestStopTakesOverInEachPhase(t *testing.T) {
@@ -1095,6 +1131,135 @@ func TestUnwritableStoreStillRestarts(t *testing.T) {
 	assert.Equal(t, jobs.PhaseDone, r.Phase)
 	assert.Equal(t, []string{"stop", "down", "start"}, b.did())
 	assert.Contains(t, strings.Join(b.logged, "\n"), "the record was not saved")
+}
+
+// Without a record nobody could end the job, and nobody would unlock the server after a crash.
+func TestAJobWithoutARecordDoesNotBegin(t *testing.T) {
+	for _, kind := range []jobs.Kind{jobs.KindRestart, jobs.KindStop, jobs.KindStart} {
+		for _, dead := range []bool{false, true} {
+			b := newBench(t)
+			if kind == jobs.KindStart {
+				b.setState("inactive")
+			}
+			block := filepath.Join(b.store.Dir, "jobs", "x.json", "file") // a file cannot replace a directory
+			require.NoError(t, os.MkdirAll(filepath.Dir(block), 0o750))
+			require.NoError(t, os.WriteFile(block, nil, 0o600))
+			if dead { // the process died before it took its request back
+				_, err := b.runner.Run(t.Context(), "x", b.ask(kind, nil))
+				require.Error(t, err)
+			}
+			id := b.ask(kind, nil)
+			r, err := b.runner.Run(t.Context(), "x", id)
+			require.ErrorContains(t, err, "did not begin, nothing was done")
+			assert.Empty(t, r.ID, "it is no job that is unfinished")
+			assert.Empty(t, b.did())
+			assert.Empty(t, b.said())
+			assert.Empty(t, b.events)
+			assert.Empty(t, b.history())
+			assert.False(t, b.marked())
+			assert.Contains(t, strings.Join(b.logged, "\n"), "the record was not saved")
+			_, err = b.store.PeekRequest(id)
+			require.ErrorIs(t, err, os.ErrNotExist)
+			_, err = b.runner.Run(t.Context(), "x", id)
+			require.ErrorContains(t, err, "nothing was done", "nor does systemd begin it again")
+		}
+	}
+}
+
+// The stop was launched when the timer or the update check had looked for a mark already.
+func TestARestartThatNobodyAskedForLeavesTheMaintenance(t *testing.T) {
+	for _, reason := range []jobs.Reason{jobs.ReasonScheduled, jobs.ReasonUpdate} {
+		b := newBench(t)
+		b.setState("inactive")
+		require.NoError(t, b.store.SetMark("x", jobs.Mark{By: "bob"}))
+		r := b.run(b.ask(jobs.KindRestart, func(r *jobs.Request) { r.Reason, r.Check = reason, true }))
+		assert.Equal(t, jobs.PhaseCancelled, r.Phase)
+		assert.Equal(t, "the server is in maintenance, skipped", r.Note)
+		assert.Empty(t, b.did())
+		assert.Empty(t, b.said())
+		assert.True(t, b.marked())
+		assert.Empty(t, b.history(), "it would hold the updates")
+		assert.Empty(t, b.events)
+		b.run(r.ID) // the process died before it ended
+		assert.Empty(t, b.history())
+		assert.True(t, b.marked())
+
+		b = newBench(t)
+		b.setState("inactive")
+		require.NoError(t, b.store.SetMark("x", jobs.Mark{}))
+		require.NoError(t, os.WriteFile(b.store.MarkPath("x"), []byte("{"), 0o600))
+		r = b.run(b.ask(jobs.KindRestart, func(r *jobs.Request) { r.Reason = reason }))
+		assert.Equal(t, jobs.PhaseFailed, r.Phase)
+		assert.Contains(t, r.Error, "the maintenance mark cannot be read, nothing was done")
+		assert.Empty(t, b.did())
+		assert.FileExists(t, b.store.MarkPath("x"))
+		assert.Len(t, b.history(), 1)
+		assert.Len(t, b.sent(notify.KindJobFailed), 1)
+
+		b = newBench(t)
+		assert.Equal(t, jobs.PhaseDone, b.run(b.ask(jobs.KindRestart, func(r *jobs.Request) { r.Reason = reason })).Phase)
+	}
+	for _, reason := range []jobs.Reason{jobs.ReasonManual, jobs.ReasonUpgrade} {
+		b := newBench(t)
+		b.setState("inactive")
+		require.NoError(t, b.store.SetMark("x", jobs.Mark{By: "bob"}))
+		assert.Equal(t, jobs.PhaseDone, b.run(b.ask(jobs.KindRestart, func(r *jobs.Request) { r.Reason = reason })).Phase)
+		assert.Equal(t, []string{"stop", "down", "start"}, b.did())
+		assert.False(t, b.marked())
+	}
+	// The one of a dead job is tidied up all the same.
+	b := newBench(t)
+	require.NoError(t, b.store.SetMark("x", jobs.Mark{By: "bob"}))
+	b.has(jobs.KindRestart, jobs.PhaseLocked, nil)
+	b.run(b.ask(jobs.KindRestart, func(r *jobs.Request) { r.Reason = jobs.ReasonScheduled }))
+	assert.Equal(t, "#unlock", b.said())
+	assert.Len(t, b.history(), 1)
+}
+
+// systemd ends the start of the server a moment before it ends the job.
+func TestAStartThatAShutdownEndsIsUnfinished(t *testing.T) {
+	for name, startErr := range map[string]error{"the start fails": errBoom, "the server is down again": nil} {
+		t.Run(name, func(t *testing.T) {
+			b := newBench(t)
+			b.setState("inactive")
+			ctx, cancel := context.WithCancel(t.Context())
+			b.onStart = func(context.Context) error { return startErr }
+			sleep := b.runner.Sleep
+			b.runner.Sleep = func(ctx context.Context, d time.Duration) {
+				if d > 2*time.Second {
+					assert.LessOrEqual(t, d, 5*time.Second)
+					cancel()
+				}
+				sleep(ctx, d)
+			}
+			if startErr == nil {
+				b.runner.Server = downAfterStart{b.runner.Server, b}
+			}
+			r, err := b.runner.Run(ctx, "x", b.ask(jobs.KindStart, nil))
+			require.ErrorIs(t, err, context.Canceled)
+			assert.Equal(t, jobs.PhaseStarting, r.Phase, "for the watchdog")
+			assert.Empty(t, r.Error)
+			assert.Empty(t, b.history())
+			assert.Empty(t, b.sent(notify.KindJobFailed))
+		})
+	}
+	b := newBench(t)
+	b.setState("inactive")
+	b.onStart = func(context.Context) error { return errBoom }
+	b.run(b.ask(jobs.KindStart, nil))
+	assert.Equal(t, 5*time.Second, b.entered[jobs.PhaseFailed].Sub(b.entered[jobs.PhaseStarting]).Truncate(5*time.Second))
+}
+
+// downAfterStart is a server that systemd stops right after its start.
+type downAfterStart struct {
+	jobs.Server
+	b *bench
+}
+
+func (s downAfterStart) Start(ctx context.Context, name string) error {
+	err := s.Server.Start(ctx, name)
+	s.b.setState("inactive")
+	return err
 }
 
 func TestEvents(t *testing.T) {

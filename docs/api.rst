@@ -594,7 +594,7 @@ The errors of these routes have ``{"error"}``:
   ``this countdown is over`` for the ``id`` of an older job, or when a stop takes over, and ``too late to cancel``
   after the countdown.
 * ``429``: the rate limit, see :ref:`acting`. All routes for one server share the limit of 30 per minute.
-* ``502`` or ``504``: systemd refused to start the job or did not answer. ``503``: this ``dzo serve`` cannot control the
+* ``502`` or ``504``: systemd refused to start the job or did not answer, or the job ended before it began (see :ref:`jobs`). ``503``: this ``dzo serve`` cannot control the
   servers, or it is shutting down. ``503`` with the text ``it is not known whether the stop was taken back in time``: the
   stop failed, but the job that runs can still do it. Look at the state of the restarts before you send it again.
 

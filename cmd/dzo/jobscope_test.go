@@ -139,9 +139,6 @@ func TestTheRecordDoesNotNameOtherServers(t *testing.T) {
 func TestAJobBesideABrokenServer(t *testing.T) {
 	for _, kind := range []jobs.Kind{jobs.KindRestart, jobs.KindStart} {
 		e := newJobEnv(t, t.TempDir())
-		if kind == jobs.KindRestart {
-			e.setState("active")
-		}
 		e.neighbour("overlays: [nope]\n")
 		e.mod("g2")
 		e.job(kind, false)

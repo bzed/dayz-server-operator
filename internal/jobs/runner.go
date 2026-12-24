@@ -19,6 +19,8 @@ const (
 	pollInterval = time.Second
 	// abortGrace is how long an aborted step may take to end before the job goes on without it.
 	abortGrace = time.Second
+	// shutdownGrace is how long a start that failed waits for the signal of a shutdown.
+	shutdownGrace = 5 * time.Second
 	// eventTimeout bounds one notification.
 	eventTimeout = 10 * time.Second
 	// unlockTimeout bounds the unlock of a server that could not be stopped.
@@ -87,8 +89,8 @@ type Runner struct {
 
 // Run runs the job id of a server to its end, or goes on with it: a process that systemd started
 // again after a crash finds the record of the first one. It returns no error for a job that ended,
-// whatever its result: that is the phase of the record. An error means that there is no such job, and
-// then nothing was touched, or that ctx ended while the server was down; the record then stays
+// whatever its result: that is the phase of the record. An error means that there is no such job, or that its
+// first record cannot be saved, and then nothing was touched, or that ctx ended while the server was down; the record then stays
 // unfinished, for the watchdog.
 func (r Runner) Run(ctx context.Context, name, id string) (Record, error) {
 	j := &job{Runner: r, name: name}
@@ -183,7 +185,14 @@ func (j *job) begin(ctx context.Context, req Request, last Record) error {
 	}
 	rec := Record{Request: req, LaunchID: req.ID, Began: j.now(), BootID: j.BootID}
 	var next Phase
+	marked, merr := j.leftAlone(req)
 	switch {
+	case merr != nil:
+		next, rec.Error = PhaseFailed, fmt.Sprintf("the maintenance mark cannot be read, nothing was done: %v", merr)
+		j.log("%s", rec.Error)
+	case marked:
+		next, rec.Note = PhaseCancelled, noteMaintenance
+		j.log("%s", noteMaintenance)
 	case req.Kind == KindStart && j.up(ctx):
 		next, rec.Note = PhaseDone, noteRunning
 		_ = j.clearMark() // logged, and void while the server runs
@@ -196,12 +205,29 @@ func (j *job) begin(ctx context.Context, req Request, last Record) error {
 		*r = rec
 		r.enter(next, j.now())
 	})
-	if saved {
-		if _, err := j.Store.TakeRequest(req.ID); err != nil {
-			j.log("%v", err)
-		}
+	if !saved {
+		// Without a record nobody could cancel the job, and nothing would unlock the server after a crash. The
+		// server is as it was. A write that failed at its very end has left the record, though.
+		now, _, _ := j.Store.Load(j.name)
+		saved = now.ID == req.ID
+	}
+	if _, err := j.Store.TakeRequest(req.ID); err != nil {
+		j.log("%v", err)
+	}
+	if !saved {
+		return fmt.Errorf("jobs: the %s of %s did not begin, nothing was done: its record cannot be saved", req.Kind, j.name)
 	}
 	return nil
+}
+
+// leftAlone reports whether a server is in maintenance, for a restart that nobody asked for. Who launched it looked
+// for the mark too, but a stop may have ended since.
+func (j *job) leftAlone(r Request) (bool, error) {
+	if r.Kind != KindRestart || r.Reason != ReasonScheduled && r.Reason != ReasonUpdate {
+		return false, nil
+	}
+	_, marked, err := j.Store.Mark(j.name)
+	return marked, err
 }
 
 // interrupted ends a job that has no unit any more, before the watchdog came to it: its record is about
@@ -323,7 +349,7 @@ func (j *job) snapshot() Record {
 }
 
 // update changes the record and saves it. A failed write is logged and the job goes on: a full disk
-// must not leave a server down or locked.
+// must not leave a server down or locked. Only begin ends the job then.
 func (j *job) update(change func(r *Record)) (saved bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -390,17 +416,21 @@ func (j *job) conclude(ctx context.Context) {
 	j.sending.Wait() // one notification at a time
 	ctx = context.WithoutCancel(ctx)
 	switch {
-	case rec.Phase == PhaseFailed:
+	case rec.Phase == PhaseFailed, rec.Phase == PhaseCancelled && rec.Error != "": // the server may still be locked
+		j.failed(ctx, rec)
+	case rec.Unmarked:
+		rec.Error = rec.Note
 		j.failed(ctx, rec)
 	case rec.Phase == PhaseDone && rec.Kind != KindStop && len(rec.Installed) > 0:
 		j.event(ctx, notify.KindModUpdateApplied, map[string]any{"Count": len(rec.Installed)})
 	}
 }
 
-// didNothing reports whether the job was a start that found the server running or starting. It gets no
-// history entry, which would end a hold and count as the last restart.
+// didNothing reports whether the job was a start that found the server running or starting, or a restart that
+// found it in maintenance. It gets no history entry, which would begin or end a hold and count as the last
+// restart.
 func (r Record) didNothing() bool {
-	return r.Kind == KindStart && r.Phase == PhaseDone && (r.Note == noteRunning || r.Note == noteStarting)
+	return r.Phase == PhaseCancelled && r.Note == noteMaintenance || r.Kind == KindStart && r.Phase == PhaseDone && (r.Note == noteRunning || r.Note == noteStarting)
 }
 
 // addHistory appends the entry of an ended job, unless it is there already.

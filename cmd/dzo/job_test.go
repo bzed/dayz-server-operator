@@ -745,11 +745,24 @@ func TestJobExitCodes(t *testing.T) {
 	})
 	t.Run("failed", func(t *testing.T) {
 		e := newJobEnv(t, t.TempDir())
-		e.let("start-fails", true)
-		out, err := runCmd(t, "instance", "job", "x", e.request(restart), "--config", e.cfgPath)
+		e.breakSite()
+		r := restart
+		r.Check = true
+		out, err := runCmd(t, "instance", "job", "x", e.request(r), "--config", e.cfgPath)
 		require.Error(t, err)
 		assert.Equal(t, 1, exitCode(err), out)
 		assert.Equal(t, jobs.PhaseFailed, e.record().Phase)
+	})
+	t.Run("no record", func(t *testing.T) {
+		e := newJobEnv(t, t.TempDir())
+		e.setState("active")
+		id := e.request(restart)
+		writeFile(t, filepath.Join(e.store.Dir, "jobs", "x.json", "file"), "a file cannot replace a directory")
+		_, err := runCmd(t, "instance", "job", "x", id, "--config", e.cfgPath)
+		require.ErrorContains(t, err, "did not begin")
+		assert.Equal(t, 1, exitCode(err), "systemd does not start it again")
+		assert.NotContains(t, e.calls(), " stop ")
+		assert.Contains(t, e.log(), "the record was not saved")
 	})
 	t.Run("no such job", func(t *testing.T) {
 		e := newJobEnv(t, t.TempDir())

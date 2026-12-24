@@ -18,6 +18,7 @@ import (
 const (
 	noteRunning     = "was already running"
 	noteStarting    = "was already starting"
+	noteMaintenance = "the server is in maintenance, skipped"
 	noteUnreachable = "RCon was not reachable, no announcement"
 	noteUnfinished  = "the installation before the stop was interrupted, it may be unfinished"
 )
@@ -215,9 +216,14 @@ func (j *job) stop(ctx context.Context) (Phase, error) {
 	switch {
 	case err == nil && stop:
 		merr := j.setMark()
+		what := "the server is not marked as in maintenance"
+		if _, found, _ := j.Store.Mark(j.name); found {
+			what = "the server is in maintenance, but its mark was not changed"
+		}
 		return j.move(PhaseDone, func(r *Record) {
 			if merr != nil {
-				r.Note = also(r.Note, "the server is not marked as in maintenance: "+merr.Error())
+				r.Unmarked = true
+				r.Note = also(r.Note, what+": "+merr.Error())
 			}
 		}), nil
 	case err == nil:
@@ -382,6 +388,13 @@ func (j *job) start(ctx context.Context) (Phase, error) {
 		err = fmt.Errorf("the server is %s after the start", state)
 		if merr != nil {
 			err = fmt.Errorf("%w: %w", err, merr)
+		}
+	}
+	if err != nil {
+		// A shutdown of the host ends the start of the server and this job, in any order. Then the start did not
+		// fail, and the watchdog deals with the record after the boot.
+		if j.sleep(ctx, shutdownGrace); ctx.Err() != nil {
+			return "", ctx.Err()
 		}
 	}
 	r := j.record()

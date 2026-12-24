@@ -37,7 +37,11 @@ func (e *env) unit(name, state, id string) {
 
 func TestLaunchPassesTheRequestToTheLauncher(t *testing.T) {
 	e := asked(t)
-	e.write("systemd-run", "#!/bin/sh\necho \"$@\" > "+e.dir+"/args\n")
+	e.write("systemd-run", `#!/bin/sh
+echo "$@" > `+e.dir+`/args
+while [ "$1" != job ]; do shift; done
+echo "{\"id\":\"$3\",\"phase\":\"done\"}" > `+e.store.Dir+`/jobs/$2.json
+`)
 	require.NoError(t, os.Chmod(filepath.Join(e.dir, "systemd-run"), 0o755))
 	e.c.launcher.SystemdRun = filepath.Join(e.dir, "systemd-run")
 	r := jobs.Request{Instance: "x", Kind: jobs.KindStop, Reason: jobs.ReasonManual, Actor: "mara", Timeline: jobs.Timeline{Text: "${HOME}"}}

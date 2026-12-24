@@ -58,6 +58,12 @@ ends and the job goes on. After Ctrl-C, dzo prints the command that ends the job
 of the last job is ``<paths.db>/jobs/<name>.log``. If a job ends before it begins its work, look at
 ``journalctl --user -u dzo-job@<name>``.
 
+**A job needs its record.** dzo writes the state of the job to ``<paths.db>/jobs/<name>.json``. If dzo cannot write the
+first one, for example because the disk is full, the job ends at once and does nothing to the server. The command and
+the API say that the job ended before it began. ``dzo stop`` then stops the server without a job, see
+:ref:`maintenance <maintenance>`. To start a server on a full disk, use ``dzo instance start <name>``. If the disk gets
+full later, the job goes on to its end.
+
 **One job for each server.** While a job runs, dzo refuses a second restart or start of that server. The error
 says what runs and who started it. A scheduled restart does not wait: dzo skips it. ``dzo instance start | stop |
 restart | remove``, ``dzo restore``, ``dzo wipe``, ``dzo mission reinit`` and ``dzo rcon rotate --restart`` also refuse
@@ -74,13 +80,16 @@ waits until this is done. If there is no countdown, the command says so and exit
 can cancel until dzo stops the server. This includes the time after the kick. When dzo stops the server, it is too
 late to cancel. If you press Ctrl-C after dzo sent the
 cancel, the cancel still applies. If dzo cannot unlock the server, the
-command prints a warning with the RCon command that does it.
+command prints a warning with the RCon command that does it, and Discord gets an alert.
 
 After a cancelled countdown, the update check starts no restart for that server until a restart job or a start
 job is done. The same is true after an update restart that failed. See :doc:`mods-and-updates`.
 
 **After a crash of the job,** systemd starts it again. The job goes on with the time that is left, and does not take
 a finished snapshot again.
+
+**Alerts.** Discord gets an alert if a job fails. It also gets one if a cancelled job cannot unlock the server, and if
+a stop cannot write the :ref:`maintenance <maintenance>` mark: then the next scheduled restart starts the server.
 
 **Every restart job and every start job installs the mod updates that wait.** The reason, the time of
 day and ``updates.policy`` make no difference. A new server build always needs ``dzo instance upgrade``. See
@@ -118,6 +127,10 @@ times. Then ``dzo watchdog`` looks after the server. ``dzo-watchdog.timer`` runs
 
 While the server starts or stops, or while systemd is about to start it, the watchdog waits and looks again one minute
 later.
+
+A shutdown of the host while a job starts the server does not make the job ``failed``. A job waits five seconds after a
+start that did not work. If the host shuts down in this time, the job is ``interrupted``, and the watchdog looks at the
+server after the boot.
 
 If the disk is full, dzo cannot write the result of the job. Then the watchdog unlocks or starts the server only in the
 first five minutes after the last change of the job. After that it only writes the problem to its journal.
@@ -295,7 +308,8 @@ A server that ``dzo stop`` stopped is in maintenance. dzo writes a mark for it,
 ``<paths.db>/maintenance/<name>.json``, with the time and the person.
 
 * The scheduled restarts skip the server. The log of the restart service says ``<name> is in maintenance,
-  skipped``.
+  skipped``. If the maintenance begins right after this check, the restart job sees the mark and ends without
+  doing anything.
 * The update check starts no restart for the server. Downloads of new mod versions go on.
 * systemd does not start the server while the mark is there, also not after a reboot of the host. For this,
   ``dzo units sync`` writes the file ``dzo-<name>.service.d/10-dzo-maintenance.conf`` for every server, with the
@@ -324,7 +338,7 @@ start it.
 In two cases ``dzo stop`` stops the server directly through systemd, without a job:
 
 * ``config.yaml`` does not load, and you gave no countdown option. With ``--all`` or a countdown option the command fails.
-* The job cannot start, for example because ``paths.db`` is not writable or ``systemd-run`` fails. This also applies
+* The job cannot begin, for example because ``paths.db`` is not writable or ``systemd-run`` fails. This also applies
   to each server of ``--all``.
 
 Then the server stops at once, also if you asked for a countdown. dzo prints a warning with the reason. The server is

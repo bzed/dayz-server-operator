@@ -27,6 +27,8 @@ const (
 	takeOverWait = 45 * time.Second
 	// settleWait is how long a launch waits for a job that is just beginning or ending.
 	settleWait = 10 * time.Second
+	// beginWait is how long a launch waits until the process that systemd started has begun its job.
+	beginWait = 10 * time.Second
 	// takeOverPoll is how often it looks.
 	takeOverPoll = 250 * time.Millisecond
 	// defaultTimeout bounds one call of systemd.
@@ -108,7 +110,7 @@ func UnitName(name string) string { return "dzo-job@" + name + ".service" }
 // Launch starts a job under a new id, which it returns. If a job runs already, that is a *BusyError,
 // but a stop takes the running job over unless the server is stopping for good already. A bad request is an
 // *InvalidError. After an *UnknownError the job may still begin. No error means
-// that systemd started the process of the job, or that the running job became the stop.
+// that the job has begun or is about to, or that the running job became the stop.
 //
 // It takes the lock of the record; do not hold it.
 func (l Launcher) Launch(ctx context.Context, r Request) (id string, err error) {
@@ -137,7 +139,7 @@ func (l Launcher) launch(ctx context.Context, r Request) error {
 	for range maxLaunches {
 		err := l.run(ctx, r.Instance, r.ID)
 		if err == nil {
-			return nil
+			return l.awaitBegin(ctx, r)
 		}
 		if first == nil {
 			first = err
@@ -159,6 +161,20 @@ func (l Launcher) launch(ctx context.Context, r Request) error {
 		return because(busy, first)
 	}
 	return first
+}
+
+// awaitBegin waits until the process of a job has saved its first record. One that cannot do that ends, and
+// has done nothing. A process that takes its time is no error, nor is an end of ctx: the job goes on.
+func (l Launcher) awaitBegin(ctx context.Context, r Request) error {
+	for since := l.now(); !l.begun(r) && ctx.Err() == nil && l.now().Sub(since) < beginWait; l.sleep(ctx, takeOverPoll) {
+		if up, _, err := l.unit(ctx, r.Instance); err != nil || up {
+			continue
+		}
+		if !l.begun(r) { // it may have begun and ended since the last look
+			return fmt.Errorf("jobs: the job of %s ended before it began, see journalctl --user -u %s", r.Instance, UnitName(r.Instance))
+		}
+	}
+	return nil
 }
 
 // because adds why systemd-run failed, unless err names the job that is in the way.

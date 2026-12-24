@@ -287,6 +287,54 @@ func TestAHangingSystemdDoesNotBlock(t *testing.T) {
 	require.Error(t, err)
 }
 
+// systemd has started the process. That is no job yet.
+func TestLaunchWaitsUntilTheJobBegins(t *testing.T) {
+	begins := func(f *fakeSystemd, phase jobs.Phase) func() {
+		return func() {
+			r, err := f.store.TakeRequest(f.unitID())
+			require.NoError(t, err)
+			f.became(r, phase)
+		}
+	}
+	for _, kind := range []jobs.Kind{jobs.KindRestart, jobs.KindStop, jobs.KindStart} {
+		f := newSystemd(t, newStore(t))
+		f.sleep = []func(){nil, begins(f, jobs.PhaseAnnouncing)}
+		id, err := f.l.Launch(t.Context(), ask(kind))
+		require.NoError(t, err)
+		rec, _, err := f.store.Load("x")
+		require.NoError(t, err)
+		assert.Equal(t, id, rec.ID, "it has begun")
+
+		f = newSystemd(t, newStore(t)) // it is over already
+		f.sleep = []func(){func() { begins(f, jobs.PhaseDone)(); f.unitDown() }}
+		_, err = f.l.Launch(t.Context(), ask(kind))
+		require.NoError(t, err)
+
+		f = newSystemd(t, newStore(t)) // its record was not saved
+		f.sleep = []func(){nil, f.unitDown}
+		id, err = f.l.Launch(t.Context(), ask(kind))
+		require.ErrorContains(t, err, "the job of x ended before it began, see journalctl --user -u dzo-job@x.service")
+		assert.Empty(t, id)
+		assert.Empty(t, f.requests())
+		require.NotErrorAs(t, err, new(*jobs.BusyError))
+		require.NotErrorAs(t, err, new(*jobs.UnknownError))
+
+		f = newSystemd(t, newStore(t)) // a host that has much to do, or systemd does not answer
+		if kind == jobs.KindStop {
+			f.put("broken", "")
+		}
+		_, err = f.l.Launch(t.Context(), ask(kind))
+		require.NoError(t, err)
+		assert.Equal(t, 10*time.Second, f.clk.Now().Sub(at))
+		assert.Len(t, f.requests(), 1, "it is still for the job")
+	}
+	f := newSystemd(t, newStore(t))
+	ctx, cancel := context.WithCancel(t.Context())
+	f.sleep = []func(){cancel}
+	_, err := f.l.Launch(ctx, ask(jobs.KindRestart))
+	require.NoError(t, err, "the job goes on")
+}
+
 func TestALaunchThatFailedAfterTheJobBeganIsNoFailure(t *testing.T) {
 	f := newSystemd(t, newStore(t))
 	f.running(jobs.KindRestart, jobs.PhaseDone)

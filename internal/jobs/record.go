@@ -170,7 +170,9 @@ type Record struct {
 	Points    []string `json:"points,omitempty"` // finished snapshot and hook points
 	Installed []string `json:"installed,omitempty"`
 	// StopFailed means that the server may still run, locked by the countdown.
-	StopFailed bool      `json:"stop_failed,omitempty"`
+	StopFailed bool `json:"stop_failed,omitempty"`
+	// Unmarked means that a stop could not write the maintenance mark. The note says why.
+	Unmarked   bool      `json:"unmarked,omitempty"`
 	Note       string    `json:"note,omitempty"`
 	Error      string    `json:"error,omitempty"`
 	EndedBy    string    `json:"ended_by,omitempty"`
