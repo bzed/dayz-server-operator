@@ -657,7 +657,9 @@ Keys:
 ``name``
    The name of the instance; required, and it must be the name of the directory
    ``instances/<name>/``. It is the name in every command, the unit names
-   (``dzo-<name>.service``) and the directory below ``paths.instances``.
+   (``dzo-<name>.service``) and the directory below ``paths.instances``. A name must not
+   start with ``job@``: dzo uses the units ``dzo-job@<name>.service`` for its own jobs. The
+   site does not load with such a name.
 
 ``product``
    Which server build family the instance runs. The exact build is chosen with

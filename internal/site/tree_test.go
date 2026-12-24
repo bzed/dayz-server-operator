@@ -72,6 +72,7 @@ func TestLoadTreeErrors(t *testing.T) {
 		{"local mod rel path", map[string]string{"site.yaml": "local_mods: {x: {path: rel}}\n"}, "absolute"},
 		{"bad preset", map[string]string{"integrations/maps/v.yaml": "gitt: x\n"}, "gitt"},
 		{"name mismatch", map[string]string{"instances/b/instance.yaml": goodInstance}, "does not match directory"},
+		{"name of a job unit", map[string]string{"instances/job@x/instance.yaml": strings.Replace(goodInstance, "name: a", "name: job@x", 1)}, "must not start with \"job@\""},
 		{"invalid instance", map[string]string{"instances/a/instance.yaml": "name: a\n"}, "product is required"},
 		{"bad instance yaml", map[string]string{"instances/a/instance.yaml": "name: [\n"}, "parse"},
 	}

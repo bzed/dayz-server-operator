@@ -793,6 +793,64 @@ func TestTheStateIsReadAgainAfterTheTurn(t *testing.T) {
 	assert.Empty(t, b.did(), "nothing is installed below a running server")
 }
 
+// A job whose process and unit are gone leaves an unfinished record, and maybe a locked server.
+func TestAJobAfterADeadOne(t *testing.T) {
+	dead := func(b *bench, phase jobs.Phase) string {
+		r := jobs.Record{Request: jobs.Request{ID: jobs.NewID(), Instance: "x", Kind: jobs.KindRestart, Reason: jobs.ReasonScheduled}, Phase: phase, Points: []string{"snapshot"}}
+		require.NoError(t, b.store.Save(r))
+		return r.ID
+	}
+	b := newBench(t)
+	id := dead(b, jobs.PhaseLocked)
+	r := b.run(b.ask(jobs.KindStart, nil))
+	assert.Equal(t, "was already running", r.Note)
+	assert.Equal(t, "#unlock", b.said())
+	h := b.history()
+	require.Len(t, h, 1)
+	assert.Equal(t, id, h[0].ID)
+	assert.Equal(t, jobs.PhaseInterrupted, h[0].Result)
+	assert.Contains(t, h[0].Error, "in the phase locked")
+
+	b = newBench(t)
+	dead(b, jobs.PhaseKicked)
+	b.runner.Steps.Check = func(context.Context) error { return errBoom }
+	r = b.run(b.ask(jobs.KindRestart, func(r *jobs.Request) { r.Check = true }))
+	assert.Equal(t, jobs.PhaseFailed, r.Phase)
+	assert.Equal(t, "#unlock", b.said())
+
+	b = newBench(t)
+	b.setState("inactive")
+	dead(b, jobs.PhaseDeploying)
+	r = b.run(b.ask(jobs.KindStart, nil))
+	assert.Equal(t, jobs.PhaseDone, r.Phase)
+	assert.Empty(t, r.Points, "every point is done again")
+	assert.Equal(t, []string{"down", "start"}, b.did())
+	assert.Empty(t, b.said())
+	assert.Len(t, b.history(), 2)
+
+	b = newBench(t)
+	dead(b, jobs.PhaseDone)
+	b.run(b.ask(jobs.KindStart, nil))
+	assert.Empty(t, b.said(), "that one ended well")
+	assert.Empty(t, b.history())
+}
+
+func TestAStateThatHangsIsUnknown(t *testing.T) {
+	b := newBench(t)
+	b.runner.StateTimeout = 10 * time.Millisecond
+	b.runner.Server = hangingServer{fakeServer{b}}
+	r := b.run(b.ask(jobs.KindStart, nil))
+	assert.Equal(t, jobs.PhaseFailed, r.Phase)
+	assert.Contains(t, r.Error, "the state of the server is unknown")
+}
+
+type hangingServer struct{ fakeServer }
+
+func (hangingServer) State(ctx context.Context, _ string) (string, error) {
+	<-ctx.Done()
+	return "", ctx.Err()
+}
+
 func TestUnwritableStoreStillRestarts(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root writes everywhere")

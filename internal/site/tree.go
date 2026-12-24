@@ -143,6 +143,11 @@ func LoadTree(dir string) (*Tree, error) {
 			errs = append(errs, fmt.Errorf("%s: name %q does not match directory %q", path, inst.Name, dirName))
 			continue
 		}
+		if strings.HasPrefix(inst.Name, "job@") {
+			// Its unit would be dzo-job@<name>.service, the job of another server.
+			errs = append(errs, fmt.Errorf("%s: name %q must not start with \"job@\"", path, inst.Name))
+			continue
+		}
 		if err := inst.Validate(); err != nil {
 			errs = append(errs, err)
 			continue

@@ -50,6 +50,12 @@ func (j *job) up(ctx context.Context) bool {
 func isUp(state string) bool { return state == "active" || state == "reloading" }
 
 func (j *job) state(ctx context.Context) (string, error) {
+	timeout := j.StateTimeout
+	if timeout <= 0 {
+		timeout = defaultStateTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	state, err := j.Server.State(ctx, j.name)
 	if err != nil {
 		j.log("the state of the server is unknown: %v", err)

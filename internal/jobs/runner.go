@@ -25,6 +25,8 @@ const (
 	unlockTimeout = 20 * time.Second
 	// defaultStopWait is the StopWait of a Runner without one.
 	defaultStopWait = 5 * time.Minute
+	// defaultStateTimeout is the StateTimeout of a Runner without one.
+	defaultStateTimeout = 15 * time.Second
 )
 
 // Server starts and stops the unit of a server; instance.Lifecycle is one.
@@ -59,7 +61,10 @@ type Runner struct {
 	// StopWait is how long a start waits for a server that is just stopping, 0 means five minutes. It
 	// has to be longer than systemd waits before it kills the server.
 	StopWait time.Duration
-	Now      func() time.Time
+	// StateTimeout bounds one call of Server.State, 0 means 15 seconds. Some are made under the lock of
+	// the record, which everybody waits for who talks to the job.
+	StateTimeout time.Duration
+	Now          func() time.Time
 	// Sleep waits for d or until ctx ends.
 	Sleep func(ctx context.Context, d time.Duration)
 	// Event sends a notification; the caller adds its targets.
@@ -79,6 +84,9 @@ func (r Runner) Run(ctx context.Context, name, id string) (Record, error) {
 	}
 	defer j.sending.Wait()
 	defer j.endTurn()
+	if j.leftLocked && j.up(ctx) {
+		_ = j.unlock(ctx) // logged; the countdown of this job locks it again
+	}
 	for {
 		var next Phase
 		var err error
@@ -111,9 +119,11 @@ type job struct {
 	Runner
 	name string
 
-	told    bool           // the players were told about the countdown
-	turn    func()         // gives the start lock back, nil without it
-	sending sync.WaitGroup // the notification that the restart began, beside the job
+	told bool // the players were told about the countdown
+	// leftLocked means that a dead job before this one may have left the server locked.
+	leftLocked bool
+	turn       func()         // gives the start lock back, nil without it
+	sending    sync.WaitGroup // the notification that the restart began, beside the job
 
 	mu    sync.Mutex // guards rec and the order of its writes: Down records its points beside the loop
 	rec   Record
@@ -147,15 +157,18 @@ func (j *job) open(ctx context.Context, id string) error {
 	if err != nil {
 		j.log("the last record is not readable, it is replaced: %v", err)
 	}
-	return j.begin(ctx, req)
+	return j.begin(ctx, req, rec)
 }
 
 // begin starts the job of a request. The request goes away after the record is there, so that a crash
-// in between loses nothing.
-func (j *job) begin(ctx context.Context, req Request) error {
+// in between loses nothing. last is the record that it replaces.
+func (j *job) begin(ctx context.Context, req Request, last Record) error {
 	if err := req.validate(j.name); err != nil {
 		_, _ = j.Store.TakeRequest(req.ID) // it never gets better
 		return err
+	}
+	if last.ID != "" && !last.Final() {
+		j.interrupted(last)
 	}
 	rec := Record{Request: req, LaunchID: req.ID, Began: j.now(), BootID: j.BootID}
 	var next Phase
@@ -178,6 +191,16 @@ func (j *job) begin(ctx context.Context, req Request) error {
 		}
 	}
 	return nil
+}
+
+// interrupted ends a job that has no unit any more, before the watchdog came to it: its record is about
+// to be replaced.
+func (j *job) interrupted(last Record) {
+	j.log("the last job, a %s, ended in the phase %s", last.Kind, last.Phase)
+	j.leftLocked = last.Phase != PhaseChecking
+	last.Error = also(last.Error, fmt.Sprintf("it ended in the phase %s", last.Phase))
+	last.Phase = PhaseInterrupted
+	j.addHistory(last)
 }
 
 // resume goes on with the record of a process that died.
@@ -383,6 +406,11 @@ func (j *job) sleep(ctx context.Context, d time.Duration) {
 		j.Sleep(ctx, d)
 		return
 	}
+	sleep(ctx, d)
+}
+
+// sleep waits for d or until ctx ends.
+func sleep(ctx context.Context, d time.Duration) {
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {

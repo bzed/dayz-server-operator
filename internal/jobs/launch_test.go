@@ -1,0 +1,626 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package jobs_test
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/bzed/dayz-server-operator/internal/instance"
+	"github.com/bzed/dayz-server-operator/internal/jobs"
+)
+
+// fakeSystemd is a systemd-run and a systemctl that know one unit: it is there while the directory
+// "unit" exists. A file "fail" makes systemd-run fail with its content, "broken" makes systemctl fail.
+type fakeSystemd struct {
+	t     *testing.T
+	dir   string
+	store jobs.Store
+	clk   *fakeClock
+	l     jobs.Launcher
+
+	mu    sync.Mutex
+	sleep []func() // what happens in the next sleeps of the launcher
+}
+
+const systemdRunScript = `#!/bin/sh
+printf '%s\n' "$@" > DIR/args
+echo run >> DIR/runs
+if [ -e DIR/fail ]; then cat DIR/fail >&2; exit 1; fi
+if ! mkdir DIR/unit 2>/dev/null; then echo "Unit was already loaded." >&2; exit 1; fi
+for id do :; done
+echo "$id" > DIR/unit/id.new
+mv DIR/unit/id.new DIR/unit/id
+`
+
+const systemctlScript = `#!/bin/sh
+printf '%s\n' "$@" > DIR/ctl-args
+if [ -e DIR/broken ]; then echo "Failed to connect to bus" >&2; exit 1; fi
+state=inactive
+if [ -d DIR/unit ]; then state=activating; fi
+printf 'Id=dzo-job@x.service\nLoadState=loaded\nActiveState=%s\n' "$state"
+`
+
+func newSystemd(t *testing.T, s jobs.Store) *fakeSystemd {
+	t.Helper()
+	f := &fakeSystemd{t: t, dir: t.TempDir(), store: s, clk: &fakeClock{t: at}}
+	script := func(name, text string) string {
+		p := filepath.Join(f.dir, name)
+		require.NoError(t, os.WriteFile(p, []byte(strings.ReplaceAll(text, "DIR", f.dir)), 0o755))
+		return p
+	}
+	f.l = jobs.Launcher{
+		Store: s, LC: instance.Lifecycle{Command: script("systemctl", systemctlScript), UserMode: true},
+		SystemdRun: script("systemd-run", systemdRunScript), Bin: "/usr/bin/dzo", Now: f.clk.Now,
+		Sleep: func(ctx context.Context, d time.Duration) {
+			f.mu.Lock()
+			var next func()
+			if len(f.sleep) > 0 {
+				next, f.sleep = f.sleep[0], f.sleep[1:]
+			}
+			f.mu.Unlock()
+			if next != nil {
+				next()
+			}
+			f.clk.Sleep(ctx, d)
+		},
+	}
+	return f
+}
+
+func (f *fakeSystemd) put(name, text string) {
+	require.NoError(f.t, os.WriteFile(filepath.Join(f.dir, name), []byte(text), 0o600))
+}
+
+func (f *fakeSystemd) lines(name string) []string {
+	data, err := os.ReadFile(filepath.Join(f.dir, name))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	require.NoError(f.t, err)
+	return strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+}
+
+func (f *fakeSystemd) unitUp() {
+	require.NoError(f.t, os.MkdirAll(filepath.Join(f.dir, "unit"), 0o750))
+}
+func (f *fakeSystemd) unitDown() { require.NoError(f.t, os.RemoveAll(filepath.Join(f.dir, "unit"))) }
+
+// running is a job of the unit in a phase.
+func (f *fakeSystemd) running(kind jobs.Kind, phase jobs.Phase) jobs.Record {
+	f.unitUp()
+	r := jobs.Record{Request: ask(kind), Phase: phase}
+	r.ID = jobs.NewID()
+	r.Actor = ""
+	r.Reason = jobs.ReasonScheduled
+	require.NoError(f.t, f.store.Save(r))
+	return r
+}
+
+// became makes the record that of the request, as after a takeover.
+func (f *fakeSystemd) became(r jobs.Request, phase jobs.Phase) {
+	require.NoError(f.t, f.store.Save(jobs.Record{Request: r, Phase: phase}))
+}
+
+func (f *fakeSystemd) requests() []os.DirEntry {
+	e, err := os.ReadDir(filepath.Join(f.store.Dir, "jobs", "requests"))
+	if !errors.Is(err, os.ErrNotExist) {
+		require.NoError(f.t, err)
+	}
+	return e
+}
+
+func (f *fakeSystemd) noControl() {
+	f.t.Helper()
+	assert.NoFileExists(f.t, filepath.Join(f.store.Dir, "jobs", "x.control"))
+}
+
+func ask(kind jobs.Kind) jobs.Request {
+	return jobs.Request{
+		Instance: "x", Kind: kind, Reason: jobs.ReasonManual, Actor: "anna",
+		Timeline: jobs.Timeline{Minutes: 4, Lock: 2, Kick: 1},
+	}
+}
+
+func TestLaunchArguments(t *testing.T) {
+	f := newSystemd(t, newStore(t))
+	want := func(id string, more ...string) []string {
+		return append([]string{
+			"--user", "--quiet", "--collect", "--unit=dzo-job@x.service", "-p", "Type=exec", "-p", "Restart=on-failure",
+			"-p", "RestartPreventExitStatus=1", "-p", "RestartSec=2", "-p", "StartLimitIntervalSec=600",
+			"-p", "StartLimitBurst=5", "-p", "KillMode=mixed", "-p", "TimeoutStopSec=90",
+			"--setenv=" + instance.ServicePathEnv, "--", "/usr/bin/dzo", "instance", "job", "x", id,
+		}, more...)
+	}
+	id, err := f.l.Launch(t.Context(), ask(jobs.KindRestart))
+	require.NoError(t, err)
+	assert.Regexp(t, "^[0-9a-f]{16}$", id)
+	assert.Equal(t, want(id), f.lines("args"))
+	r, err := f.store.PeekRequest(id)
+	require.NoError(t, err)
+	assert.Equal(t, id, r.ID)
+	assert.True(t, at.Equal(r.Created))
+
+	f.unitDown()
+	f.l.ConfigPath = "/etc/dzo/config.yaml"
+	id, err = f.l.Launch(t.Context(), ask(jobs.KindRestart))
+	require.NoError(t, err)
+	assert.Equal(t, want(id), f.lines("args"), "the default is not passed")
+
+	f.unitDown()
+	t.Chdir(f.dir)
+	f.l.ConfigPath = "my.yaml"
+	id, err = f.l.Launch(t.Context(), ask(jobs.KindRestart))
+	require.NoError(t, err)
+	assert.Equal(t, want(id, "--config", filepath.Join(f.dir, "my.yaml")), f.lines("args"), "the unit has another working directory")
+}
+
+func TestTextNeverReachesTheCommandLine(t *testing.T) {
+	f := newSystemd(t, newStore(t))
+	r := ask(jobs.KindRestart)
+	r.Text = `${HOME} %n <b>"`
+	id, err := f.l.Launch(t.Context(), r)
+	require.NoError(t, err)
+	for _, part := range []string{"HOME", "%n", "<b>"} {
+		assert.NotContains(t, strings.Join(f.lines("args"), "\n"), part)
+	}
+	saved, err := f.store.PeekRequest(id)
+	require.NoError(t, err)
+	assert.Equal(t, r.Text, saved.Text)
+	fi, err := os.Stat(filepath.Join(f.store.Dir, "jobs", "requests", id+".json"))
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
+}
+
+func TestLaunchRefusesABadRequest(t *testing.T) {
+	f := newSystemd(t, newStore(t))
+	for _, change := range []func(r *jobs.Request){
+		func(r *jobs.Request) { r.Lock = 9 },
+		func(r *jobs.Request) { r.Text = "a\nb" },
+		func(r *jobs.Request) { r.Kind = "reboot" },
+		func(r *jobs.Request) { r.Instance = "../x" },
+	} {
+		r := ask(jobs.KindRestart)
+		change(&r)
+		_, err := f.l.Launch(t.Context(), r)
+		require.Error(t, err)
+	}
+	assert.Empty(t, f.lines("runs"))
+	assert.Empty(t, f.requests())
+}
+
+func TestSecondLaunchIsBusy(t *testing.T) {
+	f := newSystemd(t, newStore(t))
+	running := f.running(jobs.KindRestart, jobs.PhaseAnnouncing)
+	_, err := f.l.Launch(t.Context(), ask(jobs.KindRestart))
+	var busy *jobs.BusyError
+	require.ErrorAs(t, err, &busy)
+	assert.Equal(t, running.ID, busy.Record.ID)
+	assert.Equal(t, "a restart of x is running (announcing, scheduled)", err.Error())
+	assert.Equal(t, []string{"--user", "show", "dzo-job@x.service"}, append(f.lines("ctl-args")[:2:2], f.lines("ctl-args")[5]))
+	assert.Empty(t, f.requests())
+	f.noControl()
+
+	busy.Record.Actor, busy.Record.Reason = "anna", jobs.ReasonManual
+	assert.Equal(t, "a restart of x is running (announcing, manual by anna)", busy.Error())
+}
+
+func TestLaunchFailureIsNotBusy(t *testing.T) {
+	for _, kind := range []jobs.Kind{jobs.KindRestart, jobs.KindStop} {
+		f := newSystemd(t, newStore(t))
+		f.running(jobs.KindRestart, jobs.PhaseAnnouncing)
+		f.unitDown() // the record of a dead job is no running job
+		f.put("fail", "Failed to start transient service unit: no space")
+		_, err := f.l.Launch(t.Context(), ask(kind))
+		require.ErrorContains(t, err, "no space")
+		var busy *jobs.BusyError
+		require.NotErrorAs(t, err, &busy)
+		assert.Len(t, f.lines("runs"), 3)
+		assert.Empty(t, f.requests())
+		f.noControl()
+	}
+}
+
+func TestLaunchWithAnUnknownStateIsAnError(t *testing.T) {
+	f := newSystemd(t, newStore(t))
+	f.running(jobs.KindRestart, jobs.PhaseAnnouncing)
+	f.put("broken", "")
+	for _, kind := range []jobs.Kind{jobs.KindRestart, jobs.KindStop} {
+		_, err := f.l.Launch(t.Context(), ask(kind))
+		require.ErrorContains(t, err, "Failed to connect to bus")
+		require.ErrorContains(t, err, "already loaded")
+	}
+	busy, err := f.l.Busy(t.Context(), "x")
+	require.Error(t, err, "not free")
+	assert.Nil(t, busy)
+	_, err = f.l.Cancel(t.Context(), "x", "", "bob")
+	require.ErrorContains(t, err, "Failed to connect to bus")
+	assert.Empty(t, f.requests())
+	f.noControl()
+}
+
+func TestAHangingSystemdDoesNotBlock(t *testing.T) {
+	f := newSystemd(t, newStore(t))
+	hang := filepath.Join(f.dir, "hang")
+	require.NoError(t, os.WriteFile(hang, []byte("#!/bin/sh\necho run >> "+f.dir+"/runs\nexec sleep 60\n"), 0o755))
+	f.l.Timeout = 50 * time.Millisecond
+	f.l.SystemdRun = hang
+	_, err := f.l.Launch(t.Context(), ask(jobs.KindStop))
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Empty(t, f.requests(), "a job that systemd starts later finds nothing to do")
+	assert.Len(t, f.lines("runs"), 1, "it is not tried again")
+
+	f.l.LC.Command = hang
+	_, err = f.l.Busy(t.Context(), "x")
+	require.Error(t, err)
+}
+
+func TestALaunchThatFailedAfterTheJobBeganIsNoFailure(t *testing.T) {
+	f := newSystemd(t, newStore(t))
+	f.running(jobs.KindRestart, jobs.PhaseDone)
+	f.mu.Lock()
+	f.sleep = append(f.sleep, func() { // the job reads its request while the launcher looks
+		e := f.requests()
+		require.Len(t, e, 1)
+		r, err := f.store.TakeRequest(strings.TrimSuffix(e[0].Name(), ".json"))
+		require.NoError(t, err)
+		f.became(r, jobs.PhaseAnnouncing)
+	})
+	f.mu.Unlock()
+	id, err := f.l.Launch(t.Context(), ask(jobs.KindRestart))
+	require.NoError(t, err)
+	r, _, err := f.store.Load("x")
+	require.NoError(t, err)
+	assert.Equal(t, r.ID, id)
+}
+
+func TestLaunchWaitsForAJobThatIsEnding(t *testing.T) {
+	for _, kind := range []jobs.Kind{jobs.KindStart, jobs.KindStop} {
+		f := newSystemd(t, newStore(t))
+		f.running(jobs.KindRestart, jobs.PhaseDone)
+		f.sleep = []func(){nil, f.unitDown}
+		id, err := f.l.Launch(t.Context(), ask(kind))
+		require.NoError(t, err)
+		assert.Equal(t, []string{id}, f.lines("unit/id"))
+		f.noControl()
+
+		f = newSystemd(t, newStore(t))
+		f.running(jobs.KindRestart, jobs.PhaseDone)
+		_, err = f.l.Launch(t.Context(), ask(kind))
+		require.Error(t, err, "it never ends")
+		assert.Empty(t, f.requests())
+		if kind != jobs.KindStop {
+			assert.Equal(t, "a job of x is just beginning or ending", err.Error())
+			assert.Equal(t, 10*time.Second, f.clk.Now().Sub(at))
+		}
+	}
+}
+
+func TestStopTakesOverARunningJob(t *testing.T) {
+	for _, phase := range allPhases {
+		f := newSystemd(t, newStore(t))
+		running := f.running(jobs.KindRestart, phase)
+		stop := ask(jobs.KindStop)
+		stop.Text = "disk"
+		var offered jobs.Control
+		f.sleep = []func(){nil, func() {
+			c, ok := f.store.PeekControl("x", running.ID)
+			require.True(t, ok)
+			offered = c
+			f.became(*c.Stop, jobs.PhaseAnnouncing) // the control stays
+		}}
+		id, err := f.l.Launch(t.Context(), stop)
+		require.NoError(t, err)
+		assert.Equal(t, running.ID, offered.JobID)
+		assert.Equal(t, "anna", offered.By)
+		assert.Equal(t, id, offered.Stop.ID)
+		assert.Equal(t, "disk", offered.Stop.Text)
+		assert.Len(t, f.lines("runs"), 1)
+		assert.Empty(t, f.requests(), "nobody else takes it")
+	}
+}
+
+func TestStopWhenTheJobEndsMeanwhile(t *testing.T) {
+	f := newSystemd(t, newStore(t))
+	f.running(jobs.KindRestart, jobs.PhaseStarting)
+	f.sleep = []func(){nil, f.unitDown}
+	id, err := f.l.Launch(t.Context(), ask(jobs.KindStop))
+	require.NoError(t, err)
+	assert.Equal(t, []string{id}, f.lines("unit/id"))
+	assert.Len(t, f.lines("runs"), 2)
+	_, err = f.store.PeekRequest(id)
+	require.NoError(t, err)
+}
+
+func TestStopThatWasTakenAndDoneIsNotLaunchedAgain(t *testing.T) {
+	f := newSystemd(t, newStore(t))
+	running := f.running(jobs.KindRestart, jobs.PhaseStarting)
+	f.sleep = []func(){func() {
+		c, _ := f.store.PeekControl("x", running.ID)
+		f.became(*c.Stop, jobs.PhaseDone)
+		f.unitDown()
+	}}
+	_, err := f.l.Launch(t.Context(), ask(jobs.KindStop))
+	require.NoError(t, err)
+	assert.Len(t, f.lines("runs"), 1)
+}
+
+func TestStopDuringAStopThatIsUnderWay(t *testing.T) {
+	f := newSystemd(t, newStore(t))
+	running := f.running(jobs.KindStop, jobs.PhaseStopping)
+	_, err := f.l.Launch(t.Context(), ask(jobs.KindStop))
+	var busy *jobs.BusyError
+	require.ErrorAs(t, err, &busy)
+	assert.Equal(t, running.ID, busy.Record.ID)
+	f.noControl()
+	assert.Empty(t, f.requests())
+}
+
+func TestStopThatNobodyTakesIsWithdrawn(t *testing.T) {
+	f := newSystemd(t, newStore(t))
+	f.running(jobs.KindRestart, jobs.PhaseAnnouncing)
+	_, err := f.l.Launch(t.Context(), ask(jobs.KindStop))
+	var busy *jobs.BusyError
+	require.ErrorAs(t, err, &busy)
+	require.ErrorContains(t, err, "within 10s")
+	assert.Equal(t, 10*time.Second, f.clk.Now().Sub(at))
+	f.noControl()
+	assert.Empty(t, f.requests())
+
+	ctx, cancel := context.WithCancel(t.Context())
+	f.sleep = []func(){cancel}
+	_, err = f.l.Launch(ctx, ask(jobs.KindStop))
+	require.ErrorIs(t, err, context.Canceled)
+	f.noControl()
+	assert.Empty(t, f.requests())
+}
+
+func TestStopFollowsTheJobThatRunsNow(t *testing.T) {
+	f := newSystemd(t, newStore(t))
+	f.running(jobs.KindRestart, jobs.PhaseStarting)
+	var next jobs.Record
+	f.sleep = []func(){
+		func() { next = f.running(jobs.KindRestart, jobs.PhaseAnnouncing) }, // the first ended in between
+		func() {
+			c, ok := f.store.PeekControl("x", next.ID)
+			require.True(t, ok)
+			f.became(*c.Stop, jobs.PhaseAnnouncing)
+		},
+	}
+	_, err := f.l.Launch(t.Context(), ask(jobs.KindStop))
+	require.NoError(t, err)
+}
+
+func TestASecondStopWaitsForTheFirst(t *testing.T) {
+	f := newSystemd(t, newStore(t))
+	running := f.running(jobs.KindRestart, jobs.PhaseAnnouncing)
+	first := ask(jobs.KindStop)
+	first.ID = jobs.NewID()
+	require.NoError(t, f.store.PutControl("x", jobs.Control{JobID: running.ID, Stop: &first}))
+	f.sleep = []func(){
+		func() {
+			c, ok := f.store.PeekControl("x", running.ID)
+			require.True(t, ok)
+			assert.Equal(t, first.ID, c.Stop.ID, "it is not lost")
+			_, err := f.l.Cancel(t.Context(), "x", running.ID, "bob")
+			require.ErrorIs(t, err, jobs.ErrStaleJob, "a cancel does not replace it either")
+			_, err = f.l.Cancel(t.Context(), "x", "", "bob")
+			require.ErrorIs(t, err, jobs.ErrStaleJob)
+			f.became(first, jobs.PhaseAnnouncing)
+		},
+		func() {
+			c, ok := f.store.PeekControl("x", first.ID)
+			require.True(t, ok)
+			assert.NotEqual(t, first.ID, c.Stop.ID)
+			f.became(*c.Stop, jobs.PhaseAnnouncing)
+		},
+	}
+	_, err := f.l.Launch(t.Context(), ask(jobs.KindStop))
+	require.NoError(t, err)
+	assert.Empty(t, f.sleep)
+}
+
+// serve runs the jobs that systemd-run started, one at a time, until the test ends.
+func (f *fakeSystemd) serve(b *bench) {
+	ctx, cancel := context.WithCancel(f.t.Context())
+	var wg sync.WaitGroup
+	f.t.Cleanup(func() { cancel(); wg.Wait() })
+	wg.Go(func() {
+		tick := time.NewTicker(time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+			}
+			id, err := os.ReadFile(filepath.Join(f.dir, "unit", "id"))
+			if err != nil {
+				continue
+			}
+			_, _ = b.runner.Run(ctx, "x", strings.TrimSpace(string(id))) // the record says how it went
+			_ = os.RemoveAll(filepath.Join(f.dir, "unit"))
+		}
+	})
+}
+
+// gate lets the time of the jobs stand still until it is opened, so that no job ends before.
+func gate(b *bench) (open func()) {
+	c := make(chan struct{})
+	sleep := b.runner.Sleep
+	b.runner.Sleep = func(ctx context.Context, d time.Duration) {
+		select {
+		case <-c:
+		default:
+			d = 0
+		}
+		sleep(ctx, d)
+	}
+	return func() { close(c) }
+}
+
+func TestRestartAndStopAllAtOnce(t *testing.T) {
+	for range 10 {
+		s := newStore(t)
+		f, b := newSystemd(t, s), newBenchIn(t, s, "x")
+		f.l.Now, f.l.Sleep = nil, nil
+		open := gate(b)
+		f.serve(b)
+		var wg sync.WaitGroup
+		var stopID string
+		var restartErr, stopErr error
+		wg.Go(func() { _, restartErr = f.l.Launch(t.Context(), ask(jobs.KindRestart)) })
+		wg.Go(func() { stopID, stopErr = f.l.Launch(t.Context(), ask(jobs.KindStop)) })
+		wg.Wait()
+		open()
+		require.NoError(t, stopErr)
+		if restartErr != nil {
+			var busy *jobs.BusyError
+			require.ErrorAs(t, restartErr, &busy)
+		}
+		b.reaches(func(r jobs.Record) bool { return r.Final() })
+		r, _, err := s.Load("x")
+		require.NoError(t, err)
+		assert.Equal(t, stopID, r.ID)
+		assert.Equal(t, jobs.PhaseDone, r.Phase, r.Error)
+		assert.Equal(t, []string{"stop"}, b.did())
+		assert.Len(t, f.lines("runs"), 2)
+		assert.Empty(t, f.requests())
+	}
+}
+
+func TestTwoStopsAtOnceBothCount(t *testing.T) {
+	for range 5 {
+		s := newStore(t)
+		f, b := newSystemd(t, s), newBenchIn(t, s, "x")
+		f.l.Now, f.l.Sleep = nil, nil
+		open := gate(b)
+		f.serve(b)
+		_, err := f.l.Launch(t.Context(), ask(jobs.KindRestart))
+		require.NoError(t, err)
+		var wg sync.WaitGroup
+		ids, errs := make([]string, 2), make([]error, 2)
+		for i := range ids {
+			wg.Go(func() { ids[i], errs[i] = f.l.Launch(t.Context(), ask(jobs.KindStop)) })
+		}
+		wg.Wait()
+		open()
+		require.NoError(t, errors.Join(errs...))
+		b.reaches(func(r jobs.Record) bool { return r.Final() })
+		require.Eventually(t, func() bool { return len(b.history()) == 3 }, 10*time.Second, time.Millisecond)
+		h := b.history()
+		assert.ElementsMatch(t, ids, []string{h[0].ID, h[1].ID})
+		assert.Equal(t, jobs.PhaseDone, h[0].Result)
+		assert.Equal(t, jobs.PhaseCancelled, h[1].Result)
+		assert.Equal(t, jobs.KindRestart, h[2].Kind)
+	}
+}
+
+func TestCancel(t *testing.T) {
+	f := newSystemd(t, newStore(t))
+	_, err := f.l.Cancel(t.Context(), "x", "", "bob")
+	require.ErrorIs(t, err, jobs.ErrNoJob)
+	running := f.running(jobs.KindRestart, jobs.PhaseAnnouncing)
+	f.unitDown()
+	_, err = f.l.Cancel(t.Context(), "x", running.ID, "bob")
+	require.ErrorIs(t, err, jobs.ErrNoJob, "a dead job")
+
+	f.unitUp()
+	_, err = f.l.Cancel(t.Context(), "x", jobs.NewID(), "bob")
+	require.ErrorIs(t, err, jobs.ErrStaleJob)
+	f.noControl()
+
+	for _, phase := range allPhases {
+		for _, given := range []bool{true, false} {
+			running = f.running(jobs.KindRestart, phase)
+			id := ""
+			if given {
+				id = running.ID
+			}
+			r, err := f.l.Cancel(t.Context(), "x", id, "bob")
+			c, ok := f.store.TakeControl("x", running.ID)
+			if !running.CountingDown() {
+				require.ErrorIs(t, err, jobs.ErrTooLate, phase)
+				assert.False(t, ok)
+				continue
+			}
+			require.NoError(t, err)
+			assert.Equal(t, running.ID, r.ID)
+			assert.Equal(t, jobs.Control{JobID: running.ID, Cancel: true, By: "bob"}, c)
+		}
+	}
+}
+
+func TestCancelBetweenTwoJobs(t *testing.T) {
+	f := newSystemd(t, newStore(t))
+	last := f.running(jobs.KindRestart, jobs.PhaseDone)
+	_, err := f.l.Cancel(t.Context(), "x", last.ID, "bob")
+	require.ErrorIs(t, err, jobs.ErrTooLate)
+	_, err = f.l.Cancel(t.Context(), "x", "", "bob")
+	var busy *jobs.BusyError
+	require.ErrorAs(t, err, &busy, "it is not known which one")
+
+	f.unitDown()
+	id, err := f.l.Launch(t.Context(), ask(jobs.KindRestart))
+	require.NoError(t, err)
+	r, err := f.l.Cancel(t.Context(), "x", id, "bob") // its process has not read the request yet
+	require.NoError(t, err)
+	assert.Equal(t, id, r.ID)
+	c, ok := f.store.PeekControl("x", id)
+	require.True(t, ok)
+	assert.True(t, c.Cancel)
+}
+
+func TestCancelOfAStopThatHasTakenOver(t *testing.T) {
+	f := newSystemd(t, newStore(t))
+	running := f.running(jobs.KindRestart, jobs.PhaseAnnouncing)
+	stop := ask(jobs.KindStop)
+	stop.ID = jobs.NewID()
+	require.NoError(t, f.store.PutControl("x", jobs.Control{JobID: running.ID, Stop: &stop}))
+	f.became(stop, jobs.PhaseAnnouncing) // and its control is still there
+	_, err := f.l.Cancel(t.Context(), "x", stop.ID, "bob")
+	require.NoError(t, err)
+	c, ok := f.store.PeekControl("x", stop.ID)
+	require.True(t, ok)
+	assert.True(t, c.Cancel)
+}
+
+func TestRelaunch(t *testing.T) {
+	f := newSystemd(t, newStore(t))
+	r := f.running(jobs.KindStop, jobs.PhaseStopping)
+	r.LaunchID = jobs.NewID() // a restart, before the stop took over
+	require.NoError(t, f.store.Save(r))
+	f.unitDown()
+	unlock, err := f.store.Lock("x") // the watchdog holds it
+	require.NoError(t, err)
+	require.NoError(t, f.l.Relaunch(t.Context(), r))
+	unlock()
+	assert.Equal(t, []string{r.LaunchID}, f.lines("unit/id"))
+	assert.Empty(t, f.requests())
+
+	b := newBenchIn(t, f.store, "x")
+	assert.Equal(t, r.ID, b.run(r.LaunchID).ID, "the runner finds the record")
+
+	var busy *jobs.BusyError
+	require.ErrorAs(t, f.l.Relaunch(t.Context(), r), &busy)
+
+	f.unitDown()
+	r.LaunchID = "" // the record of an older job
+	require.NoError(t, f.l.Relaunch(t.Context(), r))
+	assert.Equal(t, []string{r.ID}, f.lines("unit/id"))
+	f.unitDown()
+	f.put("fail", "no space")
+	require.ErrorContains(t, f.l.Relaunch(t.Context(), r), "no space")
+	r.ID = "--help"
+	require.ErrorContains(t, f.l.Relaunch(t.Context(), r), "invalid job id")
+}
