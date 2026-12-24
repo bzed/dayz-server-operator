@@ -214,6 +214,26 @@ func TestControlForAnotherJobIsDropped(t *testing.T) {
 	assert.NoFileExists(t, filepath.Join(s.Dir, "jobs", "x.control"))
 }
 
+// A control must survive an error that has nothing to do with its content.
+func TestControlSurvivesAReadError(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every file")
+	}
+	s := newStore(t)
+	file := filepath.Join(s.Dir, "jobs", "x.control")
+	want := jobs.Control{JobID: "new", Cancel: true, By: "anna"}
+	require.NoError(t, s.PutControl("x", want))
+	require.NoError(t, os.Chmod(file, 0))
+	_, ok := s.TakeControl("x", "new")
+	assert.False(t, ok)
+	require.FileExists(t, file)
+
+	require.NoError(t, os.Chmod(file, 0o600))
+	got, ok := s.TakeControl("x", "new")
+	require.True(t, ok)
+	assert.Equal(t, want, got)
+}
+
 func TestLockExcludes(t *testing.T) {
 	s := newStore(t)
 	unlock, err := s.Lock("x")
@@ -315,4 +335,75 @@ func TestUnusableDirectoryErrors(t *testing.T) {
 	require.Error(t, s.Forget("x"))
 
 	require.Error(t, jobs.Store{}.Save(jobs.Record{Request: jobs.Request{Instance: "x"}}), "no directory")
+}
+
+func TestWithoutADirectoryNothingIsWritten(t *testing.T) {
+	wd := t.TempDir()
+	t.Chdir(wd)
+	var s jobs.Store
+	require.Error(t, s.Save(jobs.Record{Request: jobs.Request{Instance: "x"}}))
+	require.Error(t, s.Append("x", jobs.Entry{}))
+	require.Error(t, s.PutControl("x", jobs.Control{}))
+	require.Error(t, s.PutRequest(jobs.Request{ID: jobs.NewID(), Instance: "x"}))
+	_, err := s.Lock("x")
+	require.Error(t, err)
+	left, err := os.ReadDir(wd)
+	require.NoError(t, err)
+	assert.Empty(t, left)
+}
+
+func TestReadOnlyDirectory(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes everywhere")
+	}
+	s := newStore(t)
+	r := fullRecord()
+	require.NoError(t, s.Save(r))
+	require.NoError(t, s.PutRequest(r.Request))
+	require.NoError(t, s.PutControl("livonia", jobs.Control{JobID: r.ID}))
+	require.NoError(t, s.SetMark("livonia", jobs.Mark{By: "anna"}))
+	require.NoError(t, s.Append("livonia", jobs.Entry{ID: r.ID}))
+	readOnly(t, s)
+
+	got, found, err := s.Load("livonia")
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, r, got)
+	m, found, err := s.Mark("livonia")
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, "anna", m.By)
+	h, err := s.History("livonia", 0)
+	require.NoError(t, err)
+	assert.Len(t, h, 1)
+
+	require.Error(t, s.Save(r))
+	require.Error(t, s.PutRequest(r.Request))
+	_, err = s.TakeRequest(r.ID)
+	require.Error(t, err)
+	require.Error(t, s.PutControl("livonia", jobs.Control{}))
+	require.Error(t, s.SetMark("livonia", jobs.Mark{}))
+	require.Error(t, s.ClearMark("livonia"))
+	require.Error(t, s.Append("livonia", jobs.Entry{}))
+	require.Error(t, s.Forget("livonia"))
+}
+
+// readOnly takes the write permission from every directory of the store until the test ends.
+func readOnly(t *testing.T, s jobs.Store) {
+	t.Helper()
+	var dirs []string
+	require.NoError(t, filepath.WalkDir(s.Dir, func(path string, d fs.DirEntry, err error) error {
+		if err == nil && d.IsDir() {
+			dirs = append(dirs, path)
+		}
+		return err
+	}))
+	for _, dir := range dirs {
+		require.NoError(t, os.Chmod(dir, 0o500))
+	}
+	t.Cleanup(func() {
+		for _, dir := range dirs {
+			_ = os.Chmod(dir, 0o700) // so that the temporary directory can be removed
+		}
+	})
 }

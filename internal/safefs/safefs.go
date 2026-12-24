@@ -135,7 +135,18 @@ func writeFile(root *os.Root, name string, data []byte, perm os.FileMode, durabl
 	return nil
 }
 
-// syncDir makes a rename in dir durable.
+// RemoveSync removes name below root and syncs its directory, so that the file does not come back
+// after a power loss. A missing file is an error wrapping fs.ErrNotExist. After an error of the
+// directory sync the file is gone.
+func RemoveSync(root *os.Root, name string) error {
+	name = filepath.ToSlash(name)
+	if err := root.Remove(name); err != nil {
+		return fmt.Errorf("safefs: %w", err)
+	}
+	return syncDir(root, path.Dir(name))
+}
+
+// syncDir makes a change of the names in dir durable.
 func syncDir(root *os.Root, dir string) error {
 	d, err := root.Open(dir)
 	if err != nil {

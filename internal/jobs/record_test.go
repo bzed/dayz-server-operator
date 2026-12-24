@@ -32,6 +32,7 @@ func TestTimelineValidate(t *testing.T) {
 		{Text: strings.Repeat("ä", 201)},
 		{Text: "a\nb"},
 		{Text: "a\x00b"},
+		{Text: "a\xffb"},
 	} {
 		assert.Error(t, tl.Validate(), "%+v", tl)
 	}

@@ -127,3 +127,28 @@ func TestWriteFileSync(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, left)
 }
+
+// As for WriteFileSync, the fsync itself cannot be observed.
+func TestRemoveSync(t *testing.T) {
+	base := t.TempDir()
+	victim := filepath.Join(base, "victim")
+	require.NoError(t, os.WriteFile(victim, nil, 0o600))
+	tree := filepath.Join(base, "tree")
+	require.NoError(t, os.MkdirAll(filepath.Join(tree, "d"), 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(tree, "d", "file"), nil, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(tree, "top"), nil, 0o600))
+	require.NoError(t, os.Symlink(victim, filepath.Join(tree, "leaf")))
+	require.NoError(t, os.Symlink(base, filepath.Join(tree, "esc")))
+	root, err := os.OpenRoot(tree)
+	require.NoError(t, err)
+	defer func() { _ = root.Close() }()
+
+	for _, name := range []string{"d/file", "top", "leaf"} {
+		require.NoError(t, safefs.RemoveSync(root, name), name)
+		_, err := os.Lstat(filepath.Join(tree, name))
+		require.ErrorIs(t, err, os.ErrNotExist, name)
+		require.ErrorIs(t, safefs.RemoveSync(root, name), os.ErrNotExist, name)
+	}
+	require.Error(t, safefs.RemoveSync(root, "esc/victim"))
+	require.FileExists(t, victim)
+}

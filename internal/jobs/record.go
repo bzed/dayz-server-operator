@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Kind is what a job does.
@@ -69,7 +70,7 @@ type Timeline struct {
 }
 
 // Validate refuses a timeline unless 1440 >= minutes >= lock >= kick >= 0 and the text has at most
-// 400 bytes, none of them a control character.
+// 400 bytes of valid UTF-8 without a control character.
 func (t Timeline) Validate() error {
 	if t.Kick < 0 || t.Lock < t.Kick || t.Minutes < t.Lock || t.Minutes > maxMinutes {
 		return fmt.Errorf("jobs: need %d >= minutes >= lock >= kick >= 0, got minutes %d, lock %d, kick %d",
@@ -77,6 +78,9 @@ func (t Timeline) Validate() error {
 	}
 	if len(t.Text) > maxText {
 		return fmt.Errorf("jobs: the message has %d bytes, at most %d", len(t.Text), maxText)
+	}
+	if !utf8.ValidString(t.Text) {
+		return fmt.Errorf("jobs: the message is not valid UTF-8")
 	}
 	if strings.ContainsFunc(t.Text, unicode.IsControl) {
 		return fmt.Errorf("jobs: the message has a control character")

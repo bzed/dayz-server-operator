@@ -45,6 +45,12 @@ type Store struct {
 	Dir string // paths.db
 }
 
+// errNoDir is the error of a write with a Store without a Dir, which would go to the working directory.
+var errNoDir = errors.New("jobs: no directory")
+
+// errBroken marks a file that was read but has no usable content.
+var errBroken = errors.New("broken file")
+
 // checkName refuses a server name that is not one visible path element.
 func checkName(name string) error {
 	if name == "" || strings.HasPrefix(name, ".") || strings.ContainsAny(name, "/\\\x00\n") {
@@ -89,7 +95,7 @@ func (s Store) readJSON(rel string, v any) (found bool, err error) {
 		return false, err
 	}
 	if err := json.Unmarshal(data, v); err != nil {
-		return false, fmt.Errorf("jobs: %s: %w", rel, err)
+		return false, fmt.Errorf("jobs: %s: %w: %w", rel, errBroken, err)
 	}
 	return true, nil
 }
@@ -97,7 +103,7 @@ func (s Store) readJSON(rel string, v any) (found bool, err error) {
 // write replaces a file atomically and durably, mode 0600; missing directories get mode 0750.
 func (s Store) write(rel string, data []byte) error {
 	if s.Dir == "" {
-		return errors.New("jobs: no directory")
+		return errNoDir
 	}
 	if err := os.MkdirAll(s.Dir, dirMode); err != nil {
 		return fmt.Errorf("jobs: %w", err)
@@ -121,10 +127,23 @@ func (s Store) writeJSON(rel string, v any) error {
 	return s.write(rel, append(data, '\n'))
 }
 
-// remove deletes a file; one that is not there is not an error.
-func (s Store) remove(rel string) error {
-	if err := os.Remove(s.path(rel)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+// unlink deletes a file durably; one that is not there is an error wrapping fs.ErrNotExist.
+func (s Store) unlink(rel string) error {
+	root, err := os.OpenRoot(s.Dir)
+	if err != nil {
 		return fmt.Errorf("jobs: %w", err)
+	}
+	defer func() { _ = root.Close() }() // the removal reports its own errors
+	if err := safefs.RemoveSync(root, rel); err != nil {
+		return fmt.Errorf("jobs: %w", err)
+	}
+	return nil
+}
+
+// remove is unlink for a file that may be missing.
+func (s Store) remove(rel string) error {
+	if err := s.unlink(rel); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
 	}
 	return nil
 }
@@ -132,6 +151,9 @@ func (s Store) remove(rel string) error {
 // flock locks the lock file of rel. Lock files are never removed: a waiter would then hold the lock
 // of a file that is gone, beside the holder of the new one.
 func (s Store) flock(rel string) (unlock func(), err error) {
+	if s.Dir == "" {
+		return nil, errNoDir
+	}
 	file := s.path(rel + lockSuffix)
 	if err := os.MkdirAll(filepath.Dir(file), dirMode); err != nil {
 		return nil, fmt.Errorf("jobs: %w", err)
@@ -150,9 +172,6 @@ func (s Store) Lock(name string) (unlock func(), err error) {
 	rel, err := serverFile(jobsDir, name, recordSuffix)
 	if err != nil {
 		return nil, err
-	}
-	if s.Dir == "" {
-		return nil, errors.New("jobs: no directory")
 	}
 	return s.flock(rel)
 }
@@ -213,8 +232,8 @@ func (s Store) TakeRequest(id string) (Request, error) {
 		return Request{}, fmt.Errorf("jobs: request %s: %w", id, fs.ErrNotExist)
 	}
 	// Not s.remove: a file that is already gone was taken by someone else.
-	if err := os.Remove(s.path(rel)); err != nil {
-		return Request{}, fmt.Errorf("jobs: %w", err)
+	if err := s.unlink(rel); err != nil {
+		return Request{}, err
 	}
 	return r, nil
 }
@@ -234,7 +253,8 @@ func (s Store) PutControl(name string, c Control) error {
 }
 
 // TakeControl removes the control of a server and returns it if it is meant for the job jobID. One
-// for another job, or one that cannot be read, is dropped.
+// for another job, or one with a broken content, is dropped. One that could not be read stays for
+// the next call.
 func (s Store) TakeControl(name, jobID string) (Control, bool) {
 	rel, err := serverFile(jobsDir, name, controlSuffix)
 	if err != nil {
@@ -251,6 +271,9 @@ func (s Store) TakeControl(name, jobID string) (Control, bool) {
 	defer unlock()
 	var c Control
 	found, err := s.readJSON(rel, &c)
+	if err != nil && !errors.Is(err, errBroken) && !errors.Is(err, safefs.ErrNotRegular) && !errors.Is(err, safefs.ErrTooLarge) {
+		return Control{}, false
+	}
 	// A control that cannot be removed is still honoured: better twice than a lost cancel.
 	_ = s.remove(rel)
 	if err != nil || !found || c.JobID != jobID {
