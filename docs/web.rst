@@ -271,10 +271,15 @@ is the lower of the person's grant and the role of the web token. The roles are:
      - also broadcast, teleport, heal, fix gear and kill players, spawn items and vehicles, repair, flip, move and delete
        vehicles, uncover covered vehicles, unlock and unregister the key of Expansion vehicles, raise flags and charge codelocks,
        edit Expansion territories, groups and factions, give long and IP
-       bans, and see the address a player is connected from
+       bans, and see the address a player is connected from. Restart, stop and start the server, cancel a countdown,
+       and change whether a server in maintenance starts after a reboot (``server.control``)
    * - ``admin``
      - everything, including destroying a base, the audit log, the people page, global bans, the history of IP
-       addresses and markers that are admin-only
+       addresses and markers that are admin-only. An admin on every instance (``*``) can also stop and start all
+       servers together (``server.control_all``)
+
+A person or a token that has the role ``operator`` or ``admin`` already gets the new permissions with the update to this
+version. The web interface has no buttons for them yet. The API has the routes, see :ref:`control-routes`.
 
 Finding your way
 ----------------

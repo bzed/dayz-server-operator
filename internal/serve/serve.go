@@ -154,9 +154,11 @@ func AddHubs(reg *admin.Registry, cfg *config.Config, tree *site.Tree) error {
 	return nil
 }
 
-// Control keeps the state of the restarts of every server in the hubs (internal/control, which this package
-// cannot import).
+// Control keeps the state of the restarts of every server in the hubs, and controls the servers for the API
+// (internal/control, which this package cannot import).
 type Control interface {
+	// The API restarts and stops the servers with it.
+	api.Control
 	// Reloaded gets the site at the start and after every reload, when every server has its hub.
 	Reloaded(tree *site.Tree)
 	// Watch returns when ctx ends.
@@ -180,7 +182,8 @@ type Options struct {
 	Notify func(context.Context, notify.Event) error
 	// Hubs is the registry that Run fills and serves, for a Control that works with it; nil makes one.
 	Hubs *admin.Registry
-	// Control tells the state of the restarts; without it (nil) the status has none.
+	// Control tells the state of the restarts, and restarts the servers for the API; without it (nil) the
+	// status has none, and these routes answer 503.
 	Control Control
 }
 
@@ -357,6 +360,10 @@ func Run(ctx context.Context, cfg *config.Config, o Options) error {
 	defer func() { fcancel(); frec.Wait() }()
 	frec.Set(fctx, factions.FromRegistry(reg), reg.Names())
 	apiSrv := api.New(cfg.Serve.Installation, o.Version, reg, api.NewTokenStore(APITokens(cfg)), audit)
+	defer apiSrv.Close()
+	if o.Control != nil {
+		apiSrv.Control = o.Control
+	}
 	apiSrv.Moderation = svc
 	apiSrv.Vehicles = store
 	apiSrv.Structures = store

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/bzed/dayz-server-operator/internal/admin"
+	"github.com/bzed/dayz-server-operator/internal/jobs"
 )
 
 // statusAs is a status as a role may see it. Every status goes through it on its way out. Below operator it
@@ -15,8 +16,16 @@ import (
 // audit log (see feedActions in package serve), and errors can name paths of the host.
 func statusAs(s admin.Status, role Role) admin.Status {
 	if s.Restart != nil && role.Rank() < RoleOperator.Rank() {
-		r := s.Restart.WithoutActors().WithoutDetails()
+		r := restartAs(*s.Restart, role)
 		s.Restart = &r
+	}
+	return s
+}
+
+// restartAs is statusAs for the state of the restarts alone.
+func restartAs(s jobs.State, role Role) jobs.State {
+	if role.Rank() < RoleOperator.Rank() {
+		return s.WithoutActors().WithoutDetails()
 	}
 	return s
 }

@@ -47,6 +47,8 @@ type Server struct {
 	TilesDir string
 	// Moderation serves the ban and evidence routes; nil answers them 503.
 	Moderation Moderation
+	// Control restarts, stops and starts the servers; nil answers these routes 503.
+	Control Control
 	// Vehicles holds the last driver of each vehicle (the vehicle records); nil lists the vehicles as the mod reports them.
 	Vehicles VehicleRecords
 	// Structures holds the builder and the last worker of each base object (the structure records); nil
@@ -75,6 +77,9 @@ type Server struct {
 	now func() time.Time
 	// cleanupWait is how long a cleanup waits for the answers of the mod (default maxWait); tests shorten it.
 	cleanupWait time.Duration
+	// controlWait is how long the routes of Control wait for the outcome (default maxWait); tests shorten it.
+	controlWait time.Duration
+	beside      *background
 	login       *auth.Backoff
 	// hashSlots bounds the password hashes that run at once (64 MiB each).
 	hashSlots chan struct{}
@@ -141,6 +146,7 @@ func New(installation, version string, hubs *admin.Registry, tokens *TokenStore,
 		Installation: installation, Version: version, Hubs: hubs, Tokens: tokens, Audit: audit,
 		now: time.Now, actions: admin.NewLimiter(actionsPerMin, time.Minute), targets: admin.NewLimiter(perTargetPerMin, time.Minute),
 	}
+	s.beside = newBackground()
 	s.hashSlots = make(chan struct{}, hashSlotCount())
 	s.login = auth.NewBackoff(func() time.Time { return s.now() }) // s.now is replaced by tests
 	return s
@@ -366,6 +372,14 @@ func (s *Server) Handler() http.Handler {
 	route("GET "+base+"/instances/{instance}/vehicles/unused", PermDelete, true, s.unusedVehicles)
 	route("POST "+base+"/instances/{instance}/vehicles/cleanup", PermDelete, true, s.cleanupVehicles)
 	route("DELETE "+base+"/instances/{instance}/vehicles/{id}", PermDelete, true, s.deleteVehicle)
+	route("GET "+base+"/instances/{instance}/restarts", PermView, true, s.controlled(s.restarts))
+	route("POST "+base+"/instances/{instance}/restart", PermServerControl, true, s.countDown(jobs.KindRestart))
+	route("POST "+base+"/instances/{instance}/stop", PermServerControl, true, s.countDown(jobs.KindStop))
+	route("POST "+base+"/instances/{instance}/start", PermServerControl, true, s.controlled(s.startServer))
+	route("POST "+base+"/instances/{instance}/job/cancel", PermServerControl, true, s.controlled(s.cancelJob))
+	route("PUT "+base+"/instances/{instance}/maintenance", PermServerControl, true, s.controlled(s.setMaintenance))
+	route("POST "+base+"/instances/stop", PermServerControlAll, false, s.controlled(s.stopAll))
+	route("POST "+base+"/instances/start", PermServerControlAll, false, s.controlled(s.startAll))
 	route("GET "+base+"/bans", PermBanView, false, s.listBans)
 	route("POST "+base+"/bans", PermBanInstance, false, s.createBan)
 	route("GET "+base+"/bans/{id}", PermBanView, false, s.getBan)
@@ -525,7 +539,7 @@ func (s *Server) info(w http.ResponseWriter, _ *http.Request, c *call) {
 				info.User.Roles[n] = r
 			}
 		}
-		for _, perm := range []string{PermAuditView, PermBanGlobal, PermBanRevokeAny, PermUsersManage} {
+		for _, perm := range installationPerms {
 			if c.who.CanAll(perm) {
 				info.User.Installation = append(info.User.Installation, perm)
 			}

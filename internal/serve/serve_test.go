@@ -27,6 +27,7 @@ import (
 	"github.com/bzed/dayz-server-operator/internal/api"
 	"github.com/bzed/dayz-server-operator/internal/apiclient"
 	"github.com/bzed/dayz-server-operator/internal/config"
+	"github.com/bzed/dayz-server-operator/internal/jobs"
 	"github.com/bzed/dayz-server-operator/internal/moderation"
 	"github.com/bzed/dayz-server-operator/internal/notify"
 	"github.com/bzed/dayz-server-operator/internal/resolve"
@@ -168,9 +169,10 @@ func TestRunEndToEnd(t *testing.T) {
 
 // fakeControl notes what Run tells it.
 type fakeControl struct {
-	hubs     *admin.Registry
-	reloaded chan []string // the names of the site, only of servers that have a hub
-	ended    chan struct{}
+	api.Control // what the API needs, only Launch does something
+	hubs        *admin.Registry
+	reloaded    chan []string // the names of the site, only of servers that have a hub
+	ended       chan struct{}
 }
 
 func (f *fakeControl) Reloaded(tree *site.Tree) {
@@ -186,6 +188,32 @@ func (f *fakeControl) Reloaded(tree *site.Tree) {
 func (f *fakeControl) Watch(ctx context.Context) {
 	<-ctx.Done()
 	close(f.ended)
+}
+
+func (f *fakeControl) Launch(_ context.Context, r jobs.Request) (string, error) {
+	return "job of " + r.Instance, nil
+}
+
+func TestTheAPIUsesTheControl(t *testing.T) {
+	cfg, tree := fixture(t)
+	reg := admin.NewRegistry(TokenDir(cfg))
+	secret, _, err := api.NewTokenStore(APITokens(cfg)).Create("op", api.RoleOperator, nil, false, false, time.Hour)
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	addr, done := make(chan string, 1), make(chan error, 1)
+	go func() {
+		done <- Run(ctx, cfg, Options{
+			Version: "test", Hubs: reg, Control: &fakeControl{hubs: reg, reloaded: make(chan []string, 1), ended: make(chan struct{})}, Logf: t.Logf,
+			Load:  func() (*site.Tree, error) { return tree, nil },
+			Ready: func(a, _ string) { addr <- a },
+		})
+	}()
+	now := api.CountdownBody{Now: true, Text: new(string)}
+	res, err := apiclient.New("http://"+<-addr, secret).Restart(t.Context(), "alpha", now)
+	require.NoError(t, err)
+	assert.Equal(t, "job of alpha", res.JobID)
+	cancel()
+	require.NoError(t, <-done)
 }
 
 func TestRunTellsTheControl(t *testing.T) {

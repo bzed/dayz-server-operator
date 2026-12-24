@@ -4,7 +4,7 @@
 // Package control knows for dzo serve what happens to every server: the job that runs or failed, the next
 // scheduled restart, the updates that wait and the maintenance. It takes this from the files of the jobs,
 // from systemd and from the update check, never from the schedule in the site, and says so when something is
-// not known.
+// not known. It also launches and cancels the jobs for the API.
 package control
 
 import (
@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/bzed/dayz-server-operator/internal/admin"
+	"github.com/bzed/dayz-server-operator/internal/api"
 	"github.com/bzed/dayz-server-operator/internal/config"
 	"github.com/bzed/dayz-server-operator/internal/instance"
 	"github.com/bzed/dayz-server-operator/internal/jobs"
@@ -34,6 +35,8 @@ type Options struct {
 	// Hubs get the state of every server.
 	Hubs      *admin.Registry
 	Lifecycle instance.Lifecycle
+	// Launcher starts and cancels the jobs. Its Store is that of Cfg.
+	Launcher jobs.Launcher
 	// Logf receives what cannot be read, once until it changes. Nil logs nothing.
 	Logf func(format string, args ...any)
 	// Now is the clock, and each value of Tick makes Watch look at the files. Tests set them; nil means the
@@ -44,9 +47,10 @@ type Options struct {
 
 // Control follows the servers of the site that Reloaded was given.
 type Control struct {
-	o     Options
-	store jobs.Store
-	mods  modCache
+	o        Options
+	store    jobs.Store
+	launcher jobs.Launcher
+	mods     modCache
 	// wake makes Watch look at once.
 	wake chan struct{}
 
@@ -97,7 +101,9 @@ type waiting struct {
 
 // New returns a Control. It knows no server until Reloaded.
 func New(o Options) *Control {
-	return &Control{o: o, store: jobs.Store{Dir: o.Cfg.Paths.DB}, mods: modCache{cfg: o.Cfg}, wake: make(chan struct{}, 1), logged: map[string]string{}}
+	store := jobs.Store{Dir: o.Cfg.Paths.DB}
+	o.Launcher.Store = store
+	return &Control{o: o, store: store, launcher: o.Launcher, mods: modCache{cfg: o.Cfg}, wake: make(chan struct{}, 1), logged: map[string]string{}}
 }
 
 // Reloaded gives the site that dzo serve works with now, whose servers have their hubs already. Each gets a
@@ -137,11 +143,87 @@ func (c *Control) State(ctx context.Context, name string) (jobs.State, error) {
 	known, oldest := c.servers[name], c.oldest()
 	c.mu.Unlock()
 	if known == nil {
-		return jobs.State{}, fmt.Errorf("control: unknown server %q", name)
+		return jobs.State{}, unknown(name)
 	}
 	a := c.ask(ctx, []string{name})
 	f := c.read(name)
 	return compose(name, known.announce, f, a, oldest), errors.Join(f.err(), a.waiting[name].err)
+}
+
+func unknown(name string) error { return fmt.Errorf("control: unknown server %q", name) }
+
+// has refuses a server that the site does not have: a stop would mark it as in maintenance.
+func (c *Control) has(name string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.servers[name] == nil {
+		return unknown(name)
+	}
+	return nil
+}
+
+// Launch starts a job for a server of the site, see jobs.Launcher.Launch.
+func (c *Control) Launch(ctx context.Context, r jobs.Request) (id string, err error) {
+	if err := c.has(r.Instance); err != nil {
+		return "", err
+	}
+	return c.launcher.Launch(ctx, r)
+}
+
+// Cancel ends the countdown of the job with this id, see jobs.Launcher.Cancel. Without an id it cancels
+// nothing.
+func (c *Control) Cancel(ctx context.Context, name, id, by string) (jobs.Record, error) {
+	if id == "" {
+		return jobs.Record{}, fmt.Errorf("%w: no id", jobs.ErrStaleJob)
+	}
+	return c.launcher.Cancel(ctx, name, id, by)
+}
+
+// History returns the last restarts of a server, newest first.
+func (c *Control) History(name string, limit int) ([]jobs.Entry, error) {
+	return c.store.History(name, limit)
+}
+
+// SetStartAfterReboot changes whether a server in maintenance starts again after a reboot of the host. Without
+// a mark, or while the server runs, so that its mark is void, that is api.ErrNotInMaintenance.
+func (c *Control) SetStartAfterReboot(ctx context.Context, name string, v bool) error {
+	if err := c.has(name); err != nil {
+		return err
+	}
+	unlock, err := c.store.LockContext(ctx, name)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	// A start removes the mark without this lock. Written back beside it, the mark would keep the server down.
+	// No other job begins while the lock is held.
+	busy, err := c.launcher.Busy(ctx, name)
+	if err != nil {
+		return err
+	}
+	if busy != nil && !busy.Record.Final() {
+		return busy
+	}
+	switch state, err := c.o.Lifecycle.State(ctx, name); {
+	case err != nil:
+		return err
+	case void(state):
+		return api.ErrNotInMaintenance
+	}
+	mark, found, err := c.store.Mark(name)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return api.ErrNotInMaintenance
+	}
+	mark.StartAfterReboot = v
+	return c.store.SetMark(name, mark)
+}
+
+// void reports whether a maintenance mark means nothing, because the server runs. The watchdog removes it.
+func void(state string) bool {
+	return state == "active" || state == "activating" || state == "reloading"
 }
 
 // read reads the files of the jobs of a server.
@@ -203,10 +285,9 @@ func compose(name string, announce jobs.Timeline, f files, a answer, oldest time
 	}
 	s.Server, _ = a.units.State(instance.ServerUnit(name))
 	badMark := false
-	switch s.Server {
-	case "active", "activating", "reloading": // a mark is void then, the watchdog removes it
-		badMark = f.markErr != nil // it cannot, and the scheduled restart fails
-	default:
+	if void(s.Server) {
+		badMark = f.markErr != nil // the watchdog cannot remove it, and the scheduled restart fails
+	} else {
 		s.Maintenance = f.mark
 	}
 	next := a.units.NextRestart(name)

@@ -68,7 +68,7 @@ func TestCan(t *testing.T) {
 }
 
 func TestInstallationPermsNeedAdminOnStar(t *testing.T) {
-	for _, perm := range []string{PermAuditView, PermBanGlobal, PermBanRevokeAny, PermUsersManage} {
+	for _, perm := range []string{PermAuditView, PermBanGlobal, PermBanRevokeAny, PermUsersManage, PermServerControlAll, PermConfigApply} {
 		assert.True(t, installationWide(perm), perm)
 		admin := Principal{Token: Token{Role: RoleAdmin}, User: person(g("*", RoleAdmin))}
 		assert.True(t, admin.CanAll(perm), perm)

@@ -66,8 +66,9 @@ cat `+dir+`/units
 	require.NoError(t, os.Chmod(filepath.Join(dir, "systemctl"), 0o755))
 	e.units("active", "20:00")
 	e.mod("g1")
+	lc := instance.Lifecycle{Command: filepath.Join(dir, "systemctl"), UserMode: true}
 	e.c = New(Options{
-		Cfg: cfg, Hubs: e.hubs, Lifecycle: instance.Lifecycle{Command: filepath.Join(dir, "systemctl"), UserMode: true},
+		Cfg: cfg, Hubs: e.hubs, Lifecycle: lc, Launcher: jobs.Launcher{LC: lc, Bin: "/usr/bin/dzo"},
 		Now: e.now, Tick: e.tick, Logf: e.logf,
 	})
 	e.reload()

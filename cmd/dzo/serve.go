@@ -48,7 +48,9 @@ func newServeCmd() *cobra.Command {
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "api on %s, mod endpoint on %s\n", apiAddr, modAddr)
 				},
 				Logf: logf, Notify: newNotifier(cfg), Lookups: true,
-				Hubs: hubs, Control: control.New(control.Options{Cfg: cfg, Hubs: hubs, Lifecycle: instance.Lifecycle{UserMode: true}, Logf: logf}),
+				Hubs: hubs, Control: control.New(control.Options{
+					Cfg: cfg, Hubs: hubs, Lifecycle: instance.Lifecycle{UserMode: true}, Launcher: launcherOf(cmd, cfg, configPath), Logf: logf,
+				}),
 			})
 		},
 	}
