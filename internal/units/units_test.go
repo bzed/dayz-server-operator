@@ -195,7 +195,9 @@ mods:
 	assert.Len(t, third.Removed, 4, "restart timer+service, backup timer+service") // removed = %v
 	assert.NoFileExists(t, filepath.Join(e.data, "u", "dzo-restart-x.timer"), "the restart timer must be gone")
 	assert.FileExists(t, filepath.Join(e.data, "u", "dzo-image-refresh.timer"), "a unit without dzo's header is not ours and must stay")
-	assert.Contains(t, strings.Join(e.calls(), "\n"), "disable --now dzo-backup-x.service dzo-backup-x.timer dzo-restart-x.service dzo-restart-x.timer")
+	for _, u := range []string{"dzo-backup-x.service", "dzo-backup-x.timer", "dzo-restart-x.service", "dzo-restart-x.timer"} {
+		assert.Contains(t, e.calls(), "--user disable --now "+u)
+	}
 }
 
 func TestDryRunWritesNothing(t *testing.T) {

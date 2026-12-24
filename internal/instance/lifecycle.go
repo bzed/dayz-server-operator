@@ -5,6 +5,7 @@ package instance
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -106,9 +107,24 @@ func (l Lifecycle) Enable(ctx context.Context, units ...string) error {
 	return err
 }
 
-// Disable runs `systemctl --user disable --now <units>`, for units dzo no
-// longer generates. A unit that is already gone is not an error.
+// Disable runs `systemctl --user disable --now <unit>` for units dzo no longer generates. A unit that is
+// already gone is not an error. Each unit has a call of its own: systemd stops none of them if it does not
+// know one. Without a file and a link of the unit, disable fails before the stop, so that is done here.
+// A timer whose file is gone fails at the reload, which would show for ever.
 func (l Lifecycle) Disable(ctx context.Context, units ...string) error {
-	_, err := l.run(ctx, append([]string{"disable", "--now"}, units...)...)
-	return err
+	gone := func(out string) bool {
+		return strings.Contains(out, "does not exist") || strings.Contains(out, "not loaded")
+	}
+	var errs []error
+	for _, u := range units {
+		out, err := l.run(ctx, "disable", "--now", u)
+		if err != nil && gone(out) {
+			if out, err = l.run(ctx, "stop", u); gone(out) {
+				err = nil
+			}
+		}
+		errs = append(errs, err)
+		_, _ = l.run(ctx, "reset-failed", u) // an error for most: they are not loaded any more
+	}
+	return errors.Join(errs...)
 }
