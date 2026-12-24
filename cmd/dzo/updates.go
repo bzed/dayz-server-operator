@@ -124,27 +124,47 @@ func rconRestarter(cmd *cobra.Command, cfg *config.Config, inst *resolve.Instanc
 }
 
 // deployFunc is what a restart or a start does while the server is down. If mod
-// updates wait: the pre_update hooks and a snapshot (when one of them fails,
-// nothing is changed and the server starts again as it was). Then, always, the
-// unit is rewritten with the current generations and configuration. Then the
+// updates wait: the pre_update hooks and a snapshot. When one of them fails, the
+// server starts again as it was, see holdBack. Then, always, the unit is
+// rewritten with the current generations and configuration. Then the
 // post_update hooks. A newer server build is not deployed: the instance is
 // pinned to its build until `dzo instance upgrade`.
 func deployFunc(cmd *cobra.Command, cfg *config.Config, configPath, name string, lc instance.Lifecycle) downFunc {
-	return func(ctx context.Context, r jobs.Record, done func(string) bool, finish func(string) error) ([]string, error) {
+	return func(ctx context.Context, r jobs.Record, done func(string) bool, finish func(string) error) (mods []string, err error) {
+		allowed := done(pointUnits) // the hook and the snapshot are done, the update may run
+		defer func() {
+			if err != nil && !allowed {
+				err = holdBack(ctx, cmd, cfg, configPath, name, "", lc, err)
+			}
+		}()
 		d, err := newDowntime(cmd, cfg, configPath, name, lc, r, done, finish)
 		if err != nil {
 			return nil, err
 		}
-		mods := d.waiting()
-		if len(mods) > 0 {
-			if err := d.preUpdate(ctx, map[string]any{"pending": mods}); err != nil {
+		mods = d.waiting()
+		for {
+			if len(mods) > 0 {
+				if err := d.preUpdate(ctx, map[string]any{"pending": mods}); err != nil {
+					return nil, err
+				}
+				if err := d.note(mods); err != nil {
+					return nil, err
+				}
+				if err := d.point(pointSnapshot, func() error { return d.snapshot(ctx, backup.ModUpdate) }); err != nil {
+					return nil, err
+				}
+			}
+			now, err := d.lookAgain()
+			if err != nil {
 				return nil, err
 			}
-			if err := d.point(pointSnapshot, func() error { return d.snapshot(ctx, backup.ModUpdate) }); err != nil {
-				return nil, err
+			if len(now) == len(mods) { // each round notes what it has seen, so none gets lost
+				break
 			}
+			mods = now
 		}
-		if err := d.point(pointUnits, func() error { return d.switchUnits(ctx, mods) }); err != nil {
+		allowed = true
+		if err := d.point(pointUnits, func() error { return d.syncUnits(ctx) }); err != nil {
 			return nil, err
 		}
 		if len(mods) > 0 {
@@ -371,7 +391,7 @@ func newUpdateGCCmd() *cobra.Command {
 		Use:   "gc",
 		Short: "Remove generations of the server build and mods that no instance uses and that are older than --min-age",
 		Long: "The current generation, the one in the unit of an instance and the one its server runs always stay. While an " +
-			"instance does not resolve, it is not known what it uses, and nothing is removed.",
+			"instance does not resolve or its record is not readable, it is not known what it uses, and nothing is removed.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfg, err := config.Load(configPath)

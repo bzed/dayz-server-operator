@@ -86,6 +86,7 @@ func newInstanceShowCmd() *cobra.Command {
 func newInstanceRenderCmd() *cobra.Command {
 	var configPath string
 	var dryRun, updatePristine bool
+	var generations string
 	cmd := &cobra.Command{
 		Use:   "render <name>",
 		Short: "Update the live mission from the pristine one, in place (--dry-run: only print the plan)",
@@ -95,12 +96,24 @@ func newInstanceRenderCmd() *cobra.Command {
 			if err != nil {
 				return startFailure(cmd, "render", args[0], err)
 			}
-			return startFailure(cmd, "render", args[0], renderInstance(cmd, cfg, inst, dryRun, updatePristine))
+			var starts units.Gens
+			if generations != "" {
+				if starts, err = resolve.ParseGens(generations); err != nil {
+					return startFailure(cmd, "render", args[0], err)
+				}
+			}
+			err = renderInstance(cmd, cfg, inst, dryRun, updatePristine)
+			if err == nil && generations != "" && !dryRun { // last: a failed render starts nothing
+				err = units.RecordRunning(inst, starts)
+			}
+			return startFailure(cmd, "render", args[0], err)
 		},
 	}
 	configFlag(cmd, &configPath)
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "print the apply plan and write nothing to the live mission")
 	cmd.Flags().BoolVar(&updatePristine, "update-pristine", false, "fetch the pristine mission again from git or the installed build before rendering, and print the change report")
+	cmd.Flags().StringVar(&generations, "generations", "", "the unit gives this: the build and the mods of the server that starts now, to record them")
+	_ = cmd.Flags().MarkHidden("generations") // it fails only for an unknown flag
 	return cmd
 }
 
@@ -184,16 +197,14 @@ func renderInstance(cmd *cobra.Command, cfg *config.Config, inst *resolve.Instan
 		return fmt.Errorf("rendering bans.txt: %w", err)
 	}
 	_, _ = fmt.Fprintln(cmd.OutOrStdout(), msg)
-	// The render that starts the unit (ExecStartPre) runs while the unit is "activating". Without an
-	// answer (no user manager) the state is "".
-	state, _ := instance.Lifecycle{UserMode: true}.State(cmd.Context(), inst.Name)
 	if inst.AdminEnabled() {
 		warnStaleAdminMod(cmd.ErrOrStderr(), tree, inst)
 		// Every render rotates the mod's token (§C13). The mod reads its config once, at
 		// start: rotating it under a running server cuts the server off (HTTP 401 until the
-		// next restart), and a changed config would not apply anyway. Only "active" keeps the
-		// config, not IsRunning: the render of the start has to write it.
-		if state == "active" {
+		// next restart), and a changed config would not apply anyway. The render that starts
+		// the unit (ExecStartPre) runs while the unit is "activating": so only "active" keeps
+		// the config, not IsRunning. Without an answer (no user manager) it is written too.
+		if state, _ := (instance.Lifecycle{UserMode: true}).State(cmd.Context(), inst.Name); state == "active" {
 			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "dzo-admin config kept (the server is running; it is written at the next start)")
 		} else {
 			if err := serve.WriteModConfig(cfg, inst); err != nil {
@@ -206,9 +217,6 @@ func renderInstance(cmd *cobra.Command, cfg *config.Config, inst *resolve.Instan
 	// unit does not start on a mission the hook rejected.
 	if err := instanceHooks(cmd.Context(), cmd.OutOrStdout(), cfg, inst, hookPostRender, nil, nil); err != nil {
 		return err
-	}
-	if state == "activating" { // last: a failed render starts nothing
-		return units.RecordRunning(inst)
 	}
 	return nil
 }

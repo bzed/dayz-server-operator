@@ -283,10 +283,19 @@ restart that brings it takes the snapshot and runs the update hooks. A new serve
 build is only reported, never applied automatically. While Steam wants a login
 nothing is downloaded or restarted.
 
+If a ``pre_update`` hook or the snapshot fails, the server starts again with the mods
+that it ran before. When ``dzo instance apply`` has already written the update to the
+unit, dzo writes the old mods to the unit again. If that is not possible, the server
+stays down, because a start would install the update. The error names the reason, for
+example an old generation that is not installed any more. Correct the problem, then
+run ``dzo restart <name>``.
+
 ``dzo restart <name>`` does the same cycle by hand; ``--cancel`` ends a running
 countdown and unlocks the server. ``dzo update gc`` removes generations nobody
 uses any more. It keeps what a server runs, also after ``dzo instance apply`` wrote a
-newer generation to the unit. While an instance does not resolve, it removes nothing.
+newer generation to the unit. It also keeps the build that an instance is pinned to.
+While an instance does not resolve, or dzo cannot read its record of the generations
+in ``runtime/``, it removes nothing.
 
 Mods and the experimental server
 --------------------------------

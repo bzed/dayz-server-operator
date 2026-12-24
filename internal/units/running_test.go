@@ -24,7 +24,7 @@ func (e *env) inst(name string) *resolve.Instance {
 func TestWaitingAfterApply(t *testing.T) {
 	e := newEnv(t)
 	e.sync(false)
-	require.NoError(t, RecordRunning(e.inst("x")))
+	require.NoError(t, RecordRunning(e.inst("x"), GensOf(e.inst("x"))))
 	assert.Empty(t, Waiting(e.inst("x")), "just started")
 
 	e.localMod("tools", "g2")
@@ -38,7 +38,7 @@ func TestWaitingAfterApply(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, Gens{Build: "1", Mods: map[string]string{"@tools": "g1"}}, g)
 
-	require.NoError(t, RecordRunning(e.inst("x")), "the next start")
+	require.NoError(t, RecordRunning(e.inst("x"), GensOf(e.inst("x"))), "the next start")
 	assert.Empty(t, Waiting(e.inst("x")))
 	fi, err := os.Stat(filepath.Join(e.inst("x").Paths.Runtime, "running.json"))
 	require.NoError(t, err)
@@ -59,20 +59,8 @@ func TestWaitingWithoutARunningRecord(t *testing.T) {
 func TestWaitingIgnoresAModThatIsNotInstalled(t *testing.T) {
 	e := newEnv(t)
 	e.sync(false)
-	require.NoError(t, RecordRunning(e.inst("x")))
+	require.NoError(t, RecordRunning(e.inst("x"), GensOf(e.inst("x"))))
 	i := e.inst("x")
 	i.Mods[0].Generation = ""
 	assert.Empty(t, Waiting(i), "there is nothing to install")
-}
-
-func TestRecordRunningWithoutAnAppliedRecord(t *testing.T) {
-	e := newEnv(t)
-	e.sync(false)
-	i := e.inst("x")
-	require.NoError(t, RecordRunning(i))
-	require.NoError(t, os.Remove(filepath.Join(i.Paths.Runtime, "generations.json")))
-	require.NoError(t, RecordRunning(i))
-	_, ok := Running(i)
-	assert.False(t, ok, "an old record says nothing about this start")
-	require.NoError(t, RecordRunning(i), "twice")
 }

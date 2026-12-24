@@ -15,7 +15,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -120,35 +122,32 @@ func Calendar(d time.Duration) string {
 }
 
 // Gens are the generations an instance's unit was written with.
-type Gens struct {
-	Build string            `json:"build"`
-	Mods  map[string]string `json:"mods"`
-}
+type Gens = resolve.Gens
 
 // GensOf returns the generations the resolved instance would be deployed with.
-func GensOf(inst *resolve.Instance) Gens {
-	g := Gens{Build: inst.Product.Build, Mods: map[string]string{}}
-	for _, m := range inst.Mods {
-		g.Mods[m.Name] = m.Generation
-	}
-	return g
-}
+func GensOf(inst *resolve.Instance) Gens { return inst.Gens() }
 
 func gensFile(runtimeDir string) string { return filepath.Join(runtimeDir, "generations.json") }
 
 // Applied returns the generations the instance's unit was last written with.
-func Applied(inst *resolve.Instance) (Gens, bool) { return readGens(gensFile(inst.Paths.Runtime)) }
+func Applied(inst *resolve.Instance) (Gens, bool) {
+	g, ok, _ := readGens(gensFile(inst.Paths.Runtime))
+	return g, ok
+}
 
-func readGens(file string) (Gens, bool) {
+// readGens reads a record. ok is false without one, and with an error for one that cannot be read.
+func readGens(file string) (g Gens, ok bool, err error) {
 	b, err := os.ReadFile(file) //nolint:gosec // dzo's own runtime dir
+	if errors.Is(err, fs.ErrNotExist) {
+		return Gens{}, false, nil
+	}
 	if err != nil {
-		return Gens{}, false
+		return Gens{}, false, fmt.Errorf("units: %w", err)
 	}
-	var g Gens
-	if json.Unmarshal(b, &g) != nil {
-		return Gens{}, false
+	if err := json.Unmarshal(b, &g); err != nil {
+		return Gens{}, false, fmt.Errorf("units: %s: %w", file, err)
 	}
-	return g, true
+	return g, true, nil
 }
 
 func writeGens(file string, g Gens) error {
@@ -246,6 +245,26 @@ func webUnit(o Options) File {
 			"[Install]\nWantedBy=default.target\n")}
 }
 
+// instanceFile is the unit of an instance. Local mode: a quadlet, the host's podman generates the
+// unit. Remote mode (the container appliance): a plain unit whose supervisor drives podman through
+// CONTAINER_HOST.
+func instanceFile(o Options, inst *resolve.Instance) (File, error) {
+	f := File{Dir: Quadlet, Name: inst.Quadlet.Name + ".container"}
+	var unit string
+	var err error
+	if o.Cfg.Remote() {
+		f = File{Dir: Systemd, Name: inst.Quadlet.Name + ".service", Install: true}
+		unit, err = quadlet.RenderSupervised(inst.Quadlet, o.cmd("instance", "supervise", inst.Name))
+	} else {
+		unit, err = quadlet.RenderContainer(inst.Quadlet)
+	}
+	if err != nil {
+		return File{}, fmt.Errorf("instance %s: %w", inst.Name, err)
+	}
+	f.Content = generated(unit)
+	return f, nil
+}
+
 // Desired returns the unit files of the whole installation, and warnings
 // about instances that cannot be deployed yet.
 func Desired(o Options, tree *site.Tree) (files []File, warnings []string, err error) {
@@ -259,22 +278,9 @@ func Desired(o Options, tree *site.Tree) (files []File, warnings []string, err e
 		}
 		adminMod = adminMod || inst.AdminEnabled()
 		if len(inst.Missing) == 0 {
-			// Local mode: a quadlet, the host's podman generates the unit. Remote
-			// mode (the container appliance): a plain unit whose supervisor drives
-			// podman through CONTAINER_HOST.
-			var f File
-			if o.Cfg.Remote() {
-				unit, err := quadlet.RenderSupervised(inst.Quadlet, o.cmd("instance", "supervise", name))
-				if err != nil {
-					return nil, nil, fmt.Errorf("instance %s: %w", name, err)
-				}
-				f = File{Dir: Systemd, Name: inst.Quadlet.Name + ".service", Content: generated(unit), Install: true}
-			} else {
-				unit, err := quadlet.RenderContainer(inst.Quadlet)
-				if err != nil {
-					return nil, nil, fmt.Errorf("instance %s: %w", name, err)
-				}
-				f = File{Dir: Quadlet, Name: inst.Quadlet.Name + ".container", Content: generated(unit)}
+			f, err := instanceFile(o, inst)
+			if err != nil {
+				return nil, nil, err
 			}
 			if p := Pending(inst); len(p) > 0 && !o.deploys(name) {
 				// Hold what exists: a running server keeps its unit until it is

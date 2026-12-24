@@ -255,7 +255,7 @@ func TestHooksBecomeUnitLines(t *testing.T) {
 	q := inst.Quadlet
 	require.Len(t, q.PreStart, 3, "pre_start must follow the render")
 	assert.Equal(t, "/usr/bin/dzo instance hook alpha pre_start", q.PreStart[2])
-	assert.Equal(t, "/usr/bin/dzo instance render alpha", q.PreStart[1])
+	assert.True(t, strings.HasPrefix(q.PreStart[1], "/usr/bin/dzo instance render alpha --generations="), q.PreStart[1])
 	require.Len(t, q.PostStop, 2)
 	assert.Equal(t, "/usr/bin/dzo instance hook alpha post_stop", q.PostStop[1])
 	assert.Equal(t, "/usr/bin/dzo logs crash-summary alpha", q.PostStop[0])
@@ -298,7 +298,7 @@ func TestUnitsUseTheConfiguredBinary(t *testing.T) {
 	require.NoError(t, err)
 	q := inst.Quadlet
 	require.NotEmpty(t, q.PreStart)
-	assert.Equal(t, "/opt/dzo/bin/dzo instance render alpha", q.PreStart[len(q.PreStart)-1])
+	assert.True(t, strings.HasPrefix(q.PreStart[len(q.PreStart)-1], "/opt/dzo/bin/dzo instance render alpha "), "%v", q.PreStart)
 	require.NotEmpty(t, q.Volumes)
 	assert.Equal(t, "/opt/dzo/bin/dzo", q.Volumes[0].Source)
 }
@@ -324,7 +324,7 @@ func TestHealthBinaryRemote(t *testing.T) {
 	assert.Equal(t, "/srv/d/bin/dzo", inst.Quadlet.Volumes[0].Source, "the health binary the host's podman can see")
 	assert.Equal(t, "/usr/local/bin/dzo", inst.Quadlet.Volumes[0].Destination)
 	assert.True(t, inst.Quadlet.Volumes[0].ReadOnly)
-	assert.Equal(t, "/usr/bin/dzo instance render alpha", inst.Quadlet.PreStart[1],
+	assert.True(t, strings.HasPrefix(inst.Quadlet.PreStart[1], "/usr/bin/dzo instance render alpha "),
 		"the supervisor's own commands still run the appliance's binary")
 }
 

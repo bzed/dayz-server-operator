@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -128,13 +129,16 @@ func jobRunner(cmd *cobra.Command, cfg *config.Config, configPath, name string) 
 }
 
 // jobSteps are the parts of a job that need the site. What the countdown needs is resolved now and kept,
-// so that a site that breaks later does not end it. Check and Down read the site when they run.
+// so that a site that breaks later does not end it. Check, Ready and Down read the site when they run.
 func jobSteps(cmd *cobra.Command, cfg *config.Config, configPath, name string) jobs.Steps {
 	lc := instance.Lifecycle{UserMode: true}
 	scrub := scrubber(cfg, name)
+	runtime := filepath.Join(cfg.Paths.Instances, name, "runtime")
 	deploy, upgrade := deployFunc(cmd, cfg, configPath, name, lc), upgradeFunc(cmd, cfg, configPath, name, lc)
 	s := jobs.Steps{
 		Check: func(ctx context.Context) error { return scrubError(scrub, checkRender(ctx, cmd, cfg, name)) },
+		Ready: func(context.Context) error { return scrubError(scrub, deployable(configPath, name)) },
+		Got:   func(r jobs.Record) []string { return broughtMods(runtime, r.Points) },
 		Down: func(ctx context.Context, r jobs.Record, done func(string) bool, finish func(string) error) ([]string, error) {
 			step := deploy
 			if r.Build != "" {
@@ -176,6 +180,20 @@ func siteInstance(cfg *config.Config, name string) (*resolve.Instance, error) {
 	return resolve.Resolve(cfg, tree, name)
 }
 
+// deployable looks whether the server could be deployed and started again, with everything read anew. It
+// runs no scripts; what they do wrong is only found by checkRender.
+func deployable(configPath, name string) error {
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		return err
+	}
+	inst, err := siteInstance(cfg, name)
+	if err != nil {
+		return err
+	}
+	return installedCompletely(inst)
+}
+
 // checkRender is a dry run of the render that the start would do.
 func checkRender(ctx context.Context, cmd *cobra.Command, cfg *config.Config, name string) error {
 	inst, err := siteInstance(cfg, name)
@@ -208,8 +226,9 @@ const (
 	pointWipe        = "wipe"
 	pointUnits       = "units"
 	pointPostUpdate  = "post_update"
-	// pointMods with the names of the mods is a note, made right before the units are switched. Afterwards
-	// the unit has the new generations, and without a running record nothing else tells which are new.
+	// pointMods is a note, made before the snapshot: the mods that wait, each with the generation that the
+	// server ran ("mods:@a=1,@b=7"). After the switch the unit has the new ones, and without a running
+	// record nothing else tells which are new.
 	pointMods = "mods:"
 )
 
@@ -220,9 +239,68 @@ type downFunc = func(ctx context.Context, r jobs.Record, done func(point string)
 // record: every point is done.
 func atOnce(down downFunc, r jobs.Request) func(context.Context) error {
 	return func(ctx context.Context) error {
-		_, err := down(ctx, jobs.Record{Request: r}, func(string) bool { return false }, func(string) error { return nil })
+		var points []string
+		_, err := down(ctx, jobs.Record{Request: r}, func(p string) bool { return slices.Contains(points, p) },
+			func(p string) error { points = append(points, p); return nil })
 		return err
 	}
+}
+
+// broughtMods lists the mods that waited before the server started, and of which it runs another
+// generation now.
+func broughtMods(runtime string, points []string) []string {
+	before := notedMods(points)
+	now, _ := units.Running(&resolve.Instance{Paths: resolve.Paths{Runtime: runtime}})
+	maps.DeleteFunc(before, func(mod, gen string) bool { return now.Mods[mod] == "" || now.Mods[mod] == gen })
+	return slices.Sorted(maps.Keys(before))
+}
+
+// notedMods reads the pointMods notes. The first note about a mod counts.
+func notedMods(points []string) map[string]string {
+	mods := map[string]string{}
+	for _, p := range points {
+		list, ok := strings.CutPrefix(p, pointMods)
+		if !ok {
+			continue
+		}
+		for _, m := range strings.Split(list, ",") {
+			name, gen, _ := strings.Cut(m, "=")
+			if _, have := mods[name]; !have {
+				mods[name] = gen
+			}
+		}
+	}
+	return mods
+}
+
+// unchanged says in an error what was not done, for a job that may have begun in another process.
+func unchanged(done func(string) bool) string {
+	switch {
+	case done(pointUnits):
+		return "the update is installed already"
+	case done(pointWipe):
+		return "the world is wiped already, but the update is not installed"
+	case done(pointDestructive):
+		return "the wipe may have begun, the update is not installed"
+	}
+	return "nothing was changed"
+}
+
+// holdBack is the end of a downtime that failed with err before the units were switched. The update did
+// not get its hook and its snapshot, but `dzo instance apply` may have written it to the unit. So the unit
+// gets the mods again that the server ran, and the build, if that is given. If that fails, the server must
+// not start.
+func holdBack(ctx context.Context, cmd *cobra.Command, cfg *config.Config, configPath, name, build string, lc instance.Lifecycle, err error) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), switchTimeout)
+	defer cancel()
+	wrote, perr := units.PutBack(ctx, unitOptions(cfg, configPath, "", ""), lc, name, build)
+	if perr != nil {
+		return fmt.Errorf("%w; %w, because its unit may bring the update and could not be put back: %w", err, instance.ErrKeepDown, perr)
+	}
+	if wrote {
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "the unit of %s has the mods again that the server ran\n", name)
+	}
+	return err
 }
 
 // downtime is the work on one server while it is down.
@@ -233,7 +311,7 @@ type downtime struct {
 	lc     instance.Lifecycle
 	tree   *site.Tree
 	inst   *resolve.Instance
-	rec    jobs.Record
+	noted  map[string]string // see pointMods
 	done   func(string) bool
 	finish func(string) error
 }
@@ -243,18 +321,25 @@ type downtime struct {
 func newDowntime(cmd *cobra.Command, cfg *config.Config, configPath, name string, lc instance.Lifecycle, r jobs.Record, done func(string) bool, finish func(string) error) (*downtime, error) {
 	tree, err := site.LoadTree(cfg.Paths.Site)
 	if err != nil {
-		return nil, fmt.Errorf("nothing was changed: %w", err)
+		return nil, fmt.Errorf("%s: %w", unchanged(done), err)
 	}
-	inst, err := resolve.Resolve(cfg, tree, name)
+	o := unitOptions(cfg, configPath, "", "")
+	o.Deploy = []string{name}
+	d := &downtime{cmd: cmd, cfg: cfg, opts: o, lc: lc, tree: tree, noted: notedMods(r.Points), done: done, finish: finish}
+	return d, d.look(name)
+}
+
+// look resolves the instance with what is installed now.
+func (d *downtime) look(name string) error {
+	inst, err := resolve.Resolve(d.cfg, d.tree, name)
 	if err == nil {
 		err = installedCompletely(inst)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("nothing was changed: %w", err)
+		return fmt.Errorf("%s: %w", unchanged(d.done), err)
 	}
-	o := unitOptions(cfg, configPath, "", "")
-	o.Deploy = []string{name}
-	return &downtime{cmd: cmd, cfg: cfg, opts: o, lc: lc, tree: tree, inst: inst, rec: r, done: done, finish: finish}, nil
+	d.inst = inst
+	return nil
 }
 
 // point does the work of a point, unless it is finished.
@@ -269,25 +354,47 @@ func (d *downtime) point(name string, work func() error) error {
 }
 
 // waiting lists the mods that this job brings, sorted: what waits now, unless the units are switched
-// already, and what a process of this job before this one has noted.
+// already, and what it has noted.
 func (d *downtime) waiting() []string {
-	var mods []string
+	mods := slices.Collect(maps.Keys(d.noted))
 	if !d.done(pointUnits) {
-		mods = units.Waiting(d.inst)
-	}
-	for _, p := range d.rec.Points {
-		if names, ok := strings.CutPrefix(p, pointMods); ok {
-			mods = append(mods, strings.Split(names, ",")...)
-		}
+		mods = append(mods, units.Waiting(d.inst)...)
 	}
 	slices.Sort(mods)
 	return slices.Compact(mods)
 }
 
+// lookAgain is waiting with the mods that the update check has installed meanwhile: a hook takes its time.
+// They come along with the switch.
+func (d *downtime) lookAgain() ([]string, error) {
+	if !d.done(pointUnits) {
+		if err := d.look(d.inst.Name); err != nil {
+			return nil, err
+		}
+	}
+	return d.waiting(), nil
+}
+
+// note records mods that wait, see pointMods.
+func (d *downtime) note(mods []string) error {
+	running, _ := units.Running(d.inst)
+	var list []string
+	for _, m := range mods {
+		if _, have := d.noted[m]; !have {
+			d.noted[m] = running.Mods[m]
+			list = append(list, m+"="+running.Mods[m])
+		}
+	}
+	if len(list) == 0 {
+		return nil
+	}
+	return d.finish(pointMods + strings.Join(list, ","))
+}
+
 func (d *downtime) preUpdate(ctx context.Context, extra map[string]any) error {
 	return d.point(pointPreUpdate, func() error {
 		if err := instanceHooks(ctx, d.cmd.OutOrStdout(), d.cfg, d.inst, hookPreUpdate, nil, extra); err != nil {
-			return fmt.Errorf("%w, nothing was changed", err)
+			return fmt.Errorf("%w, %s", err, unchanged(d.done))
 		}
 		return nil
 	})
@@ -312,7 +419,7 @@ func (d *downtime) snapshot(ctx context.Context, reasons ...backup.Reason) error
 	for _, reason := range reasons {
 		res, took, err := backup.Before(ctx, backup.For(d.cfg, d.inst), d.inst.Backup, reason)
 		if err != nil {
-			return fmt.Errorf("the %s snapshot failed, nothing was changed: %w", reason, err)
+			return fmt.Errorf("the %s snapshot failed, %s: %w", reason, unchanged(d.done), err)
 		}
 		printWarnings(d.cmd.ErrOrStderr(), res.Warnings)
 		if took {
@@ -323,17 +430,8 @@ func (d *downtime) snapshot(ctx context.Context, reasons ...backup.Reason) error
 	return nil
 }
 
-// switchUnits rewrites the unit of the server with the current generations, which brings the mods.
-func (d *downtime) switchUnits(ctx context.Context, mods []string) error {
-	if len(mods) > 0 {
-		if err := d.finish(pointMods + strings.Join(mods, ",")); err != nil {
-			return err
-		}
-	}
-	return d.syncUnits(ctx)
-}
-
-// syncUnits writes the units, and returns no error only if systemd knows them. It takes a moment and goes
+// syncUnits writes the units, that of the server with the current generations, which brings the mods. It
+// returns no error only if systemd knows them. It takes a moment and goes
 // on when ctx ends: half a switch would start the server with another build than its pin says.
 func (d *downtime) syncUnits(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), switchTimeout)
@@ -405,39 +503,57 @@ func (l *jobLog) Close() {
 	}
 }
 
-// urlUser is the user part of a URL, which may have a password or a token in it.
-var urlUser = regexp.MustCompile(`(\w+://)[^/\s@"']+@`)
+// urlUser is the user part of a URL, which may have a password or a token in it. It ends at the last "@"
+// before the path: a password may have one in it.
+var urlUser = regexp.MustCompile(`(\w+://)[^/\s]*@`)
 
 // scrubber hides the secrets that an error or a hook may print: the password of the RCon, the URLs of the
-// webhooks, and the user in any URL (a git remote).
+// webhooks, and the user in any URL (a git remote). The password may be made or changed while the job runs,
+// so it is read every time, and the old ones stay hidden.
 func scrubber(cfg *config.Config, name string) func(string) string {
-	var hide []string
-	if checkedName := filepath.Base(name); checkedName == name {
+	var mu sync.Mutex
+	var hide []string // guarded by mu
+	add := func(s string) {
+		if s = strings.TrimSpace(s); s != "" && !slices.Contains(hide, s) {
+			hide = append(hide, s)
+		}
+	}
+	readPassword := func() {
+		if filepath.Base(name) != name {
+			return
+		}
 		if b, err := os.ReadFile(filepath.Join(cfg.Paths.Secrets, "rcon", name)); err == nil { //nolint:gosec // dzo's own secrets directory
-			hide = append(hide, strings.TrimSpace(string(b)))
+			add(string(b))
 		}
 	}
 	for _, w := range cfg.Notify.Discord {
-		hide = append(hide, w.URL)
+		add(w.URL)
 	}
-	var pairs []string
-	for _, s := range hide {
-		if s != "" {
-			pairs = append(pairs, s, "***")
+	readPassword()
+	return func(s string) string {
+		mu.Lock()
+		defer mu.Unlock()
+		readPassword()
+		for _, secret := range hide {
+			s = strings.ReplaceAll(s, secret, "***")
 		}
+		return urlUser.ReplaceAllString(s, "$1***@")
 	}
-	known := strings.NewReplacer(pairs...)
-	return func(s string) string { return urlUser.ReplaceAllString(known.Replace(s), "$1***@") }
 }
 
-// scrubError is err without secrets: the record and the history of a job show it. An error without any
-// stays as it is.
+// scrubbed is an error whose text hides the secrets. What it is, is still known.
+type scrubbed struct {
+	text string
+	err  error
+}
+
+func (e *scrubbed) Error() string { return e.text }
+func (e *scrubbed) Unwrap() error { return e.err }
+
+// scrubError is err without secrets: the record and the history of a job show its text.
 func scrubError(scrub func(string) string, err error) error {
 	if err == nil {
 		return nil
 	}
-	if text := scrub(err.Error()); text != err.Error() {
-		return errors.New(text)
-	}
-	return err
+	return &scrubbed{scrub(err.Error()), err}
 }

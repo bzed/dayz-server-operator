@@ -82,14 +82,6 @@ func pinnedBuild(runtimeDir string) string {
 	return ""
 }
 
-// PinBuild pins an instance to a server build (`dzo instance upgrade` does this).
-func PinBuild(runtimeDir, build string) error {
-	if err := os.MkdirAll(runtimeDir, 0o750); err != nil {
-		return err
-	}
-	return os.WriteFile(BuildPinFile(runtimeDir), []byte(build+"\n"), 0o600)
-}
-
 // BuildPinFile is where an instance's pinned server build is recorded, below its runtime dir.
 func BuildPinFile(runtimeDir string) string { return filepath.Join(runtimeDir, "build") }
 
@@ -456,19 +448,16 @@ func current(s *cache.Store) (id, dir string, err error) {
 
 func resolveMod(cfg *config.Config, t *site.Tree, prod config.Product, ref site.ModRef) (Mod, error) {
 	m := Mod{ID: ref.ID, Local: ref.Local, Server: ref.Server, DebugClient: ref.DebugClient}
-	var store *cache.Store
 	if ref.Local != "" {
 		if _, err := LocalSource(t, ref.Local); err != nil {
 			return m, err
 		}
 		m.Name = "@" + ref.Local
-		store = product.LocalModStore(cfg.Paths.Cache, ref.Local)
 	} else {
 		m.Name = "@" + strconv.FormatUint(ref.ID, 10)
-		store = product.ModStore(cfg.Paths.Cache, prod.WorkshopAppID, ref.ID)
 	}
 	var err error
-	m.Generation, m.Dir, err = current(store)
+	m.Generation, m.Dir, err = current(modStore(cfg, prod.WorkshopAppID, ref.ID, ref.Local))
 	return m, err
 }
 
@@ -591,7 +580,7 @@ func buildQuadlet(inst *Instance) quadlet.ContainerSpec {
 			StartupRetries:  int((startup + startupProbeInterval - 1) / startupProbeInterval),
 		},
 		NotifyHealthy:        true,
-		PreStart:             []string{"-" + dzoBin + " logs rotate " + inst.Name, dzoBin + " instance render " + inst.Name},
+		PreStart:             []string{"-" + dzoBin + " logs rotate " + inst.Name, dzoBin + " instance render " + inst.Name + " " + gensFlag + inst.Gens().arg()},
 		PostStop:             []string{dzoBin + " logs crash-summary " + inst.Name},
 		StopTimeout:          stopTimeout,
 		RestartSec:           restartSec,

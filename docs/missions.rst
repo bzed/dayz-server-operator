@@ -348,7 +348,8 @@ for at most 10 minutes.
      - is printed, nothing else
    * - ``pre_update``
      - in a restart that deploys pending mod or build generations, before the snapshot
-     - aborts the restart, the server starts again as it was
+     - aborts the update, the server starts again as it was (see "The update engine" in
+       :doc:`mods-and-updates`)
    * - ``post_update``
      - after those generations were deployed
      - is printed

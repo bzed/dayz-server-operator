@@ -370,7 +370,7 @@ func (ev *env) started() {
 	ev.t.Helper()
 	inst, err := resolve.Resolve(ev.cfg, ev.tree(), "x")
 	require.NoError(ev.t, err)
-	require.NoError(ev.t, units.RecordRunning(inst))
+	require.NoError(ev.t, units.RecordRunning(inst, units.GensOf(inst)))
 }
 
 func TestGCKeepsWhatRuns(t *testing.T) {
@@ -417,6 +417,49 @@ func TestGCRemovesNothingWhenAnInstanceIsUnknown(t *testing.T) {
 	removed, err := ev.e.GC(0)
 	require.ErrorContains(t, err, "nothing was removed")
 	assert.Empty(t, removed)
+}
+
+// A clone has the pin of its original and no record; an upgrade that died has a pin that is not on record yet.
+func TestGCKeepsThePinnedBuild(t *testing.T) {
+	ev := newEnv(t, "")
+	ev.build("2")
+	ev.build("3")
+	inst, err := resolve.Resolve(ev.cfg, ev.tree(), "x")
+	require.NoError(t, err)
+	require.NoError(t, resolve.PinBuild(inst.Paths.Runtime, "2"))
+	ev.now = time.Now().Add(time.Hour)
+	removed, err := ev.e.GC(0)
+	require.NoError(t, err)
+	assert.Empty(t, removed, "the unit has 1, the pin 2, and 3 is current")
+
+	require.NoError(t, os.Remove(filepath.Join(inst.Paths.Runtime, "generations.json")))
+	removed, err = ev.e.GC(0)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"product dayz-stable/1"}, removed)
+}
+
+func TestGCStopsAtARecordItCannotRead(t *testing.T) {
+	for _, file := range []string{"generations.json", "running.json", "build"} {
+		for name, spoil := range map[string]func(path string) error{
+			"unreadable": func(path string) error { return errors.Join(os.RemoveAll(path), os.Mkdir(path, 0o750)) },
+			"cut off":    func(path string) error { return os.WriteFile(path, nil, 0o600) },
+		} {
+			t.Run(file+" "+name, func(t *testing.T) {
+				ev := newEnv(t, "")
+				ev.started()
+				ev.mod("g2")
+				ev.mod("g3") // nothing uses g2
+				inst, err := resolve.Resolve(ev.cfg, ev.tree(), "x")
+				require.NoError(t, err)
+				require.NoError(t, spoil(filepath.Join(inst.Paths.Runtime, file)))
+				ev.now = time.Now().Add(time.Hour)
+				removed, err := ev.e.GC(0)
+				require.ErrorContains(t, err, "nothing was removed")
+				require.ErrorContains(t, err, file)
+				assert.Empty(t, removed)
+			})
+		}
+	}
 }
 
 func TestAnUpdateStaysPendingUntilTheServerRunsIt(t *testing.T) {

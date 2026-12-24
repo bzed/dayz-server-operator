@@ -416,10 +416,11 @@ type genStore interface {
 }
 
 // GC removes generations that no instance uses any more and that are older
-// than minAge: neither current, nor in the unit of a server, nor what a server
-// runs since before its unit was rewritten. So a running server never sees
-// files change. While an instance does not resolve, it is not known what that
-// one uses, and nothing is removed. It returns what it removed.
+// than minAge: neither current, nor in the unit of a server, nor its pinned
+// build, nor what a server runs since before its unit was rewritten. So a
+// running server never sees files change. While an instance does not resolve
+// or has a record that cannot be read, it is not known what that one uses, and
+// nothing is removed. It returns what it removed.
 func (e *Engine) GC(minAge time.Duration) ([]string, error) {
 	tree, err := e.Load()
 	if err != nil {
@@ -454,9 +455,11 @@ func (e *Engine) GC(minAge time.Duration) ([]string, error) {
 			s := modStore(m.Name)
 			targets[s.Root] = target{label: "mod " + m.Name, root: s.Root, store: s}
 		}
-		applied, _ := units.Applied(inst)
-		running, _ := units.Running(inst)
-		for _, g := range []units.Gens{applied, running} {
+		used, err := units.InUse(inst)
+		if err != nil {
+			return nil, fmt.Errorf("updates: nothing was removed: %w", err)
+		}
+		for _, g := range used {
 			keep[[2]string{product.ProductStore(root, inst.Product.Name).Root, g.Build}] = true
 			for name, gen := range g.Mods {
 				keep[[2]string{modStore(name).Root, gen}] = true

@@ -10,34 +10,53 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/bzed/dayz-server-operator/internal/resolve"
 )
 
 func runningFile(runtimeDir string) string { return filepath.Join(runtimeDir, "running.json") }
 
-// RecordRunning notes what the server that starts now runs: the generations its unit was last written
-// with. Only the render of a starting unit calls it. The unit may be rewritten later while the server
-// runs, that changes Applied and not Running.
-func RecordRunning(inst *resolve.Instance) error {
-	file := runningFile(inst.Paths.Runtime)
-	g, ok := Applied(inst)
-	if !ok { // an older record would be wrong now
-		if err := os.Remove(file); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("units: %w", err)
-		}
-		return nil
-	}
-	return writeGens(file, g)
+// RecordRunning notes what the server that starts now runs. Only the render of a starting unit calls it,
+// with the generations that the unit gives it. Neither the unit on disk nor its record say that: they may
+// be newer than what systemd has loaded, and are rewritten while the server runs.
+func RecordRunning(inst *resolve.Instance, g Gens) error {
+	return writeGens(runningFile(inst.Paths.Runtime), g)
 }
 
-// Running returns the generations that the server runs, or ran last if it is down. A server that has
-// not started since dzo records this has none, then it is what Applied says.
+// Running returns the generations that the server runs, or ran last if it is down. For a server that has
+// not started with a unit that names them it is what Applied says.
 func Running(inst *resolve.Instance) (Gens, bool) {
-	if g, ok := readGens(runningFile(inst.Paths.Runtime)); ok {
+	if g, ok, _ := readGens(runningFile(inst.Paths.Runtime)); ok {
 		return g, true
 	}
 	return Applied(inst)
+}
+
+// InUse returns every set of generations that must stay installed for an instance: what its server runs,
+// what its unit names, and what a sync would write now, which has the pinned build. A record that is there
+// and cannot be read is an error.
+func InUse(inst *resolve.Instance) ([]Gens, error) {
+	out := []Gens{GensOf(inst)}
+	for _, file := range []string{runningFile(inst.Paths.Runtime), gensFile(inst.Paths.Runtime)} {
+		g, ok, err := readGens(file)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			out = append(out, g)
+		}
+	}
+	pin := resolve.BuildPinFile(inst.Paths.Runtime)
+	b, err := os.ReadFile(pin) //nolint:gosec // dzo's own runtime dir
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		return nil, fmt.Errorf("units: %w", err)
+	case strings.TrimSpace(string(b)) == "":
+		return nil, fmt.Errorf("units: %s is empty, the build of %s is not known", pin, inst.Name)
+	}
+	return out, nil
 }
 
 // Waiting lists the mods (by name, sorted) with another generation installed than the server runs: what

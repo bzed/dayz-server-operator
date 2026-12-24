@@ -23,6 +23,7 @@ import (
 	"github.com/bzed/dayz-server-operator/internal/config"
 	"github.com/bzed/dayz-server-operator/internal/instance"
 	"github.com/bzed/dayz-server-operator/internal/jobs"
+	"github.com/bzed/dayz-server-operator/internal/notify"
 	"github.com/bzed/dayz-server-operator/internal/product"
 	"github.com/bzed/dayz-server-operator/internal/resolve"
 	"github.com/bzed/dayz-server-operator/internal/units"
@@ -39,15 +40,24 @@ type jobEnv struct {
 	ctl     string // the files of the fake systemctl: state, log, and what is to fail
 }
 
+// systemd starts the unit that it loaded at the last reload, not the one on disk. Its first command is the
+// render, which records the generations of the unit; that is all of a start that happens here.
 const fakeSystemctl = `#!/bin/sh
 cd "$(dirname "$0")" || exit 1
 echo "$@" >> log
 for a in "$@"; do
 	case $a in
 	show) echo "ActiveState=$(cat state)"; exit 0 ;;
-	start) [ -e start-fails ] && { echo failed > state; exit 1; }; echo active > state; exit 0 ;;
+	start)
+		gens=$(sed -n 's/^ExecStartPre=.*--generations=//p' loaded | tr '_-' '/+' | awk '{ while (length($0) % 4) $0 = $0 "="; print }')
+		[ -z "$gens" ] || echo "$gens" | base64 -d > RUNTIME/running.json
+		[ -e start-fails ] && { echo failed > state; exit 1; }
+		echo active > state; exit 0 ;;
 	stop) [ -e stop-hangs ] && exec sleep 60; echo inactive > state; exit 0 ;;
-	daemon-reload) [ -e reload-fails ] && { echo no reload; exit 1; }; exit 0 ;;
+	daemon-reload)
+		[ -e reload-fails ] && { echo no reload; exit 1; }
+		cp UNIT loaded 2>/dev/null || rm -f loaded
+		exit 0 ;;
 	esac
 done
 exit 0
@@ -59,7 +69,9 @@ func newJobEnv(t *testing.T, data string) *jobEnv {
 	cfgPath, _, _ := renderSetupIn(t, data)
 	e := &jobEnv{t: t, data: data, cfgPath: cfgPath, cfg: loadCfg(t, cfgPath), ctl: t.TempDir()}
 	e.store = jobs.Store{Dir: e.cfg.Paths.DB}
-	writeFile(t, filepath.Join(e.ctl, "systemctl"), fakeSystemctl)
+	q, _ := userDirs()
+	writeFile(t, filepath.Join(e.ctl, "systemctl"), strings.NewReplacer("UNIT", filepath.Join(q, "dzo-x.container"),
+		"RUNTIME", filepath.Join(data, "instances", "x", "runtime")).Replace(fakeSystemctl))
 	require.NoError(t, os.Chmod(filepath.Join(e.ctl, "systemctl"), 0o755)) //nolint:gosec // test fixture, needs to run
 	t.Setenv("PATH", e.ctl+string(os.PathListSeparator)+os.Getenv("PATH"))
 	e.setState("inactive")
@@ -78,7 +90,7 @@ func newJobEnv(t *testing.T, data string) *jobEnv {
 		require.NoError(t, btrfs.CreateSubvolume(filepath.Join(data, "instances", "x")))
 	}
 	e.apply()
-	require.NoError(t, units.RecordRunning(e.inst()))
+	e.started()
 	return e
 }
 
@@ -100,6 +112,12 @@ func (e *jobEnv) apply() {
 	e.t.Helper()
 	out, err := runCmd(e.t, "instance", "apply", "x", "--config", e.cfgPath)
 	require.NoError(e.t, err, "apply: %s", out)
+}
+
+// started is a start of the server with the unit as it is.
+func (e *jobEnv) started() {
+	e.t.Helper()
+	require.NoError(e.t, units.RecordRunning(e.inst(), units.GensOf(e.inst())))
 }
 
 func (e *jobEnv) inst() *resolve.Instance {
@@ -140,6 +158,12 @@ func (e *jobEnv) unit() string {
 	q, _ := userDirs()
 	b, err := os.ReadFile(filepath.Join(q, "dzo-x.container")) //nolint:gosec // test fixture
 	require.NoError(e.t, err)
+	return string(b)
+}
+
+// loaded is the unit that systemd would start.
+func (e *jobEnv) loaded() string {
+	b, _ := os.ReadFile(filepath.Join(e.ctl, "loaded"))
 	return string(b)
 }
 
@@ -320,7 +344,7 @@ func TestDeployIsNotCutOffInTheSwitch(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	down := func(ctx context.Context, r jobs.Record, done func(string) bool, finish func(string) error) ([]string, error) {
 		return e.deploy()(ctx, r, done, func(s string) error {
-			if strings.HasPrefix(s, "mods:") { // right before the switch
+			if s == "snapshot" { // right before the switch
 				cancel()
 			}
 			return finish(s)
@@ -532,34 +556,88 @@ type commandFunc func(cmd string) (string, error)
 
 func (f commandFunc) Command(_ context.Context, cmd string) (string, error) { return f(cmd) }
 
-func TestJobWithABrokenSite(t *testing.T) {
-	e := newJobEnv(t, t.TempDir())
-	e.setState("active")
-	e.mod("g2")
-	before := e.unit()
-	c, out := testCmd()
-	r := jobRunner(c, e.cfg, e.cfgPath, "x")
+// quickRunner is the runner of x on a clock that only its sleeps move. said is what went to RCon; heard is
+// called before that, sent are the notifications.
+func (e *jobEnv) quickRunner(heard func(cmd string)) (r jobs.Runner, said *[]string, sent *[]notify.Event) {
+	c, _ := testCmd()
+	r = jobRunner(c, e.cfg, e.cfgPath, "x")
 	clk := &jobClock{t: time.Now()}
 	r.Now, r.Sleep = clk.now, clk.sleep
-	var said []string
+	said, sent = &[]string{}, &[]notify.Event{}
 	r.Steps.Dial = func(context.Context) (instance.Commander, error) {
 		return commandFunc(func(cmd string) (string, error) {
-			said = append(said, cmd)
-			if cmd == "#lock" {
-				writeFile(t, e.yaml(), "name: x\nbogus: [\n")
+			*said = append(*said, cmd)
+			if heard != nil {
+				heard(cmd)
 			}
 			return "", nil
 		}), nil
 	}
-	id := e.request(jobs.Request{Kind: jobs.KindRestart, Reason: jobs.ReasonManual, Timeline: jobs.Timeline{Minutes: 5, Lock: 2, Kick: 1}})
-	rec, err := r.Run(t.Context(), "x", id)
-	require.NoError(t, err)
-	assert.Equal(t, jobs.PhaseFailed, rec.Phase, "%s", out)
-	assert.Contains(t, rec.Error, "x/instance.yaml")
-	assert.Contains(t, said, "#kick -1", "the countdown went on to its end")
-	assert.Equal(t, "active", e.state(), "the server was started again")
-	assert.Equal(t, before, e.unit())
-	assert.Empty(t, rec.Installed)
+	r.Event = func(_ context.Context, ev notify.Event) { *sent = append(*sent, ev) }
+	return r, said, sent
+}
+
+func (e *jobEnv) breakSite() { writeFile(e.t, e.yaml(), "name: x\nbogus: [\n") }
+
+func TestJobWithABrokenSite(t *testing.T) {
+	restart := jobs.Request{Kind: jobs.KindRestart, Reason: jobs.ReasonManual, Timeline: jobs.Timeline{Minutes: 5, Lock: 2, Kick: 1}}
+	for name, broken := range map[string]func(e *jobEnv){
+		"the site":          (*jobEnv).breakSite,
+		"the configuration": func(e *jobEnv) { writeFile(e.t, e.cfgPath, "paths: [\n") },
+		"a mod not downloaded": func(e *jobEnv) {
+			b, err := os.ReadFile(e.yaml())
+			require.NoError(e.t, err)
+			writeFile(e.t, e.yaml(), strings.Replace(string(b), "mods: [", "mods: [{id: 77}, ", 1))
+		},
+	} {
+		t.Run("in the countdown "+name, func(t *testing.T) {
+			e := newJobEnv(t, t.TempDir())
+			e.setState("active")
+			e.mod("g2")
+			before := e.unit()
+			r, said, _ := e.quickRunner(func(cmd string) {
+				if cmd == "#lock" {
+					broken(e)
+				}
+			})
+			rec, err := r.Run(t.Context(), "x", e.request(restart))
+			require.NoError(t, err)
+			assert.Equal(t, jobs.PhaseFailed, rec.Phase)
+			assert.NotEmpty(t, rec.Error)
+			assert.Contains(t, *said, "#kick -1", "the countdown went on to its end")
+			assert.Equal(t, []string{"say -1 The restart was cancelled", "#unlock"}, (*said)[len(*said)-2:])
+			assert.NotContains(t, e.calls(), "stop dzo-x.service")
+			assert.Equal(t, "active", e.state())
+			assert.Equal(t, before, e.unit())
+			assert.Len(t, e.history(), 1)
+		})
+	}
+	t.Run("after the stop", func(t *testing.T) {
+		e := newJobEnv(t, t.TempDir())
+		e.setState("active")
+		e.mod("g2")
+		before := e.unit()
+		r, _, _ := e.quickRunner(nil)
+		r.Server = stopThen{r.Server, e.breakSite}
+		rec, err := r.Run(t.Context(), "x", e.request(restart))
+		require.NoError(t, err)
+		assert.Equal(t, jobs.PhaseFailed, rec.Phase)
+		assert.Contains(t, rec.Error, "x/instance.yaml")
+		assert.Equal(t, "active", e.state(), "the start was tried")
+		assert.Equal(t, before, e.unit())
+		assert.Empty(t, rec.Installed)
+	})
+}
+
+// stopThen is a server that something happens to right after its stop.
+type stopThen struct {
+	jobs.Server
+	then func()
+}
+
+func (s stopThen) Stop(ctx context.Context, name string) error {
+	defer s.then()
+	return s.Server.Stop(ctx, name)
 }
 
 // A site that is broken from the start: there is no way to tell the players, and nothing can be deployed.
@@ -697,19 +775,22 @@ func TestJobLogHasNoSecrets(t *testing.T) {
 	e.cfg = loadCfg(t, e.cfgPath)
 	require.Equal(t, filepath.Join(e.data, "secrets"), e.cfg.Paths.Secrets)
 	e.mod("g2")
-	writeHook(t, e.data, "pre_update.sh", "echo rcon is rc0npassw0rd, git is https://bob:s3cret@example.org/m.git; echo bob:s3cret@ rc0npassw0rd >&2")
+	writeHook(t, e.data, "pre_update.sh", "echo rcon is rc0npassw0rd, git is https://bob:s3cret@example.org/m.git; echo bob:s3cret@ rc0npassw0rd >&2; "+
+		"echo two at: https://bob:pa@s3cret@example.org/m.git; echo n3wpassw0rd > "+filepath.Join(e.data, "secrets", "rcon", "x")+"; echo rotated: n3wpassw0rd, was rc0npassw0rd")
 	b, err := os.ReadFile(e.yaml())
 	require.NoError(t, err)
 	writeFile(t, e.yaml(), regexp.MustCompile(`git: [^,]+`).ReplaceAllString(string(b), `git: "http://bob:s3cret@127.0.0.1:1/"`))
 
 	secret := func(where, text string) {
-		for _, s := range []string{"t0ken", "rc0npassw0rd", "s3cret"} {
+		for _, s := range []string{"t0ken", "rc0npassw0rd", "n3wpassw0rd", "s3cret"} {
 			assert.NotContains(t, text, s, where)
 		}
 	}
 	_, err = runCmd(t, "instance", "job", "x", e.request(jobs.Request{Kind: jobs.KindRestart, Reason: jobs.ReasonManual}), "--config", e.cfgPath)
 	require.NoError(t, err)
 	assert.Contains(t, e.log(), "rcon is ***, git is https://***@example.org/m.git")
+	assert.Contains(t, e.log(), "two at: https://***@example.org/m.git")
+	assert.Contains(t, e.log(), "rotated: ***, was ***")
 	assert.Contains(t, e.log(), "notification failed")
 	secret("the log", e.log())
 
@@ -758,32 +839,6 @@ func TestJobSettings(t *testing.T) {
 	writeFile(t, e.yaml(), "name: x\nbogus: [\n") // the settings are kept
 	assert.Equal(t, "chat", r.Steps.Rules(jobs.Record{Request: jobs.Request{Reason: jobs.ReasonScheduled}})[0].Way)
 	assert.Equal(t, "rcon", r.Steps.Rules(jobs.Record{Request: jobs.Request{Reason: jobs.ReasonUpdate}})[0].Way)
-}
-
-func TestRenderOfAStartingUnitRecordsRunning(t *testing.T) {
-	for state, recorded := range map[string]bool{"activating": true, "active": false, "inactive": false} {
-		t.Run(state, func(t *testing.T) {
-			e := newJobEnv(t, t.TempDir())
-			e.mod("g2")
-			e.apply()
-			e.setState(state)
-			out, err := runCmd(t, "instance", "render", "x", "--config", e.cfgPath)
-			require.NoError(t, err, out)
-			g, ok := units.Running(e.inst())
-			require.True(t, ok)
-			assert.Equal(t, map[bool]string{true: "g2", false: "g1"}[recorded], g.Mods["@tools"])
-		})
-	}
-	t.Run("failed", func(t *testing.T) {
-		e := newJobEnv(t, t.TempDir())
-		e.mod("g2")
-		e.apply()
-		e.setState("activating")
-		require.NoError(t, os.Remove(filepath.Join(e.data, "site", "instances", "x", "serverDZ.cfg")))
-		_, err := runCmd(t, "instance", "render", "x", "--config", e.cfgPath)
-		require.Error(t, err)
-		assert.Equal(t, []string{"@tools"}, units.Waiting(e.inst()), "this start did not happen")
-	})
 }
 
 func TestCrashSummaryWritesHistory(t *testing.T) {

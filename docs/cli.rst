@@ -59,7 +59,8 @@ Products and updates
      - pending updates and what the update engine decided last
    * - ``dzo update gc [--min-age <d>]``
      - remove generations of server builds and mods that no instance uses (default: older than 14 days).
-       What a server runs always stays. While an instance does not resolve, the command removes nothing and fails
+       What a server runs always stays. While an instance does not resolve, or its record of the generations
+       is not readable, the command removes nothing and fails
    * - ``dzo cache list | gc <store dir> [--keep N]``
      - low-level: list the generations of one store, or remove all but the newest ``--keep`` (default 3); the
        current one always stays

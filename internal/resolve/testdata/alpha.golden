@@ -122,7 +122,7 @@ StopTimeout=120
 
 [Service]
 ExecStartPre=-/usr/bin/dzo logs rotate alpha
-ExecStartPre=/usr/bin/dzo instance render alpha
+ExecStartPre=/usr/bin/dzo instance render alpha --generations=eyJidWlsZCI6IjEwMCIsIm1vZHMiOnsiQDE1NTkyMTIwMzYiOiIxMTEiLCJAMTgyODQzOTEyNCI6IjIyMiJ9fQ
 Restart=always
 SuccessExitStatus=255
 RestartSec=15s
