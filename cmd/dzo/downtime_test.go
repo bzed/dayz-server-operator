@@ -80,6 +80,117 @@ func TestAFailedStepKeepsTheModsThatRan(t *testing.T) {
 	}
 }
 
+// moreMod adds the mod @more to the list of x.
+func (e *jobEnv) moreMod() {
+	e.t.Helper()
+	writeFile(e.t, filepath.Join(e.data, "site", "site.yaml"), "local_mods:\n  tools: {path: "+e.data+"/src}\n  more: {path: "+e.data+"/src}\n")
+	s := product.LocalModStore(e.cfg.Paths.Cache, "more")
+	dir, err := s.NewGeneration("m1")
+	require.NoError(e.t, err)
+	writeFile(e.t, filepath.Join(dir, "addons", "a.pbo"), "m1")
+	require.NoError(e.t, s.SetCurrent("m1"))
+	e.edit("mods: [", "mods: [{local: more, server: true}, ")
+}
+
+// edit changes the configuration of x.
+func (e *jobEnv) edit(old, now string) {
+	e.t.Helper()
+	b, err := os.ReadFile(e.yaml())
+	require.NoError(e.t, err)
+	require.Contains(e.t, string(b), old)
+	writeFile(e.t, e.yaml(), strings.Replace(string(b), old, now, 1))
+}
+
+// An applied change of the mod list is what the admin wants, and no update that a hook can refuse.
+func TestAChangedModListKeepsNoServerDown(t *testing.T) {
+	const more, tools = "{local: more, server: true}, ", "{local: tools, server: true}"
+	deploy := jobs.Request{Kind: jobs.KindRestart, Reason: jobs.ReasonManual}
+	upgrade := jobs.Request{Kind: jobs.KindRestart, Reason: jobs.ReasonUpgrade, Build: "2", PrevBuild: "1"}
+	for name, tc := range map[string]struct {
+		request jobs.Request
+		change  func(e *jobEnv) // after the server ran @tools g1 and @more m1
+		want    []string        // in the unit that was started
+		not     []string
+	}{
+		"removed then an upgrade": {upgrade, func(e *jobEnv) {
+			e.edit("mods: ["+more+tools+"]", "mods: []")
+			e.apply()
+		}, nil, []string{"@tools", "@more"}},
+		"removed then an update": {deploy, func(e *jobEnv) {
+			e.edit(more, "")
+			e.apply()
+			e.mod("g2")
+		}, []string{"/tools/g1:"}, []string{"@more"}},
+		"removed and updated": {deploy, func(e *jobEnv) {
+			e.edit(more, "")
+			e.mod("g2")
+			e.apply()
+		}, []string{"/tools/g1:"}, []string{"@more"}},
+		"removed after the apply": {deploy, func(e *jobEnv) {
+			e.mod("g2")
+			e.apply()
+			e.edit(more, "")
+		}, []string{"/tools/g1:"}, []string{"@more"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, _ := upgradeEnv(t, t.TempDir())
+			e.moreMod()
+			e.apply()
+			e.started()
+			tc.change(e)
+			writeHook(t, e.data, "pre_update.sh", "exit 1")
+			r, _, _ := e.quickRunner(nil)
+			rec, err := r.Run(t.Context(), "x", e.request(tc.request))
+			require.NoError(t, err)
+			assert.Equal(t, jobs.PhaseFailed, rec.Phase)
+			assert.Contains(t, rec.Error, "pre_update hook")
+			assert.NotContains(t, rec.Error, "stays down")
+			assert.Equal(t, "active", e.state())
+			assert.Contains(t, e.loaded(), "/dayz-stable/1:/dayz")
+			assert.NotContains(t, e.loaded(), "/tools/g2:")
+			for _, s := range tc.want {
+				assert.Contains(t, e.loaded(), s)
+			}
+			for _, s := range tc.not {
+				assert.NotContains(t, e.loaded(), s)
+			}
+		})
+	}
+	for name, update := range map[string]bool{"added": false, "added and updated": true} {
+		t.Run(name, func(t *testing.T) {
+			e, _ := upgradeEnv(t, t.TempDir())
+			e.moreMod()
+			if update {
+				e.mod("g2")
+			}
+			e.apply()
+			writeHook(t, e.data, "pre_update.sh", "exit 1")
+			r, _, _ := e.quickRunner(nil)
+			rec, err := r.Run(t.Context(), "x", e.request(upgrade))
+			require.NoError(t, err)
+			assert.NotContains(t, rec.Error, "stays down")
+			assert.Equal(t, "active", e.state())
+			assert.Contains(t, e.loaded(), "/more/m1:")
+			assert.Contains(t, e.loaded(), "/tools/g1:")
+		})
+	}
+}
+
+// systemd does not answer, but there is nothing that it would have to read.
+func TestAFailedReloadAloneKeepsNoServerDown(t *testing.T) {
+	e := newJobEnv(t, t.TempDir())
+	e.mod("g2")
+	writeHook(t, e.data, "pre_update.sh", "exit 1")
+	e.let("reload-fails", true)
+	r, _, _ := e.quickRunner(nil)
+	rec, err := r.Run(t.Context(), "x", e.request(jobs.Request{Kind: jobs.KindRestart, Reason: jobs.ReasonManual}))
+	require.NoError(t, err)
+	assert.Equal(t, jobs.PhaseFailed, rec.Phase)
+	assert.NotContains(t, rec.Error, "stays down")
+	assert.Equal(t, "active", e.state())
+	assert.Contains(t, e.loaded(), "/tools/g1:")
+}
+
 // When the unit cannot be put back, a start would bring the update that was refused.
 func TestAServerWhoseUnitCannotBePutBackStaysDown(t *testing.T) {
 	for name, tc := range map[string]struct {

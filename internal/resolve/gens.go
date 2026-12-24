@@ -7,10 +7,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/bzed/dayz-server-operator/internal/cache"
@@ -72,9 +70,8 @@ func UnitGens(unit string) (g Gens, ok bool) {
 	return Gens{}, false
 }
 
-// At returns the instance with other generations, for a unit that runs what a server ran before. A mod that
-// is not in g is left out: that server did not have it. A mod of g that is not in the list any more, or a
-// generation that is not installed, is an error.
+// At returns the instance with other generations, for a unit that runs what a server ran before. It has the
+// mods that are both in its list and in g. A generation that is not installed is an error.
 func (i *Instance) At(cfg *config.Config, g Gens) (*Instance, error) {
 	dir := func(s *cache.Store, what, gen string) (string, error) {
 		d := filepath.Join(s.Root, gen)
@@ -90,21 +87,16 @@ func (i *Instance) At(cfg *config.Config, g Gens) (*Instance, error) {
 	if out.Product.Dir, err = dir(product.ProductStore(cfg.Paths.Cache, i.Product.Name), "the build", g.Build); err != nil {
 		return nil, err
 	}
-	left := maps.Clone(g.Mods)
 	for _, m := range i.Mods {
-		gen, ran := left[m.Name]
-		if !ran {
+		gen, ok := g.Mods[m.Name]
+		if !ok {
 			continue
 		}
-		delete(left, m.Name)
 		m.Generation = gen
 		if m.Dir, err = dir(modStore(cfg, i.Product.WorkshopAppID, m.ID, m.Local), "the mod "+m.Name, gen); err != nil {
 			return nil, err
 		}
 		out.Mods = append(out.Mods, m)
-	}
-	if len(left) > 0 {
-		return nil, fmt.Errorf("the mod list of %s has lost %s", i.Name, strings.Join(slices.Sorted(maps.Keys(left)), ", "))
 	}
 	out.Quadlet = buildQuadlet(&out)
 	return &out, nil

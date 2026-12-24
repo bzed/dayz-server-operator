@@ -68,17 +68,17 @@ func TestPutBack(t *testing.T) {
 			e.sync(false)
 			require.NotEqual(t, before, e.unit())
 
-			wrote, err := PutBack(t.Context(), e.opts, e.lc, "x", "")
+			res, err := PutBack(t.Context(), e.opts, e.lc, "x", "")
 			require.NoError(t, err)
-			assert.True(t, wrote)
+			assert.NotEmpty(t, res.Written)
 			assert.Equal(t, before, e.unit())
 			calls := e.calls()
 			assert.Contains(t, calls[len(calls)-1], "daemon-reload")
 			assert.Equal(t, []string{"@tools"}, Pending(e.inst("x")), "a sync holds it back again")
 
-			wrote, err = PutBack(t.Context(), e.opts, e.lc, "x", "")
+			res, err = PutBack(t.Context(), e.opts, e.lc, "x", "")
 			require.NoError(t, err)
-			assert.False(t, wrote)
+			assert.Empty(t, res.Written)
 			assert.Greater(t, len(e.calls()), len(calls), "but systemd may not know it yet")
 		})
 	}
@@ -104,31 +104,100 @@ func TestPutBackLooksAtTheUnitToo(t *testing.T) {
 	e := applied(t, false)
 	i := e.inst("x")
 	require.NoError(t, writeGens(gensFile(i.Paths.Runtime), Gens{Build: "1", Mods: map[string]string{"@tools": "g1"}}))
-	wrote, err := PutBack(t.Context(), e.opts, e.lc, "x", "")
+	res, err := PutBack(t.Context(), e.opts, e.lc, "x", "")
 	require.NoError(t, err)
-	assert.True(t, wrote)
+	assert.NotEmpty(t, res.Written)
 	assert.Contains(t, e.unit(), "/tools/g1:")
 }
 
+// more adds the mod @more to the list of x.
+func (e *env) more() {
+	e.t.Helper()
+	write(e.t, filepath.Join(e.data, "site", "site.yaml"), "image: localhost/dzo-runtime:test\nlocal_mods:\n  tools: {path: /nope}\n  more: {path: /nope}\n")
+	e.yaml("  - {local: tools, server: true}\n", "  - {local: tools, server: true}\n  - {local: more, server: true}\n")
+	e.localMod("more", "m1")
+}
+
+// An applied change of the list stays: only what ran in another generation, or another build, is put back.
 func TestPutBackAChangedModList(t *testing.T) {
-	t.Run("a new mod", func(t *testing.T) {
+	t.Run("added and updated", func(t *testing.T) {
 		e := applied(t, false)
-		write(t, filepath.Join(e.data, "site", "site.yaml"), "image: localhost/dzo-runtime:test\nlocal_mods:\n  tools: {path: /nope}\n  more: {path: /nope}\n")
-		e.yaml("  - {local: tools, server: true}\n", "  - {local: tools, server: true}\n  - {local: more, server: true}\n")
-		e.localMod("more", "m1")
+		e.more()
 		e.sync(false)
-		require.Contains(t, e.unit(), "@more")
 		_, err := PutBack(t.Context(), e.opts, e.lc, "x", "")
 		require.NoError(t, err)
-		assert.NotContains(t, e.unit(), "@more", "the server did not have it")
+		assert.Contains(t, e.unit(), "/more/m1:")
+		assert.Contains(t, e.unit(), "/tools/g1:")
+		g, _ := Applied(e.inst("x"))
+		assert.Equal(t, Gens{Build: "1", Mods: map[string]string{"@tools": "g1", "@more": "m1"}}, g)
+	})
+	t.Run("added and not applied", func(t *testing.T) {
+		e := applied(t, false)
+		e.more()
+		_, err := PutBack(t.Context(), e.opts, e.lc, "x", "")
+		require.NoError(t, err)
+		assert.NotContains(t, e.unit(), "@more")
 		assert.Contains(t, e.unit(), "/tools/g1:")
 	})
-	t.Run("a mod that left", func(t *testing.T) {
+	t.Run("removed", func(t *testing.T) {
 		e := applied(t, false)
 		e.yaml("mods:\n  - {local: tools, server: true}\n", "")
 		e.sync(false)
+		before := e.unit()
 		_, err := PutBack(t.Context(), e.opts, e.lc, "x", "")
-		require.ErrorContains(t, err, "@tools")
+		require.NoError(t, err)
+		assert.Equal(t, before, e.unit())
+	})
+	t.Run("removed and another build", func(t *testing.T) {
+		e := applied(t, false)
+		e.yaml("mods:\n  - {local: tools, server: true}\n", "")
+		e.install("dayz-stable", "2")
+		require.NoError(t, resolve.PinBuild(e.inst("x").Paths.Runtime, "2"))
+		e.sync(false)
+		_, err := PutBack(t.Context(), e.opts, e.lc, "x", "1")
+		require.NoError(t, err)
+		assert.Contains(t, e.unit(), "/dayz-stable/1:/dayz")
+		assert.NotContains(t, e.unit(), "@tools")
+	})
+}
+
+// failReloads makes the next n reloads fail.
+func (e *env) failReloads(n int) {
+	e.t.Helper()
+	write(e.t, filepath.Join(e.data, "fails"), strings.Repeat("x\n", n))
+	write(e.t, filepath.Join(e.data, "systemctl"), "#!/bin/sh\necho \"$@\" >> "+filepath.Join(e.data, "systemctl.log")+
+		"\ncd "+e.data+"\n[ \"$2\" = daemon-reload ] && [ -s fails ] && { sed -i 1d fails; echo no reload; exit 1; }\nexit 0\n")
+}
+
+func TestPutBackReloads(t *testing.T) {
+	t.Run("the second try", func(t *testing.T) {
+		e := applied(t, false)
+		e.failReloads(1)
+		_, err := PutBack(t.Context(), e.opts, e.lc, "x", "")
+		require.NoError(t, err)
+	})
+	t.Run("nothing to read", func(t *testing.T) {
+		e := applied(t, false)
+		_, err := PutBack(t.Context(), e.opts, e.lc, "x", "")
+		require.NoError(t, err)
+		e.failReloads(2)
+		res, err := PutBack(t.Context(), e.opts, e.lc, "x", "")
+		require.NoError(t, err)
+		require.Len(t, res.Warnings, 1)
+		assert.Contains(t, res.Warnings[0], "daemon-reload")
+	})
+	t.Run("systemd still has the update", func(t *testing.T) {
+		e := applied(t, false)
+		e.failReloads(4)
+		for range 2 { // the unit on disk is right for the second one, but nobody has read it
+			_, err := PutBack(t.Context(), e.opts, e.lc, "x", "")
+			require.ErrorContains(t, err, "daemon-reload")
+			assert.Contains(t, e.unit(), "/tools/g1:")
+		}
+		_, err := PutBack(t.Context(), e.opts, e.lc, "x", "")
+		require.NoError(t, err)
+		g, _ := Applied(e.inst("x"))
+		assert.Equal(t, "g1", g.Mods["@tools"])
 	})
 }
 
@@ -152,8 +221,8 @@ func TestPutBackFails(t *testing.T) {
 
 func TestPutBackOfAServerThatWasNeverDeployed(t *testing.T) {
 	e := newEnv(t)
-	wrote, err := PutBack(t.Context(), e.opts, e.lc, "x", "")
+	res, err := PutBack(t.Context(), e.opts, e.lc, "x", "")
 	require.NoError(t, err)
-	assert.False(t, wrote)
+	assert.Empty(t, res.Written)
 	assert.Empty(t, e.unit())
 }

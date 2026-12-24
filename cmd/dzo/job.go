@@ -288,17 +288,18 @@ func unchanged(done func(string) bool) string {
 
 // holdBack is the end of a downtime that failed with err before the units were switched. The update did
 // not get its hook and its snapshot, but `dzo instance apply` may have written it to the unit. So the unit
-// gets the mods again that the server ran, and the build, if that is given. If that fails, the server must
-// not start.
+// gets its mods again in the generations that the server ran, and the build, if that is given. If that
+// fails, the server must not start.
 func holdBack(ctx context.Context, cmd *cobra.Command, cfg *config.Config, configPath, name, build string, lc instance.Lifecycle, err error) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), switchTimeout)
 	defer cancel()
-	wrote, perr := units.PutBack(ctx, unitOptions(cfg, configPath, "", ""), lc, name, build)
+	res, perr := units.PutBack(ctx, unitOptions(cfg, configPath, "", ""), lc, name, build)
 	if perr != nil {
 		return fmt.Errorf("%w; %w, because its unit may bring the update and could not be put back: %w", err, instance.ErrKeepDown, perr)
 	}
-	if wrote {
-		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "the unit of %s has the mods again that the server ran\n", name)
+	printWarnings(cmd.ErrOrStderr(), res.Warnings)
+	if len(res.Written) > 0 {
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "the unit of %s has its mods again in the generations that the server ran\n", name)
 	}
 	return err
 }

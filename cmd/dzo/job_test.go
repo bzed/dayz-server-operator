@@ -459,6 +459,14 @@ func TestUpgradePutsTheUnitBackToo(t *testing.T) {
 	require.ErrorContains(t, err, "daemon-reload")
 	assert.Equal(t, "1", e.pin())
 	assert.Contains(t, e.unit(), "/dayz-stable/1:/dayz", "the next start must not bring build 2")
+
+	// The record shows that systemd has not read the unit yet. The next failure reads it.
+	e.let("reload-fails", false)
+	reloads := strings.Count(e.calls(), "daemon-reload")
+	_, err = p.run(t.Context(), e.upgrade(), jobs.Record{Request: jobs.Request{Build: "9", PrevBuild: "1"}})
+	require.ErrorContains(t, err, "not installed")
+	assert.NotContains(t, err.Error(), "stays down")
+	assert.Greater(t, strings.Count(e.calls(), "daemon-reload"), reloads)
 	g, _ := units.Applied(e.inst())
 	assert.Equal(t, "1", g.Build)
 }
