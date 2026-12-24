@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/bzed/dayz-server-operator/internal/admin"
 	"github.com/bzed/dayz-server-operator/internal/config"
+	"github.com/bzed/dayz-server-operator/internal/instance"
 	"github.com/bzed/dayz-server-operator/internal/quadlet"
 	"github.com/bzed/dayz-server-operator/internal/site"
 )
@@ -159,6 +161,25 @@ func TestStopMethods(t *testing.T) {
 	assert.Equal(t, "/bin/sh", q.Exec[0])
 	assert.True(t, strings.HasSuffix(q.Exec[2], " </stdin"), "stdin: %v", q.Exec)
 	assert.Contains(t, q.Exec[2], "'-mod=@1559212036'")
+}
+
+// systemd must not kill a stop that takes as long as it may: that ends as a crash ("timeout").
+func TestTheUnitOutlastsTheSlowestStop(t *testing.T) {
+	for _, timeout := range []time.Duration{0, time.Second, 10 * time.Minute} {
+		cfg, tree, _ := fixture(t, true)
+		raw := tree.Instances["alpha"]
+		raw.Stop.Timeout = site.Duration(timeout)
+		tree.Instances["alpha"] = raw
+		inst, err := Resolve(cfg, tree, "alpha")
+		require.NoError(t, err)
+		q := inst.Quadlet
+		require.Len(t, q.ExecStop, 1)
+		_, arg, _ := strings.Cut(q.ExecStop[0], "--timeout ")
+		wait, err := time.ParseDuration(arg)
+		require.NoError(t, err)
+		// The login, the answer to #shutdown, the wait, the last look, and then podman.
+		assert.Less(t, 2*instance.ShutdownRCon+wait+time.Second+q.StopTimeout, q.TimeoutStopSec, timeout)
+	}
 }
 
 func TestResolveErrors(t *testing.T) {

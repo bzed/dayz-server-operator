@@ -935,8 +935,9 @@ Keys:
    How the server is brought down, for ``dzo instance stop``, every restart (maintenance,
    updates, ``dzo restart``) and a reboot of the host. ``method: rcon`` (the default)
    sends ``#shutdown`` over RCon, waits up to ``timeout`` (default ``30s``) for the
-   process to exit, and kills it when it does not. A server whose RCon does not answer within 10 seconds is
-   killed without that wait. The restart that follows is
+   process to exit, and kills it when it does not. A server whose RCon does not answer the
+   login within 10 seconds is killed without that wait. One that took the login but does not answer
+   ``#shutdown`` within 10 seconds can still be saving, so it gets the wait too. The restart that follows is
    immediate, and dzo does not announce it to players (use ``dzo restart``
    for a countdown). ``method: kill`` skips the request and kills the server at once.
    ``ignore_asserts`` (default ``true``) starts the server with a stdin that answers

@@ -515,13 +515,7 @@ func newInstanceShutdownCmd() *cobra.Command {
 				logf("%v", err)
 				return nil
 			}
-			running := func(ctx context.Context) (bool, error) {
-				b, err := exec.CommandContext(ctx, "podman", "inspect", "-f", "{{.State.Running}}", "dzo-"+inst.Name).Output() //nolint:gosec // our container's name
-				if err != nil {
-					return false, nil // no such container: nothing runs
-				}
-				return strings.TrimSpace(string(b)) == "true", nil
-			}
+			running := func(ctx context.Context) (bool, error) { return containerRuns(ctx, "dzo-"+inst.Name) }
 			client, err := battleye.Dial(inst.RConAddr(), pw, battleye.WithLoginTimeout(instance.ShutdownRCon))
 			if err != nil {
 				logf("RCon unreachable (%v), leaving it to the hard stop", err)
@@ -535,6 +529,18 @@ func newInstanceShutdownCmd() *cobra.Command {
 	configFlag(cmd, &configPath)
 	cmd.Flags().DurationVar(&timeout, "timeout", 30*time.Second, "how long to wait for the server to exit before the hard stop")
 	return cmd
+}
+
+// containerRuns reports whether a container of ours runs. Without an answer in time that is not known.
+func containerRuns(ctx context.Context, name string) (bool, error) {
+	b, err := exec.CommandContext(ctx, "podman", "inspect", "-f", "{{.State.Running}}", name).Output() //nolint:gosec // our container's name
+	switch {
+	case ctx.Err() != nil:
+		return false, ctx.Err()
+	case err != nil:
+		return false, nil // no such container: nothing runs
+	}
+	return strings.TrimSpace(string(b)) == "true", nil
 }
 
 func newInstanceAckFailureCmd() *cobra.Command {

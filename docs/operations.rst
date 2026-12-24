@@ -152,8 +152,11 @@ Every stop goes through the unit: ``dzo stop``, every restart, an update, a rebo
 ``rcon`` (default)
    ``dzo instance shutdown`` sends ``#shutdown`` over RCon and waits up to
    ``stop.timeout`` (30 s) for the process to exit. Then podman stops the container
-   (``SIGTERM``, ``SIGKILL`` after 120 s). The restart is immediate. If RCon does not answer the login or
-   ``#shutdown`` within 10 seconds each, dzo does not wait longer, and podman stops the container at once.
+   (``SIGTERM``, ``SIGKILL`` after 120 s). The restart is immediate. If RCon does not answer the login
+   within 10 seconds, podman stops the container at once. If the server took the login but does not answer
+   ``#shutdown`` within 10 seconds, it can still be saving. Then dzo also waits up to ``stop.timeout`` for the process
+   to exit. So the slowest stop takes ``stop.timeout`` plus 20 seconds, and then the up to 120 s of podman. The time
+   limit of the unit (``TimeoutStopSec``) is longer, and it follows ``stop.timeout``.
 ``kill``
    No request: ``SIGTERM`` and, one second later, ``SIGKILL``.
 
