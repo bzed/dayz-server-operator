@@ -73,6 +73,7 @@ func TestLoadTreeErrors(t *testing.T) {
 		{"bad preset", map[string]string{"integrations/maps/v.yaml": "gitt: x\n"}, "gitt"},
 		{"name mismatch", map[string]string{"instances/b/instance.yaml": goodInstance}, "does not match directory"},
 		{"name of a job unit", map[string]string{"instances/job@x/instance.yaml": strings.Replace(goodInstance, "name: a", "name: job@x", 1)}, "must not start with"},
+		{"name of the watchdog unit", map[string]string{"instances/watchdog/instance.yaml": strings.Replace(goodInstance, "name: a", "name: watchdog", 1)}, "must not be \"watchdog\""},
 		{"name like a flag", map[string]string{"instances/-x/instance.yaml": strings.Replace(goodInstance, "name: a", "name: -x", 1)}, "must not start with"},
 		{"invalid instance", map[string]string{"instances/a/instance.yaml": "name: a\n"}, "product is required"},
 		{"bad instance yaml", map[string]string{"instances/a/instance.yaml": "name: [\n"}, "parse"},

@@ -76,10 +76,11 @@ Instances
    * - ``dzo instance create <name>``
      - first render: subvolume, pristine mission, first live mission (fails if the instance exists)
    * - ``dzo instance apply <name> [--dry-run]``
-     - (re)generate the units and timers
+     - (re)generate the units and timers, and reload ``dzo serve`` if it runs (:ref:`applying`)
    * - ``dzo units sync [--dry-run] [--deploy <name>|*]``
      - write the quadlets and timers of every instance and of the host, and remove the ones that no longer apply.
-       It never starts or stops a game server. ``--deploy`` writes the new generations of instances with pending
+       It never starts or stops a game server. It reloads ``dzo serve`` if that runs (:ref:`applying`).
+       ``--deploy`` writes the new generations of instances with pending
        updates now
    * - ``dzo instance clone <old> <new> [--force]``
      - copy an instance's data into a new instance of the site repository

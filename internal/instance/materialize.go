@@ -38,6 +38,7 @@ type TimerUnit struct {
 	ExecStart   string   // the paired .service's ExecStart command line
 	OnCalendar  []string // systemd calendar expressions; at least one required
 	Persistent  bool     // OnCalendar catch-up after downtime
+	Accuracy    string   // AccuracySec, "" for systemd's default of a minute
 }
 
 // Validate checks the invariants WriteTimerUnit relies on.
@@ -83,6 +84,9 @@ func (t TimerUnit) RenderTimer() (string, error) {
 	b.WriteString("[Timer]\n")
 	for _, oc := range t.OnCalendar {
 		fmt.Fprintf(&b, "OnCalendar=%s\n", oc)
+	}
+	if t.Accuracy != "" {
+		fmt.Fprintf(&b, "AccuracySec=%s\n", t.Accuracy)
 	}
 	fmt.Fprintf(&b, "Persistent=%t\n\n", t.Persistent)
 	b.WriteString("[Install]\nWantedBy=timers.target\n")

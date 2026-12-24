@@ -70,7 +70,8 @@ that it waits. If you press Ctrl-C during this time, dzo withdraws the stop, and
 **Cancel.** ``dzo restart <name> --cancel`` and ``dzo stop <name> --cancel`` do the same: they end the countdown
 of the server, however it was started. dzo tells the players, unlocks the server and keeps it running. The command
 waits until this is done. If there is no countdown, the command says so and exits with an error. You
-can cancel until dzo stops the server, also after the kick. Then it is too late. If you press Ctrl-C after dzo sent the
+can cancel until dzo stops the server. This includes the time after the kick. When dzo stops the server, it is too
+late to cancel. If you press Ctrl-C after dzo sent the
 cancel, the cancel still applies. If dzo cannot unlock the server, the
 command prints a warning with the RCon command that does it.
 
@@ -253,6 +254,11 @@ A server that ``dzo stop`` stopped is in maintenance. dzo writes a mark for it,
 
 * The scheduled restarts skip the server. The log of the restart service says ``<name> is in maintenance,
   skipped``.
+* systemd does not start the server while the mark is there, also not after a reboot of the host. For this,
+  ``dzo units sync`` writes the file ``dzo-<name>.service.d/10-dzo-maintenance.conf`` for every server, with the
+  line ``ConditionPathExists=!<mark>``. The file is in ``~/.config/systemd/user``, also for a quadlet unit. A
+  server that waits for a restart to take its updates gets the file too. A blocked start is not a failure. After
+  an upgrade of dzo, run ``dzo units sync`` once.
 * ``dzo start`` and ``dzo restart`` end the maintenance. Other commands that start the server
   (``dzo instance start | restart``, ``dzo rcon rotate --restart``, and ``dzo restore`` and ``dzo wipe --restart`` of a
   server that ran) end it too.
@@ -292,6 +298,22 @@ hour at that minute, and ``hourly`` is short for ``*:00``:
 ``dzo instance apply <name>`` turns them into ``dzo-restart-<name>.timer``. The times are the
 restart itself: the timer fires ``announce.minutes`` earlier, when the countdown starts. For
 example, 04:00 with ``minutes: 30`` fires at 03:30. Give every server its own times, so they do not go down together.
+
+The service of the timer runs ``dzo restart <name> --scheduled --minutes N --lock N --kick N``. These are the numbers
+of ``announce`` at the time of the last ``apply``. A change of the numbers or of the times in ``instance.yaml`` has no
+effect until the next ``dzo instance apply`` or ``dzo units sync``. So the restart does not move before you apply it.
+The ``text`` is not in the service: the restart reads it when it starts. The timer fires with an accuracy of one
+second.
+
+.. _applying:
+
+Applying a change
+-----------------
+
+``dzo instance apply`` and ``dzo units sync`` write the units and the timers, then tell systemd to read them. Then
+they run ``systemctl --user reload dzo-serve.service`` if ``dzo serve`` runs, so it reads the site again. They do
+this also when no unit changed, because the site can have changed. A restart job does the same when it writes the
+units. If the reload fails, dzo prints a warning and the command continues. ``--dry-run`` does not reload.
 HTTPS for the web interface and the API, certificate renewal and port 443 are in :ref:`web-https`.
 
 For a one-off restart ("today at 18:30"), run ``dzo restart <name>`` at that time, for example with

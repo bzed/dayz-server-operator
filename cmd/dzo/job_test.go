@@ -50,8 +50,13 @@ for a in "$@"; do
 	show)
 		case "$*" in
 		*dzo-job@*) [ -e job ] && echo ActiveState=active || echo ActiveState=inactive ;;
+		*dzo-serve.service*) [ -e serve ] && echo ActiveState=active || echo ActiveState=inactive ;;
 		*) echo "ActiveState=$(cat state)" ;;
 		esac
+		exit 0 ;;
+	reload)
+		flock -n UNITSLOCK true || echo "reload below the lock of the units" >> log
+		[ -e serve-reload-fails ] && { echo no; exit 1; }
 		exit 0 ;;
 	start)
 		gens=$(sed -n 's/^ExecStartPre=.*--generations=//p' loaded | tr '_-' '/+' | awk '{ while (length($0) % 4) $0 = $0 "="; print }')
@@ -76,7 +81,8 @@ func newJobEnv(t *testing.T, data string) *jobEnv {
 	e.store = jobs.Store{Dir: e.cfg.Paths.DB}
 	q, _ := userDirs()
 	writeFile(t, filepath.Join(e.ctl, "systemctl"), strings.NewReplacer("UNIT", filepath.Join(q, "dzo-x.container"),
-		"RUNTIME", filepath.Join(data, "instances", "x", "runtime")).Replace(fakeSystemctl))
+		"RUNTIME", filepath.Join(data, "instances", "x", "runtime"),
+		"UNITSLOCK", filepath.Join(e.cfg.Paths.DB, "units.lock")).Replace(fakeSystemctl))
 	require.NoError(t, os.Chmod(filepath.Join(e.ctl, "systemctl"), 0o755)) //nolint:gosec // test fixture, needs to run
 	t.Setenv("PATH", e.ctl+string(os.PathListSeparator)+os.Getenv("PATH"))
 	e.setState("inactive")

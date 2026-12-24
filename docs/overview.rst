@@ -76,6 +76,10 @@ What runs on the host
      - one game server (container)
    * - ``dzo-restart-<name>.timer``
      - scheduled graceful restarts
+   * - ``dzo-<name>.service.d/``
+     - keeps systemd from starting a server in :ref:`maintenance <maintenance>`
+   * - ``dzo-watchdog.timer``
+     - looks after restart jobs that lost their service (``dzo watchdog``), every minute
    * - ``dzo-backup-<name>.timer``
      - scheduled snapshots of an instance (``backup.schedule``)
    * - ``dzo-update-check.timer``

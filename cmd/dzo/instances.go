@@ -17,6 +17,7 @@ import (
 	"github.com/bzed/dayz-server-operator/internal/instance"
 	"github.com/bzed/dayz-server-operator/internal/mission"
 	"github.com/bzed/dayz-server-operator/internal/site"
+	"github.com/bzed/dayz-server-operator/internal/units"
 )
 
 // instanceUnitFiles are the generated unit files of one instance.
@@ -26,6 +27,7 @@ func instanceUnitFiles(quadletDir, unitDir, name string) []string {
 		filepath.Join(quadletDir, "dzo-"+name+".container"),
 		filepath.Join(unitDir, "dzo-restart-"+name+".*"),
 		filepath.Join(unitDir, "dzo-backup-"+name+".*"),
+		units.MaintenanceDropIn(unitDir, name),
 	} {
 		m, _ := filepath.Glob(p)
 		out = append(out, m...)
@@ -93,6 +95,7 @@ func newInstanceRemoveCmd() *cobra.Command {
 			for _, f := range files {
 				_ = os.Remove(f)
 			}
+			_ = os.Remove(filepath.Dir(units.MaintenanceDropIn(u, name))) // stays with a file of the admin
 			if len(files) > 0 {
 				_ = lc.DaemonReload(cmd.Context())
 			}

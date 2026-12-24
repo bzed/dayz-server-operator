@@ -149,6 +149,11 @@ func LoadTree(dir string) (*Tree, error) {
 			errs = append(errs, fmt.Errorf("%s: name %q must not start with \"job@\" or \"-\"", path, inst.Name))
 			continue
 		}
+		// Its unit would be dzo-watchdog.service, the watchdog of the restart jobs.
+		if inst.Name == "watchdog" {
+			errs = append(errs, fmt.Errorf("%s: name %q must not be \"watchdog\"", path, inst.Name))
+			continue
+		}
 		if err := inst.Validate(); err != nil {
 			errs = append(errs, err)
 			continue

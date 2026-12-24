@@ -22,12 +22,14 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/bzed/dayz-server-operator/internal/api"
 	"github.com/bzed/dayz-server-operator/internal/config"
 	"github.com/bzed/dayz-server-operator/internal/instance"
+	"github.com/bzed/dayz-server-operator/internal/jobs"
 	"github.com/bzed/dayz-server-operator/internal/quadlet"
 	"github.com/bzed/dayz-server-operator/internal/resolve"
 	"github.com/bzed/dayz-server-operator/internal/serve"
@@ -213,8 +215,15 @@ func Record(inst *resolve.Instance) error {
 
 func generated(content string) string { return Header + content }
 
+// accurate is the AccuracySec of the timers that a time of day matters for.
+const accurate = "1s"
+
 func timer(o Options, name, desc, exec string, calendar []string, persistent bool) []File {
-	t := instance.TimerUnit{Name: name, Description: desc, ExecStart: exec, OnCalendar: calendar, Persistent: persistent}
+	return timerFiles(instance.TimerUnit{Name: name, Description: desc, ExecStart: exec, OnCalendar: calendar, Persistent: persistent})
+}
+
+func timerFiles(t instance.TimerUnit) []File {
+	name := t.Name
 	tm, _ := t.RenderTimer()
 	sv, _ := t.RenderService()
 	return []File{
@@ -309,17 +318,15 @@ func Desired(o Options, tree *site.Tree) (files []File, warnings []string, err e
 		} else {
 			warnings = append(warnings, fmt.Sprintf("instance %s is not deployed: %s", name, strings.Join(inst.Missing, "; ")))
 		}
+		if f, ok := maintenanceDropIn(o, name); ok {
+			files = append(files, f)
+		}
 		if len(inst.Restarts.Schedule) > 0 {
-			// The schedule holds the restart times; the countdown starts announce.minutes earlier.
-			var cal []string
-			for _, s := range inst.Restarts.Schedule {
-				rt, err := site.ParseRestartTime(s)
-				if err != nil {
-					return nil, nil, fmt.Errorf("instance %s: %w", name, err)
-				}
-				cal = append(cal, rt.OnCalendar(time.Duration(inst.Restarts.Announce.Minutes)*time.Minute))
+			t, err := restartTimer(o, inst)
+			if err != nil {
+				return nil, nil, err
 			}
-			files = append(files, timer(o, "dzo-restart-"+name, "Scheduled restart of "+name, o.cmd("restart", name), cal, false)...)
+			files = append(files, timerFiles(t)...)
 		}
 		if len(inst.Backup.Schedule) > 0 {
 			var cal []string
@@ -353,6 +360,10 @@ func Desired(o Options, tree *site.Tree) (files []File, warnings []string, err e
 		status = "/run/dzo/status"
 	}
 	files = append(files, timer(o, "dzo-status", "Write the local status snapshot", o.cmd("status", "--write", status), []string{"minutely"}, false)...)
+	files = append(files, timerFiles(instance.TimerUnit{
+		Name: "dzo-watchdog", Description: "Look after restart jobs that lost their service", ExecStart: o.cmd("watchdog"),
+		OnCalendar: []string{"minutely"}, Accuracy: accurate,
+	})...)
 	files = append(files, exporterUnit(o))
 	if o.Cfg.Serve.Enabled != nil && *o.Cfg.Serve.Enabled || o.Cfg.Serve.Enabled == nil && adminMod {
 		files = append(files, serveUnit(o))
@@ -361,6 +372,28 @@ func Desired(o Options, tree *site.Tree) (files []File, warnings []string, err e
 		files = append(files, webUnit(o))
 	}
 	return files, warnings, nil
+}
+
+// restartTimer is the timer of the restarts of an instance. The schedule holds the restart times; the
+// countdown starts announce.minutes earlier. The service says the whole countdown that the timer was
+// computed with, so that a later change of the site cannot move the restart. The text is not on its line.
+func restartTimer(o Options, inst *resolve.Instance) (instance.TimerUnit, error) {
+	a := inst.Restarts.Announce
+	line := jobs.Timeline{Minutes: a.Minutes, Lock: a.Lock, Kick: a.Kick}.Fitted(false, false)
+	var cal []string
+	for _, s := range inst.Restarts.Schedule {
+		rt, err := site.ParseRestartTime(s)
+		if err != nil {
+			return instance.TimerUnit{}, fmt.Errorf("instance %s: %w", inst.Name, err)
+		}
+		cal = append(cal, rt.OnCalendar(time.Duration(line.Minutes)*time.Minute))
+	}
+	return instance.TimerUnit{
+		Name: "dzo-restart-" + inst.Name, Description: "Scheduled restart of " + inst.Name,
+		ExecStart: o.cmd("restart", inst.Name, "--scheduled", "--minutes", strconv.Itoa(line.Minutes),
+			"--lock", strconv.Itoa(line.Lock), "--kick", strconv.Itoa(line.Kick)),
+		OnCalendar: cal, Accuracy: accurate,
+	}, nil
 }
 
 // Result is what a sync did.
@@ -496,6 +529,11 @@ func Sync(ctx context.Context, o Options, tree *site.Tree, lc instance.Lifecycle
 				}
 			}
 		}
+	}
+	dropIns, err := removeDropIns(o, want, dryRun)
+	res.Removed = append(res.Removed, dropIns...)
+	if err != nil {
+		return res, err
 	}
 	if dryRun {
 		return res, nil

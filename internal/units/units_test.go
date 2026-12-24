@@ -146,7 +146,7 @@ func TestSyncWritesTheUnitsAnInstallationNeeds(t *testing.T) {
 	require.Len(t, res.Warnings, 1)
 	assert.Contains(t, res.Warnings[0], "instance y is not deployed")
 	read := func(f string) string { b, _ := os.ReadFile(filepath.Join(e.data, f)); return string(b) }
-	assert.Contains(t, read("u/dzo-restart-x.service"), "ExecStart=/usr/bin/dzo restart x\n")
+	assert.Contains(t, read("u/dzo-restart-x.service"), "ExecStart=/usr/bin/dzo restart x --scheduled --minutes 30 --lock 7 --kick 3\n")
 	assert.Contains(t, read("u/dzo-restart-x.timer"), "OnCalendar=*-*-* 03:30:00")
 	bt := read("u/dzo-backup-x.timer")
 	assert.Contains(t, bt, "OnCalendar=*-*-* 00:00:00\n")

@@ -480,8 +480,9 @@ func newUnitsCmd() *cobra.Command {
 		Use:   "sync",
 		Short: "Write the quadlets and timers of every instance and the host, remove the ones that no longer apply",
 		Long: "Writes dzo-<name>.container for every instance that is installed completely, the restart and backup " +
-			"timers of its schedules, the update check, the daily snapshot prune, the status snapshot and the exporter " +
-			"service, tells systemd, and removes generated units that no longer apply (only files with dzo's header). " +
+			"timers of its schedules, for every instance the drop-in that blocks the start in maintenance, the watchdog, " +
+			"the update check, the daily snapshot prune, the status snapshot and the exporter " +
+			"service, tells systemd, reloads dzo serve if it runs, and removes generated units that no longer apply (only files with dzo's header). " +
 			"It never starts or stops a game server. An instance with updates pending keeps the unit it runs " +
 			"until it is restarted (dzo restart); --deploy <name> (or *) writes the new generations now.",
 		Args: cobra.NoArgs,

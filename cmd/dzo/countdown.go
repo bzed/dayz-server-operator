@@ -54,25 +54,10 @@ func (f *countdownFlags) timeline(cmd *cobra.Command, a site.Announce, text stri
 	if f.now {
 		return jobs.Timeline{Text: t.Text}
 	}
-	return fitted(t, lock, kick)
+	return t.Fitted(lock, kick)
 }
 
 // configuredTimeline is a countdown of the configuration, in the form that a job takes.
 func configuredTimeline(minutes, lock, kick int, text string) jobs.Timeline {
-	return fitted(jobs.Timeline{Minutes: minutes, Lock: lock, Kick: kick, Text: oneLine(text, maxAnnounceText)}, false, false)
-}
-
-// fitted lowers the lock and the kick to the other numbers, unless they were given. The lock is never
-// later than the kick, which locks the server too.
-func fitted(t jobs.Timeline, lockGiven, kickGiven bool) jobs.Timeline {
-	if !kickGiven {
-		t.Kick = min(t.Kick, t.Minutes)
-		if lockGiven {
-			t.Kick = min(t.Kick, t.Lock)
-		}
-	}
-	if !lockGiven {
-		t.Lock = max(min(t.Lock, t.Minutes), t.Kick)
-	}
-	return t
+	return jobs.Timeline{Minutes: minutes, Lock: lock, Kick: kick, Text: oneLine(text, maxAnnounceText)}.Fitted(false, false)
 }

@@ -316,12 +316,14 @@ func TestInstanceCloneAndRemove(t *testing.T) {
 	q, u := userDirs()
 	writeFile(t, filepath.Join(q, "dzo-y.container"), "x")
 	writeFile(t, filepath.Join(u, "dzo-restart-y.timer"), "x")
+	dropIn := filepath.Join(u, "dzo-y.service.d", "10-dzo-maintenance.conf")
+	writeFile(t, dropIn, "x")
 	writeFile(t, filepath.Join(data, "snapshots", "y", "s1", "f"), "x")
 	out, err = runCmd(t, "instance", "remove", "y", "--yes", "--config", cfg)
 	require.NoError(t, err, "remove: %s", out)
-	require.Contains(t, out, "and 2 unit file", "remove")
+	require.Contains(t, out, "and 3 unit file", "remove")
 	require.Contains(t, out, "removed 1 snapshot(s)", "remove")
-	for _, p := range []string{y, filepath.Join(q, "dzo-y.container"), filepath.Join(data, "snapshots", "y")} {
+	for _, p := range []string{y, filepath.Join(q, "dzo-y.container"), filepath.Dir(dropIn), filepath.Join(data, "snapshots", "y")} {
 		_, err := os.Lstat(p)
 		require.Error(t, err, "%s is still there", p)
 	}

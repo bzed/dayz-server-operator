@@ -15,6 +15,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -74,7 +75,8 @@ func syncUnits(cmd *cobra.Command, configPath, quadletDir, unitDir string, deplo
 	}
 	o := unitOptions(cfg, configPath, quadletDir, unitDir)
 	o.Deploy = deploy
-	res, err := units.Sync(cmd.Context(), o, tree, instance.Lifecycle{UserMode: true}, dry)
+	lc := instance.Lifecycle{UserMode: true}
+	res, err := units.Sync(cmd.Context(), o, tree, lc, dry)
 	out := cmd.OutOrStdout()
 	verb := "wrote"
 	if dry {
@@ -87,10 +89,36 @@ func syncUnits(cmd *cobra.Command, configPath, quadletDir, unitDir string, deplo
 		_, _ = fmt.Fprintf(out, "removed %s\n", r)
 	}
 	printWarnings(cmd.ErrOrStderr(), res.Warnings)
-	if err == nil && len(res.Written) == 0 && len(res.Removed) == 0 {
+	if err != nil {
+		return err
+	}
+	if len(res.Written) == 0 && len(res.Removed) == 0 {
 		_, _ = fmt.Fprintln(out, "units are up to date")
 	}
-	return err
+	if !dry { // also without a changed file: the site may have changed
+		if err := reloadServe(cmd.Context(), lc); err != nil {
+			printWarnings(cmd.ErrOrStderr(), []string{err.Error()})
+		}
+	}
+	return nil
+}
+
+// serveReloadLimit bounds the look at dzo serve and its reload.
+const serveReloadLimit = 30 * time.Second
+
+// reloadServe tells a running dzo serve to read the site again, after the units have been written.
+func reloadServe(ctx context.Context, lc instance.Lifecycle) error {
+	const unit = "dzo-serve.service"
+	ctx, cancel := context.WithTimeout(ctx, serveReloadLimit)
+	defer cancel()
+	state, err := lc.UnitState(ctx, unit)
+	if err == nil && (state == "active" || state == "reloading") {
+		err = lc.Reload(ctx, unit)
+	}
+	if err != nil {
+		return fmt.Errorf("reloading %s: %w", unit, err)
+	}
+	return nil
 }
 
 func newInstanceCreateCmd() *cobra.Command {
@@ -130,7 +158,7 @@ func newInstanceApplyCmd() *cobra.Command {
 		Use:   "apply <name>",
 		Short: "Write the units and timers of an instance (and of the host) with the current generations",
 		Long: "dzo units sync with the instance's pending mod generations deployed. A running server keeps what it " +
-			"runs until it is restarted. The server build is not changed (dzo instance upgrade does that).",
+			"runs until it is restarted. A dzo serve that runs is reloaded. The server build is not changed (dzo instance upgrade does that).",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			_, tree, err := loadSite(configPath)

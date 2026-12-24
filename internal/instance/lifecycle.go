@@ -77,6 +77,12 @@ func (l Lifecycle) DaemonReload(ctx context.Context) error {
 	return err
 }
 
+// Reload runs `systemctl reload <unit>`, which tells a running service to read its configuration again.
+func (l Lifecycle) Reload(ctx context.Context, unit string) error {
+	_, err := l.run(ctx, "reload", unit)
+	return err
+}
+
 // EnableNow runs `systemctl --user enable --now <units>`: timers and the
 // exporter, never a game server.
 func (l Lifecycle) EnableNow(ctx context.Context, units ...string) error {

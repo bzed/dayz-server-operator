@@ -69,6 +69,22 @@ type Timeline struct {
 	Text    string `json:"text,omitempty"`
 }
 
+// Fitted lowers the lock and the kick to the other numbers, unless they were given. The lock is never
+// later than the kick, which locks the server too. It is how the numbers of the configuration become a
+// countdown, on the command line and in the units.
+func (t Timeline) Fitted(lockGiven, kickGiven bool) Timeline {
+	if !kickGiven {
+		t.Kick = min(t.Kick, t.Minutes)
+		if lockGiven {
+			t.Kick = min(t.Kick, t.Lock)
+		}
+	}
+	if !lockGiven {
+		t.Lock = max(min(t.Lock, t.Minutes), t.Kick)
+	}
+	return t
+}
+
 // Validate refuses a timeline unless 1440 >= minutes >= lock >= kick >= 0 and the text has at most
 // 400 bytes of valid UTF-8 without a control character.
 func (t Timeline) Validate() error {

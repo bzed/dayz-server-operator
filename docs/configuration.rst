@@ -659,8 +659,9 @@ Keys:
    ``instances/<name>/``. It is the name in every command, the unit names
    (``dzo-<name>.service``) and the directory below ``paths.instances``. A name must not
    start with ``job@``, because dzo uses the units ``dzo-job@<name>.service`` for its own
-   jobs, or with ``-``, because commands read it as a flag. The site does not load with such
-   a name.
+   jobs, or with ``-``, because commands read it as a flag. A name must not be ``watchdog``,
+   because dzo uses the unit ``dzo-watchdog.service`` for its watchdog. The site does not load
+   with such a name.
 
 ``product``
    Which server build family the instance runs. The exact build is chosen with
@@ -923,7 +924,8 @@ Keys:
       restart, ``minutes`` >= ``lock`` >= ``kick``). The default is 0, no countdown. ``minutes`` can be 1440
       (one day) at most, because no restart takes a longer countdown. With a larger value the instance is not valid:
       ``dzo site validate`` and every command that uses the instance name the key and the limit. After a change, run ``dzo
-      instance apply <name>``: the timer starts ``minutes`` before the restart. ``text`` is the message. ``ways`` sets how
+      instance apply <name>``: the timer starts ``minutes`` before the restart, and its service has ``minutes``, ``lock``
+      and ``kick``. Until then, the timer keeps the earlier numbers. ``text`` is the message. ``ways`` sets how
       and when it reaches the players, with ``within``, ``way``, ``type``, ``every``, ``at`` and
       ``now``. The explanation is in :doc:`operations`.
 
