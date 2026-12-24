@@ -155,6 +155,30 @@ func TestE2EMapFollowsTheWantedPlayer(t *testing.T) {
 		"the map pans to the player with the stream")
 }
 
+// A map that gets larger while it shows the whole world must not animate: Leaflet drops every zoom during an
+// animation, so the zoom to the player of a link was lost when the page got its last pixels late.
+func TestE2EMapGrowsWithoutAnAnimation(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, api.RoleAdmin)
+	useRealAssets(t, e.assets)
+	b := newBrowser(t)
+	b.run(t, chromedp.Navigate(e.url("/b/main/i/alpha/map")), chromedp.WaitVisible(`.leaflet-container`))
+	var before float64
+	b.run(t, chromedp.Evaluate(`(function(){var el=document.getElementById('map'),m=el._dzoMap;window._anims=0;
+m.on('zoomanim',function(){window._anims++;});el.style.flex='none';el.style.height=(el.clientHeight+40)+'px';return m.getMinZoom();})()`, &before))
+	var now struct {
+		Zoom  float64 `json:"zoom"`
+		Min   float64 `json:"min"`
+		Anims int     `json:"anims"`
+	}
+	require.Eventually(t, func() bool {
+		b.run(t, chromedp.Evaluate(`(function(){var m=document.getElementById('map')._dzoMap;return {zoom:m.getZoom(),min:m.getMinZoom(),anims:window._anims};})()`, &now))
+		return now.Min > before
+	}, 10*time.Second, 50*time.Millisecond, "the map fits the new size")
+	require.InDelta(t, now.Min, now.Zoom, 0.001, "it still shows the whole world")
+	require.Zero(t, now.Anims)
+}
+
 // A pan of the user stops the map from following, or the map would fight the hand on every sync.
 func TestE2EMapStopsFollowingAfterADrag(t *testing.T) {
 	t.Parallel()

@@ -94,9 +94,10 @@
     var z = map.getBoundsZoom(bounds, false, L.point(10, 10));
     var wasFit = fitZ === null || Math.abs(map.getZoom() - fitZ) < 0.02;
     fitZ = z;
+    // Before the new minimum: Leaflet animates to a minimum above the zoom, and drops every other zoom meanwhile.
+    if (wasFit || map.getZoom() < z) { toFit(false); }
     map.setMinZoom(z);
     map.setMaxBounds(bounds.pad(0.15));
-    if (wasFit) { toFit(false); }
     el.classList.toggle('far', map.getZoom() < fitZ + 0.9);
   }
   refit();
