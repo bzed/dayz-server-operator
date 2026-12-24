@@ -432,6 +432,32 @@ func TestBusyIsAConflict(t *testing.T) {
 	assert.NotContains(t, text, "/srv/dayz")
 }
 
+// A stop that was handed to the running job, and could not be taken back for sure, may still happen. "Busy" alone
+// would say that nothing does.
+func TestAnUnknownOutcomeIsNotOnlyBusy(t *testing.T) {
+	e, f := newControlEnv(t)
+	unknown := &jobs.UnknownError{Kind: jobs.KindStop, Err: fmt.Errorf("the stop was not taken over: %w", busyWith()), Why: errors.New("jobs: another process holds the lock")}
+	f.launch = func(context.Context, jobs.Request) error { return unknown }
+	code, b := e.do("POST", alphaPath+"/stop", e.token(RoleOperator, nil, false), "{}")
+	assert.Equal(t, 503, code)
+	const says = "it is not known whether the stop was taken back in time"
+	assert.Contains(t, errorText(t, b), says)
+	assert.Contains(t, errorText(t, b), "announcing, manual by mara")
+	assert.Contains(t, e.audited("alpha")[0].Result, says)
+	_, text := controlError(unknown, RoleViewer)
+	assert.Equal(t, says, text)
+
+	// Late, it goes to the history.
+	e.srv.controlWait = time.Millisecond
+	release := make(chan struct{})
+	f.launch = func(context.Context, jobs.Request) error { <-release; return unknown }
+	code, _ = e.do("POST", alphaPath+"/stop", e.token(RoleOperator, nil, false), "{}")
+	assert.Equal(t, 202, code)
+	close(release)
+	require.Eventually(t, func() bool { return len(f.notLaunched()) == 1 }, 10*time.Second, 5*time.Millisecond)
+	assert.Contains(t, f.notLaunched()[0], says)
+}
+
 func TestLaunchErrors(t *testing.T) {
 	e, f := newControlEnv(t)
 	tok := e.token(RoleOperator, nil, false)
@@ -926,6 +952,10 @@ func TestTheEndOfServeIsNotPending(t *testing.T) {
 		"not known": {func(ctx context.Context, answered <-chan struct{}) error {
 			<-answered
 			return ctx.Err()
+		}, 503, "it is not known"},
+		"the lock was held": {func(ctx context.Context, _ <-chan struct{}) error {
+			<-ctx.Done()
+			return &jobs.UnknownError{Kind: jobs.KindStop, Err: ctx.Err(), Why: errors.New("no lock")}
 		}, 503, "it is not known"},
 	} {
 		t.Run(name, func(t *testing.T) {

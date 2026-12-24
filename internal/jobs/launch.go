@@ -63,6 +63,24 @@ type InvalidError struct{ Err error }
 func (e *InvalidError) Error() string { return e.Err.Error() }
 func (e *InvalidError) Unwrap() error { return e.Err }
 
+// UnknownError says that a launch failed with Err, but that it is not known whether the request was taken back
+// in time, because of Why: the job may still happen.
+type UnknownError struct {
+	Kind     Kind
+	Err, Why error
+}
+
+// Error is the text of Err and Why.
+func (e *UnknownError) Error() string { return fmt.Sprintf("%v; %s: %v", e.Err, e.Outcome(), e.Why) }
+
+// Outcome says only what is not known.
+func (e *UnknownError) Outcome() string {
+	return fmt.Sprintf("it is not known whether the %s was taken back in time", e.Kind)
+}
+
+// Unwrap returns both errors.
+func (e *UnknownError) Unwrap() []error { return []error{e.Err, e.Why} }
+
 // live reports whether this is the record of a job that is under way.
 func (r Record) live() bool { return r.Phase != "" && !r.Final() }
 
@@ -89,7 +107,7 @@ func UnitName(name string) string { return "dzo-job@" + name + ".service" }
 
 // Launch starts a job under a new id, which it returns. If a job runs already, that is a *BusyError,
 // but a stop takes the running job over unless the server is stopping for good already. A bad request is an
-// *InvalidError. No error means
+// *InvalidError. After an *UnknownError the job may still begin. No error means
 // that systemd started the process of the job, or that the running job became the stop.
 //
 // It takes the lock of the record; do not hold it.
@@ -106,7 +124,7 @@ func (l Launcher) Launch(ctx context.Context, r Request) (id string, err error) 
 		switch {
 		case begun:
 		case lerr != nil:
-			return "", fmt.Errorf("%w; it is not known whether the %s was taken back in time: %w", err, r.Kind, lerr)
+			return "", &UnknownError{Kind: r.Kind, Err: err, Why: lerr}
 		default:
 			return "", err
 		}

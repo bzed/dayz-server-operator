@@ -233,7 +233,8 @@ func (s *Server) carryOut(ctx context.Context, answer <-chan time.Time, deeds []
 			ctx, cancel := context.WithTimeout(ctx, launchLimit)
 			defer cancel()
 			id, err := deeds[i].do(ctx)
-			if errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) && s.beside.ending() {
+			var unknown *jobs.UnknownError
+			if errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) && !errors.As(err, &unknown) && s.beside.ending() {
 				err = refuse(http.StatusServiceUnavailable, "dzo serve is shutting down, the request was taken back")
 			}
 			s.logDeed(deeds[i].entry, id, err)
@@ -361,12 +362,18 @@ func (s *Server) deny(w http.ResponseWriter, e admin.AuditEntry, role Role, err 
 func controlError(err error, role Role) (code int, text string) {
 	var (
 		refused *refusal
+		unknown *jobs.UnknownError
 		invalid *jobs.InvalidError
 		busy    *jobs.BusyError
 	)
 	switch {
 	case errors.As(err, &refused):
 		return refused.code, refused.text
+	case errors.As(err, &unknown): // before the job that it may name: "busy" would say that nothing happens
+		if role.Rank() < RoleOperator.Rank() {
+			return http.StatusServiceUnavailable, unknown.Outcome()
+		}
+		return http.StatusServiceUnavailable, plain(unknown)
 	case errors.As(err, &invalid):
 		return http.StatusBadRequest, plain(invalid)
 	case errors.Is(err, jobs.ErrNoJob):

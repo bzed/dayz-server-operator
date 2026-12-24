@@ -60,7 +60,7 @@ type File struct {
 	Install bool   // also enable this unit, without starting it (a supervised instance unit)
 	Hold    bool   // keep the file that is there: an update is pending (see Options.Deploy)
 
-	instance string // whose unit it is, "" for the other files
+	instance string // whose unit it is, "" for the other files, also those of a server (see Options.owners)
 }
 
 // Options say where and how units are generated.
@@ -416,6 +416,27 @@ func (o Options) serviceFile(name string) string {
 	return filepath.Join(o.dir(Systemd), "dzo-"+name+".service")
 }
 
+// owners tells which server of the site a unit file is about, by its path. It has those of the servers that can
+// have been written, also the ones that are not wanted now. A path that can be of two servers ("restart-x" and
+// "x") is of none.
+func (o Options) owners(names []string) map[string]string {
+	out := map[string]string{}
+	for _, name := range names {
+		for _, path := range []string{
+			o.quadletFile(name), o.serviceFile(name), MaintenanceDropIn(o.UnitDir, name),
+			filepath.Join(o.UnitDir, "dzo-restart-"+name+".timer"), filepath.Join(o.UnitDir, "dzo-restart-"+name+".service"),
+			filepath.Join(o.UnitDir, "dzo-backup-"+name+".timer"), filepath.Join(o.UnitDir, "dzo-backup-"+name+".service"),
+		} {
+			if _, taken := out[path]; taken {
+				out[path] = ""
+			} else {
+				out[path] = name
+			}
+		}
+	}
+	return out
+}
+
 func (o Options) dir(d Dir) string {
 	if d == Quadlet {
 		return o.QuadletDir
@@ -456,6 +477,7 @@ func Sync(ctx context.Context, o Options, tree *site.Tree, lc instance.Lifecycle
 			return res, err
 		}
 	}
+	owner := o.owners(tree.InstanceNames())
 	want := map[string]bool{}
 	for _, f := range files {
 		want[filepath.Join(o.dir(f.Dir), f.Name)] = true
@@ -492,10 +514,10 @@ func Sync(ctx context.Context, o Options, tree *site.Tree, lc instance.Lifecycle
 			}
 		}
 		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
-			return res, about(f.instance, err)
+			return res, about(owner[path], err)
 		}
 		if err := writeAtomic(path, []byte(f.Content), 0o644); err != nil { //nolint:gosec // unit files are read by systemd
-			return res, about(f.instance, err)
+			return res, about(owner[path], err)
 		}
 	}
 	instances := map[string]string{} // by the file of the unit
@@ -530,7 +552,7 @@ func Sync(ctx context.Context, o Options, tree *site.Tree, lc instance.Lifecycle
 					}
 				}
 				if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
-					return res, about(instances[p], err)
+					return res, about(owner[p], err)
 				}
 			}
 		}

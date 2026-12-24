@@ -580,7 +580,8 @@ The errors of these routes have ``{"error"}``:
   after the countdown.
 * ``429``: the rate limit, see :ref:`acting`. All routes for one server share the limit of 30 per minute.
 * ``502`` or ``504``: systemd refused to start the job or did not answer. ``503``: this ``dzo serve`` cannot control the
-  servers, or it is shutting down.
+  servers, or it is shutting down. ``503`` with the text ``it is not known whether the stop was taken back in time``: the
+  stop failed, but the job that runs can still do it. Look at the state of the restarts before you send it again.
 
 dzo writes one audit entry for each server when the result is known, also for a refusal: ``server.restart``,
 ``server.stop``, ``server.start``, ``server.cancel``, ``server.maintenance``, ``server.stop_all`` and

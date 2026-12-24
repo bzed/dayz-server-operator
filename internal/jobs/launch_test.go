@@ -788,6 +788,9 @@ func TestAHeldLockDoesNotBlock(t *testing.T) {
 	})
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.ErrorContains(t, err, "it is not known whether")
+	var open *jobs.UnknownError
+	require.ErrorAs(t, err, &open)
+	assert.Equal(t, jobs.KindStop, open.Kind)
 	unlock()
 	f.noControl()
 	assert.Empty(t, f.requests(), "nothing does it later")

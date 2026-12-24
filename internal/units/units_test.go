@@ -602,3 +602,60 @@ func TestTheUpdateCheckRunsAtLeastHourly(t *testing.T) {
 		assert.Contains(t, string(timer), "OnCalendar=hourly\n", interval)
 	}
 }
+
+// An error of a file of one server is about that server, also if the file is not its unit: the job of another
+// server must not name it, and that of its own must.
+func TestAnErrorOfAFileIsAboutItsServer(t *testing.T) {
+	for file, dir := range map[string]bool{
+		"dzo-restart-x.timer": true, "dzo-restart-x.service": true, "dzo-backup-x.timer": true, "dzo-x.service.d": false,
+	} {
+		e := newEnv(t)
+		path := filepath.Join(e.opts.UnitDir, file)
+		if dir { // in the way of the rename
+			write(t, filepath.Join(path, "x"), "")
+		} else { // in the way of the directory
+			write(t, path, "")
+		}
+		_, err := Sync(t.Context(), e.opts, e.tree(), e.lc, false)
+		var scope *site.ScopeError
+		require.ErrorAs(t, err, &scope, file)
+		assert.Equal(t, "x", scope.Instance, file)
+	}
+	// A timer that is not wanted any more.
+	e := newEnv(t)
+	e.sync(false)
+	p := filepath.Join(e.data, "site", "instances", "x", "instance.yaml")
+	b, err := os.ReadFile(p)
+	require.NoError(t, err)
+	write(t, p, strings.Replace(string(b), `schedule: ["04:00"], `, "", 1))
+	dir := e.opts.UnitDir
+	require.NoError(t, os.Chmod(dir, 0o500))       //nolint:gosec // fixture
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) }) //nolint:gosec // fixture
+	_, err = Sync(t.Context(), e.opts, e.tree(), e.lc, false)
+	var scope *site.ScopeError
+	if os.Getuid() != 0 {
+		require.ErrorAs(t, err, &scope)
+		assert.Equal(t, "x", scope.Instance)
+	}
+
+	e = newEnv(t)
+	write(t, filepath.Join(e.opts.UnitDir, "dzo-logs.timer", "x"), "")
+	_, err = Sync(t.Context(), e.opts, e.tree(), e.lc, false)
+	scope = nil
+	require.ErrorAs(t, err, &scope)
+	assert.Empty(t, scope.Instance)
+}
+
+// The timers of a server are not its unit: they are written while that is held back.
+func TestTheTimersOfAHeldServerAreWritten(t *testing.T) {
+	e := newEnv(t)
+	e.sync(false)
+	e.localMod("tools", "g2")
+	p := filepath.Join(e.data, "site", "instances", "x", "instance.yaml")
+	b, err := os.ReadFile(p)
+	require.NoError(t, err)
+	write(t, p, strings.Replace(string(b), "04:00", "05:00", 1))
+	res := e.sync(false)
+	assert.Equal(t, []string{filepath.Join(e.opts.UnitDir, "dzo-restart-x.timer")}, res.Written)
+	assert.NoFileExists(t, filepath.Join(e.data, "instances", "x", "runtime", "unread.json"))
+}
