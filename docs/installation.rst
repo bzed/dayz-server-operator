@@ -606,6 +606,9 @@ An older dzo does not know the units of a newer one. Before you install a versio
    load at the next start of each server. ``--deploy`` is necessary: without it, a server with a waiting update keeps its
    unit. That unit has an option that the older dzo refuses. Then the server does not start.
 
+After that, ``systemctl --user --failed`` lists ``dzo-watchdog.timer`` as failed until you run
+``systemctl --user reset-failed``, and the files ``dzo-<name>.service.d/10-dzo-maintenance.conf`` that stay have no effect.
+
 Log in to Steam
 ---------------
 

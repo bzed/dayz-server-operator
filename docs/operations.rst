@@ -61,8 +61,14 @@ of the last job is ``<paths.db>/jobs/<name>.log``. If a job ends before it begin
 **A job needs its record.** dzo writes the state of the job to ``<paths.db>/jobs/<name>.json``. If dzo cannot write the
 first one, for example because the disk is full, the job ends at once and does nothing to the server. The command and
 the API say that the job ended before it began. ``dzo stop`` then stops the server without a job, see
-:ref:`maintenance <maintenance>`. To start a server on a full disk, use ``dzo instance start <name>``. If the disk gets
+:ref:`maintenance <maintenance>`. To start a server, make free space first, then run ``dzo start <name>``. If the disk gets
 full later, the job goes on to its end.
+
+After a reboot of the host with a full disk, no server starts, also not with ``dzo instance start``: the render before
+the start cannot open the database with the bans. The servers become ``failed``. Make free space. The watchdog then goes
+on with a restart that the reboot interrupted after the stop of the server, and it starts the servers whose maintenance
+ended with the reboot. Any other server stays ``failed`` until you run ``dzo start <name>`` or until its next scheduled
+restart.
 
 **One job for each server.** While a job runs, dzo refuses a second restart or start of that server. The error
 says what runs and who started it. A scheduled restart does not wait: dzo skips it. ``dzo instance start | stop |
