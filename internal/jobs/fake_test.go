@@ -71,14 +71,15 @@ type bench struct {
 	clk    *fakeClock
 	runner jobs.Runner
 	// The steps; tests replace them.
-	onCheck, onStop, onStart func(ctx context.Context) error
-	onDown                   func(ctx context.Context, r jobs.Record, done func(string) bool, finish func(string) error) ([]string, error)
-	dial                     func(ctx context.Context) (instance.Commander, error)
+	onCheck, onReady, onStop, onStart func(ctx context.Context) error
+	onDown                            func(ctx context.Context, r jobs.Record, done func(string) bool, finish func(string) error) ([]string, error)
+	dial                              func(ctx context.Context) (instance.Commander, error)
 
 	mu       sync.Mutex
 	state    string
 	stateErr error
 	calls    []string // check, stop, down, start
+	asked    int      // how often Ready was called
 	cmds     []string // to RCon
 	cmdErr   map[string]error
 	phases   []jobs.Phase // as saved
@@ -98,6 +99,7 @@ func newBenchIn(t *testing.T, s jobs.Store, name string) *bench {
 	b := &bench{t: t, name: name, store: s, clk: &fakeClock{t: at}, state: "active", at: map[jobs.Phase]func(){}, cmdErr: map[string]error{}, entered: map[jobs.Phase]time.Time{}}
 	takes := func(ctx context.Context) error { return b.clk.wait(ctx, 5*time.Second) }
 	b.onCheck, b.onStop, b.onStart = takes, takes, takes
+	b.onReady = func(context.Context) error { return nil }
 	b.onDown = func(ctx context.Context, _ jobs.Record, _ func(string) bool, _ func(string) error) ([]string, error) {
 		return nil, takes(ctx)
 	}
@@ -107,6 +109,13 @@ func newBenchIn(t *testing.T, s jobs.Store, name string) *bench {
 		Sleep: func(ctx context.Context, d time.Duration) { b.look(); b.clk.Sleep(ctx, d) },
 		Steps: jobs.Steps{
 			Check: func(ctx context.Context) error { b.call("check"); return b.onCheck(ctx) },
+			// Not in calls: every restart has it, and only its own tests look at it.
+			Ready: func(ctx context.Context) error {
+				b.mu.Lock()
+				b.asked++
+				b.mu.Unlock()
+				return b.onReady(ctx)
+			},
 			Down: func(ctx context.Context, r jobs.Record, done func(string) bool, finish func(string) error) ([]string, error) {
 				b.call("down")
 				return b.onDown(ctx, r, done, finish)

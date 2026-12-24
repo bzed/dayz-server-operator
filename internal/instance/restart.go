@@ -103,8 +103,9 @@ func (r Restarter) log(format string, a ...any) {
 
 // Restart runs the sequence. While the instance is down, between runs; if it
 // fails the instance is started again unchanged and the error is returned, so a
-// failed snapshot never leaves the server down. An instance that is not running
-// is not announced to: it is only started (after between).
+// failed snapshot never leaves the server down; only ErrKeepDown does. An
+// instance that is not running is not announced to: it is only started (after
+// between).
 func (r Restarter) Restart(ctx context.Context, name string, a Announcement, between func(ctx context.Context) error) error {
 	// An unknown state is not "down": between may only run on a stopped server.
 	active, err := r.Lifecycle.IsRunning(ctx, name)
@@ -118,7 +119,7 @@ func (r Restarter) Restart(ctx context.Context, name string, a Announcement, bet
 	}
 	if between != nil {
 		if err := between(ctx); err != nil {
-			if active {
+			if active && !errors.Is(err, ErrKeepDown) {
 				if serr := r.Lifecycle.Start(ctx, name); serr != nil {
 					return fmt.Errorf("%w (and starting %s again failed: %v)", err, name, serr)
 				}
@@ -236,6 +237,8 @@ type Countdown struct {
 	// ErrCancelled tells the players, unlocks and ends the countdown; any other error ends it as it
 	// is (a stop takes over).
 	Poll func() error
+	// Ready is asked once, when the time is up. Its errors count like those of Poll.
+	Ready func(ctx context.Context) error
 	// Reached is told when the server was locked ("locked") and when the players were kicked
 	// ("kicked").
 	Reached func(phase string)
@@ -252,6 +255,9 @@ type Progress struct {
 func (p Progress) begun() bool { return p.Begun || p.Locked || p.Kicked }
 
 var (
+	// ErrKeepDown in the error of what runs while a server is down means that the server must not be
+	// started: its unit would bring what was refused.
+	ErrKeepDown = errors.New("the server stays down")
 	// ErrCancelled is returned by a countdown that was cancelled.
 	ErrCancelled = errors.New("instance: the restart was cancelled")
 	// ErrUnreachable is returned by a countdown that could not begin: nobody was told, nobody can be.
@@ -306,6 +312,9 @@ func (c Countdown) Run(ctx context.Context, a Announcement, down time.Time, p Pr
 	last := lastSaid(steps, down.Sub(began))
 	if err == nil {
 		err = c.count(ctx, rd, a, steps, began, down, p, &last)
+		if err == nil && c.Ready != nil {
+			err = c.Ready(ctx)
+		}
 	}
 	cancelled := errors.Is(err, ErrCancelled)
 	shutdown := ctx.Err() != nil && errors.Is(err, ctx.Err())

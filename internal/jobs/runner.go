@@ -42,9 +42,16 @@ type Server interface {
 type Steps struct {
 	// Check looks whether the server would start with its present configuration.
 	Check func(ctx context.Context) error
+	// Ready looks right before the stop of a restart whether the server could be deployed and started
+	// again. It is quick and runs no scripts. When it fails, the server keeps running.
+	Ready func(ctx context.Context) error
 	// Down runs while the server is down: hooks, snapshot, wipe, unit switch. done reports whether a
-	// point is finished, finish records one. It returns the mods it installed.
+	// point is finished, finish records one. It returns the mods it installed. After an error with
+	// instance.ErrKeepDown the server is not started, after any other it is.
 	Down func(ctx context.Context, r Record, done func(point string) bool, finish func(point string) error) (installed []string, err error)
+	// Got is asked after the start which mods came with it. It knows better than Down: a unit switch that
+	// failed may still have brought them.
+	Got func(r Record) []string
 	// Rules say how the countdown of a job reaches the players; none means the default.
 	Rules func(r Record) []instance.AnnounceRule
 	// Dial and Notify reach the players, see instance.Countdown.

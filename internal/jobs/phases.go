@@ -115,6 +115,29 @@ func (j *job) countdown(ctx context.Context) Phase {
 			return nil
 		},
 	}
+	var notReady error
+	if r.Kind == KindRestart && j.Steps.Ready != nil {
+		cd.Ready = func(ctx context.Context) error {
+			if j.down(ctx) {
+				return nil // there is no server to keep
+			}
+			ctl, err := j.beside(ctx, j.leadStop, j.Steps.Ready)
+			switch {
+			case ctl != nil && ctl.Stop != nil:
+				taken = true
+				return errTakenOver
+			case ctl != nil:
+				c = ctl
+				return instance.ErrCancelled
+			case ctx.Err() != nil:
+				return ctx.Err()
+			case err != nil:
+				notReady = err
+				return instance.ErrCancelled // which tells the players and unlocks the server
+			}
+			return nil
+		}
+	}
 	// Beside the job: a slow notification must neither eat the first message nor hold up the stop.
 	if !j.told && r.Kind == KindRestart {
 		j.sending.Go(func() {
@@ -123,14 +146,21 @@ func (j *job) countdown(ctx context.Context) Phase {
 	}
 	j.told = true
 	err := cd.Run(ctx, a, r.DownAt, p)
+	unreachable := errors.Is(err, instance.ErrUnreachable)
+	if unreachable && ctx.Err() == nil && cd.Ready != nil { // then there was no countdown to ask it
+		if rerr := cd.Ready(ctx); rerr != nil {
+			err = rerr
+		}
+	}
 	var locked error
 	if errors.Is(err, instance.ErrStillLocked) {
 		locked = errStillLocked
 	}
-	unreachable := errors.Is(err, instance.ErrUnreachable)
 	switch {
 	case taken:
 		return j.record().Phase
+	case notReady != nil:
+		return j.move(PhaseFailed, nil, fmt.Errorf("the server was not stopped, it could not be started again: %w", notReady), locked)
 	case errors.Is(err, instance.ErrCancelled):
 		return j.cancelled(c.By, locked)
 	case ctx.Err() != nil:
@@ -206,9 +236,13 @@ func (j *job) deploy(ctx context.Context) (Phase, error) {
 	}
 	r := j.record()
 	start := r.Kind == KindStart
+	refused := "nothing was installed"
+	if len(r.Points) > 0 { // by the process before this one
+		refused = "the installation is not finished"
+	}
 	switch {
 	case err != nil:
-		return j.move(PhaseStarting, nil, fmt.Errorf("nothing was installed, the state of the server is unknown: %w", err)), nil
+		return j.move(PhaseStarting, nil, fmt.Errorf("%s, the state of the server is unknown: %w", refused, err)), nil
 	case instance.Down(state):
 	case start && isUp(state):
 		_ = j.clearMark() // logged, and void while the server runs
@@ -219,7 +253,7 @@ func (j *job) deploy(ctx context.Context) (Phase, error) {
 	case start && state == stateStopping:
 		return j.move(PhaseFailed, nil, fmt.Errorf("the server is still %s after %s, it was not started", state, j.stopWait())), nil
 	default:
-		return j.move(PhaseStarting, nil, fmt.Errorf("nothing was installed, the server is %s", state)), nil
+		return j.move(PhaseStarting, nil, fmt.Errorf("%s, the server is %s", refused, state)), nil
 	}
 
 	var installed []string
@@ -243,6 +277,9 @@ func (j *job) deploy(ctx context.Context) (Phase, error) {
 				r.Note = also(r.Note, "the installation before the stop failed: "+err.Error())
 			}
 		}), nil
+	}
+	if errors.Is(err, instance.ErrKeepDown) {
+		return j.move(PhaseFailed, keep, err), nil
 	}
 	return j.move(PhaseStarting, keep, err), nil
 }
@@ -335,6 +372,11 @@ func (j *job) start(ctx context.Context) (Phase, error) {
 		}
 	}
 	r := j.record()
+	if j.Steps.Got != nil && !down {
+		if got := j.Steps.Got(r); !slices.Equal(got, r.Installed) {
+			j.update(func(r *Record) { r.Installed = got })
+		}
+	}
 	var locked error
 	if r.StopFailed && !down { // it may still be the old process, locked by the countdown
 		locked = j.unlock(ctx)

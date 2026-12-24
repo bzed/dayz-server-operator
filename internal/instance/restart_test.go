@@ -732,3 +732,21 @@ func TestAKickOfManyPlayersCanBeEnded(t *testing.T) {
 		assert.Empty(t, logged, "nothing failed")
 	}
 }
+
+func TestRestartKeepsAServerDown(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err    error
+		starts bool
+	}{
+		"any error":   {errors.New("boom"), true},
+		"ErrKeepDown": {fmt.Errorf("boom; %w: why", ErrKeepDown), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			lc, calls := fakeSystemctl(t, true)
+			r := Restarter{Lifecycle: lc, Dial: func(context.Context) (Commander, error) { return nil, errors.New("no rcon") }}
+			err := r.Restart(t.Context(), "x", Announcement{}, func(context.Context) error { return tc.err })
+			require.ErrorIs(t, err, tc.err)
+			assert.Equal(t, tc.starts, strings.Contains(strings.Join(calls(), "|"), "start dzo-x"), "calls %v", calls())
+		})
+	}
+}
