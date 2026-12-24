@@ -96,9 +96,11 @@ type Request struct {
 	Reason   Reason   `json:"reason"`
 	Mods     []string `json:"mods,omitempty"`
 	Build    string   `json:"build,omitempty"`
-	Wipe     bool     `json:"wipe,omitempty"`
-	Actor    string   `json:"actor,omitempty"`
-	Source   string   `json:"source,omitempty"`
+	// PrevBuild is the build that the server had before an upgrade to Build.
+	PrevBuild string `json:"prev_build,omitempty"`
+	Wipe      bool   `json:"wipe,omitempty"`
+	Actor     string `json:"actor,omitempty"`
+	Source    string `json:"source,omitempty"`
 	Timeline
 	Check            bool      `json:"check,omitempty"`
 	StartAfterReboot bool      `json:"start_after_reboot,omitempty"`
@@ -111,17 +113,18 @@ type Record struct {
 	Request
 	// LaunchID is the id the process of the job was launched with. It differs from ID after a stop
 	// has taken the job over, and is how a process that systemd started again finds its record.
-	LaunchID  string    `json:"launch_id,omitempty"`
-	PrevBuild string    `json:"prev_build,omitempty"`
-	Began     time.Time `json:"began,omitzero"`
-	LockAt    time.Time `json:"lock_at,omitzero"`
-	KickAt    time.Time `json:"kick_at,omitzero"`
-	DownAt    time.Time `json:"down_at,omitzero"`
-	Phase     Phase     `json:"phase"`
+	LaunchID string    `json:"launch_id,omitempty"`
+	Began    time.Time `json:"began,omitzero"`
+	LockAt   time.Time `json:"lock_at,omitzero"`
+	KickAt   time.Time `json:"kick_at,omitzero"`
+	DownAt   time.Time `json:"down_at,omitzero"`
+	Phase    Phase     `json:"phase"`
 	// Queued means that the job waits for the start of another server (Stagger).
-	Queued     bool      `json:"queued,omitempty"`
-	Points     []string  `json:"points,omitempty"` // finished snapshot and hook points
-	Installed  []string  `json:"installed,omitempty"`
+	Queued    bool     `json:"queued,omitempty"`
+	Points    []string `json:"points,omitempty"` // finished snapshot and hook points
+	Installed []string `json:"installed,omitempty"`
+	// StopFailed means that the server may still run, locked by the countdown.
+	StopFailed bool      `json:"stop_failed,omitempty"`
 	Note       string    `json:"note,omitempty"`
 	Error      string    `json:"error,omitempty"`
 	EndedBy    string    `json:"ended_by,omitempty"`

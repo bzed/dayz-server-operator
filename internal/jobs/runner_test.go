@@ -126,9 +126,10 @@ func TestStartInstallsUpdatesAndClearsTheMark(t *testing.T) { // F16
 }
 
 func TestStartOfARunningServer(t *testing.T) {
-	for _, state := range []string{"active", "activating"} {
+	for _, state := range []string{"active", "reloading"} {
 		b := newBench(t)
 		b.setState(state)
+		require.NoError(t, b.store.Append("x", jobs.Entry{ID: "old", Kind: jobs.KindRestart, Result: jobs.PhaseCancelled}))
 		require.NoError(t, b.store.SetMark("x", jobs.Mark{}))
 		r := b.run(b.ask(jobs.KindStart, func(r *jobs.Request) { r.Check = true }))
 		assert.Equal(t, jobs.PhaseDone, r.Phase)
@@ -136,7 +137,10 @@ func TestStartOfARunningServer(t *testing.T) {
 		assert.Empty(t, b.did())
 		assert.Empty(t, b.said())
 		assert.False(t, b.marked(), "a mark on a running server is void")
-		assert.Len(t, b.history(), 1)
+		b.run(r.ID)
+		assert.Len(t, b.history(), 1, "nothing was restarted: no entry, also not from a second process")
+		held, _ := jobs.Held(b.history())
+		assert.True(t, held)
 	}
 }
 
@@ -558,21 +562,40 @@ func TestStopSurvivesACrashAfterTheTakeover(t *testing.T) {
 func TestStopControlStaysUntilTheRecordHasIt(t *testing.T) {
 	b := newBench(t)
 	id := b.ask(jobs.KindRestart, nil)
+	control := filepath.Join(b.store.Dir, "jobs", "x.control")
 	b.onStop = func(ctx context.Context) error {
 		stop := b.takeOver(id)
 		for ctx.Err() == nil {
-			_, serr := os.Stat(filepath.Join(b.store.Dir, "jobs", "x.control"))
-			if serr == nil {
-				continue
+			_, serr := os.Stat(control) // before the record is read
+			if r, _, _ := b.store.Load("x"); r.ID == stop.ID {
+				break
 			}
-			r, _, _ := b.store.Load("x")
-			assert.Equal(t, stop.ID, r.ID, "a crash here would lose the stop")
-			break
+			if !assert.NoError(t, serr, "a crash here would lose the stop") { //nolint:testifylint // not the goroutine of the test
+				break
+			}
 		}
 		return ctx.Err()
 	}
 	b.run(id)
 	assert.Equal(t, []string{"stop"}, b.did())
+	assert.NoFileExists(t, control)
+}
+
+// The control of a takeover stays on disk, so a cancel of the stop has to get past it.
+func TestCancelOfAStopThatTookOver(t *testing.T) {
+	b := newBench(t)
+	id := b.ask(jobs.KindRestart, nil)
+	var stop jobs.Request
+	b.at[jobs.PhaseAnnouncing] = func() {
+		stop = b.takeOver(id)
+		stop.Lock, stop.Kick = 1, 1
+		require.NoError(t, b.store.PutControl("x", jobs.Control{JobID: id, By: "bob", Stop: &stop}))
+	}
+	b.at[jobs.PhaseKicked] = func() { b.cancel(stop.ID) }
+	r := b.run(id)
+	assert.Equal(t, stop.ID, r.ID)
+	assert.Equal(t, jobs.PhaseCancelled, r.Phase)
+	assert.Empty(t, b.did())
 }
 
 func TestStopControlThatIsNoStopIsIgnored(t *testing.T) {
@@ -747,7 +770,7 @@ func TestEventsDoNotDelayTheCountdown(t *testing.T) {
 func TestNothingIsInstalledBelowARunningServer(t *testing.T) {
 	for kind, want := range map[jobs.Kind]jobs.Phase{jobs.KindRestart: jobs.PhaseFailed, jobs.KindStart: jobs.PhaseDone} {
 		b := newBench(t)
-		b.setState("activating")
+		b.setState("active")
 		id := jobs.NewID()
 		require.NoError(t, b.store.Save(jobs.Record{Request: jobs.Request{ID: id, Instance: "x", Kind: kind}, Phase: jobs.PhaseDeploying}))
 		r := b.run(id)
@@ -788,13 +811,14 @@ func TestShutdownRightAfterTheCountdownUnlocks(t *testing.T) {
 	b := newBench(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	b.runner.Event = func(context.Context, notify.Event) { // still sending when the countdown is over
-		assert.Eventually(t, func() bool { return strings.HasSuffix(b.said(), "#kick -1") }, 10*time.Second, time.Millisecond)
-		last := b.clk.Now()
-		assert.Eventually(t, func() bool { now := b.clk.Now(); still := now.Equal(last); last = now; return still }, 10*time.Second, 20*time.Millisecond)
-		cancel()
+	b.runner.Now = func() time.Time { // the last look at the clock ends the countdown
+		now := b.clk.Now()
+		if now.Sub(at) >= 4*time.Minute {
+			cancel()
+		}
+		return now
 	}
-	r, err := b.runner.Run(ctx, "x", b.ask(jobs.KindRestart, func(r *jobs.Request) { r.Minutes, r.Lock, r.Kick = 1, 0, 0 }))
+	r, err := b.runner.Run(ctx, "x", b.ask(jobs.KindRestart, nil))
 	require.NoError(t, err)
 	assert.Equal(t, jobs.PhaseCancelled, r.Phase)
 	assert.True(t, strings.HasSuffix(b.said(), "#kick -1|#unlock"), b.said())
@@ -837,4 +861,270 @@ func TestRunWithTheRealClock(t *testing.T) {
 	r := b.run(b.ask(jobs.KindRestart, func(r *jobs.Request) { r.Timeline = jobs.Timeline{} }))
 	assert.Equal(t, jobs.PhaseDone, r.Phase)
 	assert.Less(t, time.Since(before), time.Second, "the end of a step is noticed at once")
+}
+
+// The user manager does not answer: stop, state and start fail together, and the old process runs on.
+func TestAStopAndAStartThatFailUnlock(t *testing.T) {
+	broken := func(b *bench) {
+		b.stateErr = errBoom
+		fails := func(context.Context) error { return errBoom }
+		b.onStop, b.onStart = fails, fails
+	}
+	b := newBench(t)
+	broken(b)
+	r := b.run(b.ask(jobs.KindRestart, nil))
+	assert.Equal(t, jobs.PhaseFailed, r.Phase)
+	assert.Equal(t, "the stop failed: boom; the start failed: boom", r.Error)
+	assert.True(t, strings.HasSuffix(b.said(), "#unlock"), b.said())
+
+	b = newBench(t)
+	broken(b)
+	b.cmdErr["#unlock"] = errBoom
+	r = b.run(b.ask(jobs.KindRestart, nil))
+	assert.Equal(t, "the stop failed: boom; the start failed: boom; the unlock failed, the server may still be locked", r.Error)
+
+	// Known to be down after all: there is nothing to unlock.
+	b = newBench(t)
+	b.onStop = func(context.Context) error { return errBoom }
+	b.onStart = func(context.Context) error { b.setState("failed"); return errBoom }
+	b.run(b.ask(jobs.KindRestart, nil))
+	assert.NotContains(t, b.said(), "#unlock")
+}
+
+func TestResumeUnlocksAfterAFailedStop(t *testing.T) {
+	b := newBench(t)
+	id := b.ask(jobs.KindRestart, nil)
+	b.onStop = func(context.Context) error { return errBoom }
+	ctx, cancel := context.WithCancel(t.Context())
+	b.at[jobs.PhaseStarting] = cancel // the process dies before the unlock
+	_, err := b.runner.Run(ctx, "x", id)
+	require.ErrorIs(t, err, context.Canceled)
+	require.NotContains(t, b.said(), "#unlock")
+
+	r := b.run(id)
+	assert.Equal(t, jobs.PhaseFailed, r.Phase)
+	assert.Equal(t, "the stop failed: boom", r.Error)
+	assert.True(t, strings.HasSuffix(b.said(), "#unlock"), b.said())
+}
+
+func TestStartOfAServerThatStartsAlready(t *testing.T) {
+	b := newBench(t)
+	b.setState("activating")
+	r := b.run(b.ask(jobs.KindStart, nil))
+	assert.Equal(t, jobs.PhaseDone, r.Phase)
+	assert.Equal(t, []string{"start"}, b.did(), "done means that the server answers")
+	assert.Empty(t, r.Error)
+
+	b = newBench(t)
+	b.setState("activating")
+	b.onStart = func(context.Context) error { return errBoom }
+	assert.Equal(t, jobs.PhaseFailed, b.run(b.ask(jobs.KindStart, nil)).Phase)
+}
+
+func TestStartOfAServerThatStops(t *testing.T) {
+	stopsAfter := func(b *bench, d time.Duration) {
+		sleep := b.runner.Sleep
+		b.setState("deactivating")
+		b.runner.Sleep = func(ctx context.Context, step time.Duration) {
+			if b.clk.Now().Sub(at) >= d && len(b.did()) == 0 {
+				b.setState("inactive")
+			}
+			sleep(ctx, step)
+		}
+	}
+	b := newBench(t)
+	stopsAfter(b, 20*time.Second)
+	r := b.run(b.ask(jobs.KindStart, nil))
+	assert.Equal(t, jobs.PhaseDone, r.Phase)
+	assert.Empty(t, r.Error)
+	assert.Equal(t, []string{"down", "start"}, b.did())
+
+	b = newBench(t)
+	stopsAfter(b, 24*time.Hour)
+	r = b.run(b.ask(jobs.KindStart, nil))
+	assert.Equal(t, jobs.PhaseFailed, r.Phase)
+	assert.Contains(t, r.Error, "still deactivating after 5m0s")
+	assert.Empty(t, b.did())
+
+	b = newBench(t)
+	stopsAfter(b, 24*time.Hour)
+	id := b.ask(jobs.KindStart, nil)
+	b.at[jobs.PhaseDeploying] = func() { b.takeOver(id) }
+	b.run(id)
+	assert.Equal(t, []string{"stop"}, b.did(), "a stop does not wait")
+
+	b = newBench(t)
+	stopsAfter(b, 24*time.Hour)
+	ctx, cancel := context.WithCancel(t.Context())
+	b.at[jobs.PhaseDeploying] = cancel
+	_, err := b.runner.Run(ctx, "x", b.ask(jobs.KindStart, nil))
+	require.ErrorIs(t, err, context.Canceled)
+}
+
+func TestResumeOfAStart(t *testing.T) {
+	for phase, calls := range map[jobs.Phase][]string{
+		jobs.PhaseChecking:  {"check", "down", "start"},
+		jobs.PhaseDeploying: {"down", "start"},
+		jobs.PhaseStarting:  {"start"},
+	} {
+		b := newBench(t)
+		b.setState("inactive")
+		id := jobs.NewID()
+		require.NoError(t, b.store.SetMark("x", jobs.Mark{}))
+		require.NoError(t, b.store.Save(jobs.Record{Request: jobs.Request{ID: id, Instance: "x", Kind: jobs.KindStart}, Phase: phase}))
+		r := b.run(id)
+		assert.Equal(t, jobs.PhaseDone, r.Phase, phase)
+		assert.Equal(t, calls, b.did(), phase)
+		assert.Empty(t, b.said(), phase)
+		assert.False(t, b.marked(), phase)
+		assert.Len(t, b.history(), 1, phase)
+	}
+}
+
+// A slow Discord must not hold up the stop, and a cancel in that time must not get lost.
+func TestEventsDoNotDelayTheStop(t *testing.T) {
+	b := newBench(t)
+	stopped := make(chan struct{})
+	b.onStop = func(context.Context) error { close(stopped); return nil }
+	b.onStart = func(context.Context) error { return errBoom }
+	var kinds []notify.Kind
+	b.runner.Event = func(ctx context.Context, ev notify.Event) {
+		if ev.Kind == notify.KindRestartStarted {
+			select {
+			case <-stopped:
+			case <-ctx.Done():
+				assert.Fail(t, "the stop waited for the notification")
+			}
+			for ctx.Err() == nil { // and it takes even longer than the job
+				if r, _, _ := b.store.Load("x"); r.Final() {
+					break
+				}
+			}
+		}
+		kinds = append(kinds, ev.Kind) // never two at once, the race detector would see it
+	}
+	b.run(b.ask(jobs.KindRestart, nil))
+	assert.Equal(t, []notify.Kind{notify.KindRestartStarted, notify.KindJobFailed}, kinds)
+}
+
+// An error and the phase after it are one write: a crash between two would run a failed Down again,
+// or leave the error on a run that went well.
+func TestErrorsAreSavedWithTheNextPhase(t *testing.T) {
+	fails := func(context.Context) error { return errBoom }
+	for name, tc := range map[string]struct {
+		set  func(b *bench)
+		kind jobs.Kind
+		in   jobs.Phase // must never be saved with an error
+	}{
+		"check":        {func(b *bench) { b.onCheck = fails }, jobs.KindRestart, jobs.PhaseChecking},
+		"stop":         {func(b *bench) { b.onStop = fails }, jobs.KindRestart, jobs.PhaseStopping},
+		"stop, a stop": {func(b *bench) { b.onStop = fails; b.cmdErr["#unlock"] = errBoom }, jobs.KindStop, jobs.PhaseStopping},
+		"down": {func(b *bench) {
+			b.onDown = func(context.Context, jobs.Record, func(string) bool, func(string) error) ([]string, error) {
+				return []string{"VPP"}, errBoom
+			}
+		}, jobs.KindRestart, jobs.PhaseDeploying},
+		"start":  {func(b *bench) { b.onStart = fails }, jobs.KindRestart, jobs.PhaseStarting},
+		"cancel": {func(b *bench) { b.cmdErr["#unlock"] = errBoom }, jobs.KindRestart, jobs.PhaseLocked},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newBench(t)
+			tc.set(b)
+			id := b.ask(tc.kind, func(r *jobs.Request) { r.Check = true })
+			if name == "cancel" {
+				b.at[jobs.PhaseLocked] = func() { b.cancel(id) }
+			}
+			seen := watchRecord(t, b)
+			r := b.run(id)
+			require.NotEmpty(t, r.Error)
+			for _, saved := range seen() {
+				if saved.Phase == tc.in {
+					assert.Empty(t, saved.Error)
+					assert.Empty(t, saved.Installed)
+				}
+			}
+		})
+	}
+}
+
+// watchRecord collects the saved records: every write asks for the time first, so the one before it is
+// seen then.
+func watchRecord(t *testing.T, b *bench) (stop func() []jobs.Record) {
+	t.Helper()
+	var mu sync.Mutex
+	var got []jobs.Record
+	note := func() {
+		if r, found, err := b.store.Load(b.name); err == nil && found {
+			mu.Lock()
+			defer mu.Unlock()
+			if n := len(got); n == 0 || !got[n-1].Updated.Equal(r.Updated) || got[n-1].Error != r.Error || got[n-1].Phase != r.Phase {
+				got = append(got, r)
+			}
+		}
+	}
+	now := b.runner.Now
+	b.runner.Now = func() time.Time { note(); return now() }
+	return func() []jobs.Record { note(); return got }
+}
+
+func TestStopControlStaysWhileTheRecordCannotBeSaved(t *testing.T) {
+	for _, recovers := range []bool{false, true} {
+		b := newBench(t)
+		id := b.ask(jobs.KindRestart, nil)
+		record, control := filepath.Join(b.store.Dir, "jobs", "x.json"), filepath.Join(b.store.Dir, "jobs", "x.control")
+		var old jobs.Record
+		b.at[jobs.PhaseLocked] = func() {
+			old, _, _ = b.store.Load("x")
+			b.takeOver(id)
+			assert.NoError(t, os.Remove(record))
+			assert.NoError(t, os.MkdirAll(filepath.Join(record, "in the way"), 0o750))
+		}
+		b.onStop = func(context.Context) error {
+			assert.FileExists(t, control, "the record does not have the stop yet")
+			if recovers {
+				return os.RemoveAll(record)
+			}
+			return nil
+		}
+		r, err := b.runner.Run(t.Context(), "x", id)
+		require.NoError(t, err)
+		assert.Equal(t, jobs.KindStop, r.Kind)
+		assert.Equal(t, jobs.PhaseDone, r.Phase)
+		assert.Equal(t, []string{"stop"}, b.did())
+		assert.Len(t, b.history(), 2, "taken over once")
+		if recovers {
+			assert.NoFileExists(t, control)
+			continue
+		}
+		// The old record is all that a new process finds, and the control beside it.
+		require.FileExists(t, control)
+		require.NoError(t, os.RemoveAll(record))
+		require.NoError(t, b.store.Save(old))
+		b.onStop = func(context.Context) error { return nil }
+		r = b.run(id)
+		assert.Equal(t, jobs.KindStop, r.Kind)
+		assert.NotContains(t, b.did(), "start")
+		assert.NoFileExists(t, control)
+	}
+}
+
+func TestStopAfterACrashInTheInstallationSaysSo(t *testing.T) {
+	b := newBench(t)
+	id := b.ask(jobs.KindRestart, nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	b.onDown = func(ctx context.Context, _ jobs.Record, _ func(string) bool, _ func(string) error) ([]string, error) {
+		stop := b.takeOver(id)
+		for ctx.Err() == nil { // dies as soon as the stop has taken over
+			if r, _, _ := b.store.Load("x"); r.ID == stop.ID {
+				cancel()
+			}
+		}
+		return nil, ctx.Err()
+	}
+	_, err := b.runner.Run(ctx, "x", id)
+	require.ErrorIs(t, err, context.Canceled)
+	r := b.run(id)
+	assert.Equal(t, jobs.PhaseDone, r.Phase)
+	assert.Contains(t, r.Note, "may be unfinished")
+	assert.Equal(t, []string{"stop", "down", "stop"}, b.did())
 }

@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"slices"
-	"sync"
 
 	"github.com/bzed/dayz-server-operator/internal/instance"
 	"github.com/bzed/dayz-server-operator/internal/notify"
@@ -18,12 +17,10 @@ import (
 const (
 	noteRunning     = "was already running"
 	noteUnreachable = "RCon was not reachable, no announcement"
+	noteUnfinished  = "the installation before the stop was interrupted, it may be unfinished"
 )
 
-var (
-	errTakenOver   = errors.New("jobs: a stop takes over")
-	errStillLocked = errors.New("the unlock failed, the server may still be locked")
-)
+var errStillLocked = errors.New("the unlock failed, the server may still be locked")
 
 // lead is the first phase that touches the server.
 func (j *job) lead(ctx context.Context, kind Kind) Phase {
@@ -36,16 +33,19 @@ func (j *job) lead(ctx context.Context, kind Kind) Phase {
 	return PhaseAnnouncing
 }
 
-// down and running are both false while the state is not known.
+// down and up are both false while the state is not known, and in between.
 func (j *job) down(ctx context.Context) bool {
 	state, err := j.state(ctx)
 	return err == nil && instance.Down(state)
 }
 
-func (j *job) running(ctx context.Context) bool {
+func (j *job) up(ctx context.Context) bool {
 	state, err := j.state(ctx)
-	return err == nil && !instance.Down(state)
+	return err == nil && isUp(state)
 }
+
+// isUp reports whether a server in this state has started. One that is activating does not answer yet.
+func isUp(state string) bool { return state == "active" || state == "reloading" }
 
 func (j *job) state(ctx context.Context) (string, error) {
 	state, err := j.Server.State(ctx, j.name)
@@ -62,12 +62,11 @@ func (j *job) check(ctx context.Context) Phase {
 	case c != nil && c.Stop != nil:
 		return j.replace(ctx, c)
 	case c != nil:
-		return j.cancelled(c.By)
+		return j.cancelled(c.By, nil)
 	case ctx.Err() != nil:
-		return j.cancelled(EndedByShutdown)
+		return j.cancelled(EndedByShutdown, nil)
 	case err != nil:
-		j.fail(fmt.Errorf("the check failed, nothing was changed: %w", err))
-		return PhaseFailed
+		return j.move(PhaseFailed, nil, fmt.Errorf("the check failed, nothing was changed: %w", err))
 	}
 	return j.lead(ctx, j.record().Kind)
 }
@@ -99,34 +98,32 @@ func (j *job) countdown(ctx context.Context) Phase {
 			return instance.ErrCancelled
 		},
 	}
-	// Beside the countdown: a slow notification must not eat its first message.
-	var started sync.WaitGroup
+	// Beside the job: a slow notification must neither eat the first message nor hold up the stop.
 	if !j.told && r.Kind == KindRestart {
-		started.Go(func() {
+		j.sending.Go(func() {
 			j.event(ctx, notify.KindRestartStarted, map[string]any{"Reason": reasonText(r.Reason)})
 		})
 	}
 	j.told = true
 	err := cd.Run(ctx, a, r.DownAt, p)
-	started.Wait()
-
+	var locked error
 	if errors.Is(err, instance.ErrStillLocked) {
-		j.fail(errStillLocked)
+		locked = errStillLocked
 	}
 	unreachable := errors.Is(err, instance.ErrUnreachable)
 	switch {
 	case errors.Is(err, errTakenOver):
 		return j.replace(ctx, c)
 	case errors.Is(err, instance.ErrCancelled):
-		return j.cancelled(c.By)
+		return j.cancelled(c.By, locked)
 	case ctx.Err() != nil:
 		if err == nil || unreachable { // it ended after the countdown did
-			j.unlock(ctx)
+			locked = j.unlock(ctx)
 		}
-		return j.cancelled(EndedByShutdown)
+		return j.cancelled(EndedByShutdown, locked)
 	case unreachable:
 		j.log("%v", err)
-		j.update(func(r *Record) { r.Note = noteUnreachable })
+		return j.move(PhaseStopping, func(r *Record) { r.Note = noteUnreachable })
 	}
 	return PhaseStopping
 }
@@ -139,12 +136,8 @@ func reasonText(r Reason) string {
 	return string(r)
 }
 
-func (j *job) cancelled(by string) Phase {
-	j.update(func(r *Record) {
-		r.EndedBy = by
-		r.enter(PhaseCancelled, j.now())
-	})
-	return PhaseCancelled
+func (j *job) cancelled(by string, err error) Phase {
+	return j.move(PhaseCancelled, func(r *Record) { r.EndedBy = by }, err)
 }
 
 // stop stops the server, whatever its state looks like.
@@ -168,41 +161,50 @@ func (j *job) stop(ctx context.Context) (Phase, error) {
 	stop := j.record().Kind == KindStop // also when it took over meanwhile
 	switch {
 	case err == nil && stop:
-		j.setMark()
-		return PhaseDone, nil
+		merr := j.setMark()
+		return j.move(PhaseDone, func(r *Record) {
+			if merr != nil {
+				r.Note = also(r.Note, "the server is not marked as in maintenance: "+merr.Error())
+			}
+		}), nil
 	case err == nil:
 		return PhaseDeploying, nil
+	case stop:
+		return j.move(PhaseFailed, nil, err, j.unlock(ctx)), nil
 	}
-	j.fail(err)
-	if stop {
-		j.unlock(ctx)
-		return PhaseFailed, nil
-	}
-	j.stopFailed = true
-	return PhaseStarting, nil
+	return j.move(PhaseStarting, func(r *Record) { r.StopFailed = true }, err), nil
 }
 
 // deploy installs what waits, while the server is down for sure.
 func (j *job) deploy(ctx context.Context) (Phase, error) {
+	if j.record().Kind == KindStop { // it took over beside a Down that died with its process
+		return j.move(PhaseStopping, func(r *Record) { r.Note = also(r.Note, noteUnfinished) }), nil
+	}
 	if stopped, err := j.awaitTurn(ctx); stopped || err != nil {
 		return PhaseStopping, err
 	}
-	state, err := j.state(ctx)
+	state, stopped, err := j.awaitStopped(ctx)
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
+	if stopped {
+		return PhaseStopping, nil
+	}
 	r := j.record()
+	start := r.Kind == KindStart
 	switch {
 	case err != nil:
-		j.fail(fmt.Errorf("nothing was installed, the state of the server is unknown: %w", err))
-		return PhaseStarting, nil
-	case !instance.Down(state) && r.Kind == KindStart:
+		return j.move(PhaseStarting, nil, fmt.Errorf("nothing was installed, the state of the server is unknown: %w", err)), nil
+	case instance.Down(state):
+	case start && isUp(state):
 		_ = j.clearMark() // logged, and void while the server runs
-		j.update(func(r *Record) { r.Note = noteRunning })
-		return PhaseDone, nil
-	case !instance.Down(state):
-		j.fail(fmt.Errorf("nothing was installed, the server is %s again", state))
-		return PhaseStarting, nil
+		return j.move(PhaseDone, func(r *Record) { r.Note = noteRunning }), nil
+	case start && state == "activating":
+		return PhaseStarting, nil // which waits until it answers
+	case start && state == stateStopping:
+		return j.move(PhaseFailed, nil, fmt.Errorf("the server is still %s after %s, it was not started", state, downTimeout)), nil
+	default:
+		return j.move(PhaseStarting, nil, fmt.Errorf("nothing was installed, the server is %s", state)), nil
 	}
 
 	var installed []string
@@ -213,20 +215,43 @@ func (j *job) deploy(ctx context.Context) (Phase, error) {
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
-	if len(installed) > 0 {
-		j.update(func(r *Record) { r.Installed = installed })
+	keep := func(r *Record) {
+		if len(installed) > 0 {
+			r.Installed = installed
+		}
 	}
 	if j.record().Kind == KindStop { // it took over meanwhile
-		if err != nil {
-			j.log("%v", err)
-			j.update(func(r *Record) { r.Note = "the installation before the stop failed: " + err.Error() })
+		return j.move(PhaseStopping, func(r *Record) {
+			keep(r)
+			if err != nil {
+				j.log("%v", err)
+				r.Note = also(r.Note, "the installation before the stop failed: "+err.Error())
+			}
+		}), nil
+	}
+	return j.move(PhaseStarting, keep, err), nil
+}
+
+// stateStopping is the state of a unit whose server is going down, but still there.
+const stateStopping = "deactivating"
+
+// awaitStopped returns the state of the server, after a stop that is under way has ended. taken means
+// that a stop took the job over meanwhile.
+func (j *job) awaitStopped(ctx context.Context) (state string, taken bool, err error) {
+	for end := j.now().Add(downTimeout); ; {
+		state, err = j.state(ctx)
+		if err != nil || state != stateStopping || !j.now().Before(end) {
+			return state, false, err
 		}
-		return PhaseStopping, nil
+		if c := j.poll(); c != nil {
+			j.takeOver(c, PhaseStopping)
+			return state, true, nil
+		}
+		j.sleep(ctx, pollInterval)
+		if ctx.Err() != nil {
+			return "", false, ctx.Err()
+		}
 	}
-	if err != nil {
-		j.fail(err)
-	}
-	return PhaseStarting, nil
 }
 
 func (j *job) done(point string) bool { return slices.Contains(j.record().Points, point) }
@@ -257,24 +282,26 @@ func (j *job) start(ctx context.Context) (Phase, error) {
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
+	state, serr := j.state(ctx)
+	down := serr == nil && instance.Down(state)
 	if err != nil {
 		err = fmt.Errorf("the start failed: %w", err)
-	} else if state, serr := j.state(ctx); serr == nil && instance.Down(state) {
+	} else if down {
 		// systemd skips the start of a server that has a mark, and reports success.
 		err = fmt.Errorf("the server is %s after the start", state)
 		if merr != nil {
 			err = fmt.Errorf("%w: %w", err, merr)
 		}
 	}
-	if err != nil {
-		j.fail(err)
-	} else if j.stopFailed { // it is still the old process, locked by the countdown
-		j.unlock(ctx)
+	r := j.record()
+	var locked error
+	if r.StopFailed && !down { // it may still be the old process, locked by the countdown
+		locked = j.unlock(ctx)
 	}
-	if j.record().Error != "" {
-		return PhaseFailed, nil
+	if err == nil && locked == nil && r.Error == "" {
+		return PhaseDone, nil
 	}
-	return PhaseDone, nil
+	return j.move(PhaseFailed, nil, err, locked), nil
 }
 
 // awaitTurn waits until no other staggered job starts its server. stopped means that a stop took the
@@ -322,15 +349,15 @@ func (j *job) endTurn() {
 }
 
 // setMark puts the stopped server into maintenance.
-func (j *job) setMark() {
+func (j *job) setMark() error {
 	r := j.record()
 	err := j.Store.SetMark(j.name, Mark{
 		Since: j.now(), By: r.Actor, Message: r.Text, BootID: j.BootID, StartAfterReboot: r.StartAfterReboot,
 	})
 	if err != nil {
 		j.log("%v", err)
-		j.update(func(r *Record) { r.Note = "the server is not marked as in maintenance: " + err.Error() })
 	}
+	return err
 }
 
 func (j *job) clearMark() error {
@@ -341,8 +368,8 @@ func (j *job) clearMark() error {
 	return err
 }
 
-// unlock lets the players in again on a server that keeps running.
-func (j *job) unlock(ctx context.Context) {
+// unlock lets the players in again on a server that keeps running. Its error is errStillLocked.
+func (j *job) unlock(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), unlockTimeout)
 	defer cancel()
 	c, err := j.Steps.Dial(ctx)
@@ -354,108 +381,7 @@ func (j *job) unlock(ctx context.Context) {
 	}
 	if err != nil {
 		j.log("%v", err)
-		j.fail(errStillLocked)
-	}
-}
-
-// beside runs a step and looks for a control once a second. With abort, a control ends the step and is
-// returned. Without it a stop takes the job over and the step goes on to its end.
-func (j *job) beside(ctx context.Context, abort bool, step func(context.Context) error) (*Control, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	stepCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	ended, end := context.WithCancel(ctx)
-	defer end()
-	done := make(chan error, 1)
-	go func() {
-		defer end()
-		done <- step(stepCtx)
-	}()
-	for ended.Err() == nil {
-		if c := j.poll(); c != nil {
-			if abort {
-				// Its end comes first: a start that overtakes the stop would leave the server running.
-				// One that hangs is left behind.
-				cancel()
-				j.sleep(ended, abortGrace)
-				return c, nil
-			}
-			j.takeOver(c, j.record().Phase)
-		}
-		j.sleep(ended, pollInterval)
-	}
-	return nil, <-done
-}
-
-// poll returns a control that this job can follow now. It stays on disk until the record says what
-// came of it. Any other is dropped.
-func (j *job) poll() *Control {
-	r := j.record()
-	c, ok := j.Store.PeekControl(j.name, r.ID)
-	if !ok {
-		return nil
-	}
-	err := r.follows(c)
-	if err == nil {
-		return &c
-	}
-	// Judged again: another control may have replaced it since.
-	if c, ok = j.Store.TakeControl(j.name, r.ID); !ok {
-		return nil
-	}
-	if err = r.follows(c); err == nil {
-		return &c
-	}
-	j.log("ignored: %v", err)
-	return nil
-}
-
-// follows reports why a job in this state does not follow a control.
-func (r Record) follows(c Control) error {
-	switch {
-	case c.Stop != nil && c.Stop.Kind != KindStop:
-		return fmt.Errorf("a %s cannot take over", c.Stop.Kind)
-	case c.Stop != nil && !validID(c.Stop.ID):
-		return fmt.Errorf("a stop with the invalid id %q", c.Stop.ID)
-	case c.Stop != nil && r.Kind == KindStop && !r.CountingDown():
-		return errors.New("a stop, the server is stopping already")
-	case c.Stop != nil:
-		return c.Stop.validate(r.Instance)
-	case !c.Cancel:
-		return errors.New("an empty control")
-	case !r.CountingDown():
-		return errors.New("a cancel, it is too late to cancel")
+		return errStillLocked
 	}
 	return nil
-}
-
-// replace lets a stop take over before the server went down, with its own countdown.
-func (j *job) replace(ctx context.Context, c *Control) Phase {
-	next := j.lead(ctx, KindStop)
-	j.takeOver(c, next)
-	return next
-}
-
-// takeOver makes this the job of a stop and ends the old one. What was finished while the server was
-// down stays in the record, so that Down can go on.
-func (j *job) takeOver(c *Control, next Phase) {
-	by := c.By
-	if by == "" {
-		by = c.Stop.Actor
-	}
-	old := j.record()
-	old.Phase, old.EndedBy = PhaseCancelled, by
-	j.log("a stop by %q takes over", by)
-	// Before the record: after a crash in between the control is still there, and this runs again.
-	j.addHistory(old)
-	j.update(func(r *Record) {
-		*r = Record{
-			Request: *c.Stop, LaunchID: r.LaunchID, PrevBuild: r.PrevBuild, Began: j.now(), BootID: j.BootID,
-			Points: r.Points, Installed: r.Installed,
-		}
-		r.enter(next, j.now())
-	})
-	j.Store.PeekControl(j.name, c.Stop.ID) // drops the control, which is for the old job
 }

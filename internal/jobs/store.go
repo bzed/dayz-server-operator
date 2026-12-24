@@ -300,7 +300,8 @@ func (s Store) control(name, jobID string, take bool) (Control, bool) {
 	if err != nil && !errors.Is(err, errBroken) && !errors.Is(err, safefs.ErrNotRegular) && !errors.Is(err, safefs.ErrTooLarge) {
 		return Control{}, false
 	}
-	mine := err == nil && found && c.JobID == jobID
+	// A stop that has taken over is known by its own id as well.
+	mine := err == nil && found && (c.JobID == jobID || c.Stop != nil && c.Stop.ID == jobID)
 	if take || !mine {
 		// A control that cannot be removed is still honoured: better twice than a lost cancel.
 		_ = s.remove(rel)

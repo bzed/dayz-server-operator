@@ -76,11 +76,11 @@ func fullRecord() jobs.Record {
 	return jobs.Record{
 		Request: jobs.Request{
 			ID: jobs.NewID(), Instance: "livonia", Kind: jobs.KindRestart, Reason: jobs.ReasonUpdate,
-			Mods: []string{"RevGuns"}, Build: "1.30", Wipe: true, Actor: "anna", Source: "cli",
+			Mods: []string{"RevGuns"}, Build: "1.30", PrevBuild: "1.29", Wipe: true, Actor: "anna", Source: "cli",
 			Timeline: jobs.Timeline{Minutes: 30, Lock: 7, Kick: 3, Text: "${HOME} %n"},
 			Check:    true, StartAfterReboot: true, Stagger: true, Created: at,
 		},
-		LaunchID: "launched", PrevBuild: "1.29", Began: at, LockAt: at, KickAt: at, DownAt: at, Phase: jobs.PhaseStarting,
+		LaunchID: "launched", StopFailed: true, Began: at, LockAt: at, KickAt: at, DownAt: at, Phase: jobs.PhaseStarting,
 		Queued: true, Points: []string{"snapshot"}, Installed: []string{"VPP"}, Note: "n", Error: "e",
 		EndedBy: "bob", Relaunched: true, BootID: "boot", Updated: at,
 	}
@@ -103,7 +103,7 @@ func TestRecordRoundTrip(t *testing.T) {
 		"id", "instance", "kind", "reason", "mods", "build", "wipe", "actor", "source", "minutes", "lock",
 		"kick", "text", "check", "start_after_reboot", "stagger", "created", "prev_build", "began", "lock_at",
 		"kick_at", "down_at", "phase", "queued", "points", "installed", "note", "error", "ended_by",
-		"relaunched", "boot_id", "updated", "launch_id",
+		"relaunched", "boot_id", "updated", "launch_id", "stop_failed",
 	} {
 		assert.Contains(t, keys, k)
 	}

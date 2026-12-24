@@ -23,6 +23,9 @@ const (
 	eventTimeout = 10 * time.Second
 	// unlockTimeout bounds the unlock of a server that could not be stopped.
 	unlockTimeout = 20 * time.Second
+	// downTimeout is how long a start waits for a server that is just stopping. systemd kills it long
+	// before.
+	downTimeout = 5 * time.Minute
 )
 
 // Server starts and stops the unit of a server; instance.Lifecycle is one.
@@ -72,6 +75,7 @@ func (r Runner) Run(ctx context.Context, name, id string) (Record, error) {
 	if err := j.open(ctx, id); err != nil {
 		return Record{}, err
 	}
+	defer j.sending.Wait()
 	defer j.endTurn()
 	for {
 		var next Phase
@@ -105,12 +109,13 @@ type job struct {
 	Runner
 	name string
 
-	told       bool   // the players were told about the countdown
-	stopFailed bool   // the server may still run, locked by the countdown
-	turn       func() // gives the start lock back, nil without it
+	told    bool           // the players were told about the countdown
+	turn    func()         // gives the start lock back, nil without it
+	sending sync.WaitGroup // the notification that the restart began, beside the job
 
-	mu  sync.Mutex // guards rec and the order of its writes: Down records its points beside the loop
-	rec Record
+	mu    sync.Mutex // guards rec and the order of its writes: Down records its points beside the loop
+	rec   Record
+	saved bool // the record on disk is rec
 }
 
 // open finds what to do: the record of this job, or its request.
@@ -153,7 +158,7 @@ func (j *job) begin(ctx context.Context, req Request) error {
 	rec := Record{Request: req, LaunchID: req.ID, Began: j.now(), BootID: j.BootID}
 	var next Phase
 	switch {
-	case req.Kind == KindStart && j.running(ctx):
+	case req.Kind == KindStart && j.up(ctx):
 		next, rec.Note = PhaseDone, noteRunning
 		_ = j.clearMark() // logged, and void while the server runs
 	case req.Check:
@@ -182,7 +187,7 @@ func (j *job) resume(ctx context.Context, rec Record, id string) error {
 	if _, err := j.Store.PeekRequest(id); err == nil { // it died before it took the request
 		_, _ = j.Store.TakeRequest(id)
 	}
-	j.rec = rec
+	j.rec, j.saved = rec, true
 	if rec.Final() {
 		return nil
 	}
@@ -257,32 +262,61 @@ func (j *job) update(change func(r *Record)) (saved bool) {
 	if j.rec.Phase != before {
 		j.log("phase %s", j.rec.Phase)
 	}
-	if err := j.Store.Save(j.rec); err != nil {
+	err := j.Store.Save(j.rec)
+	if err != nil {
 		j.log("the record was not saved: %v", err)
-		return false
 	}
-	return true
+	j.saved = err == nil
+	return j.saved
 }
 
-// fail notes an error, beside one that is there already.
-func (j *job) fail(err error) {
-	j.log("%v", err)
-	j.update(func(r *Record) {
-		if r.Error != "" {
-			r.Error += "; "
+func (j *job) isSaved() bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.saved
+}
+
+// move enters the next phase together with what the last one brought about, in one write: after a crash
+// in between, an error without its phase would stay on a run that goes well.
+func (j *job) move(next Phase, change func(r *Record), errs ...error) Phase {
+	for _, err := range errs {
+		if err != nil {
+			j.log("%v", err)
 		}
-		r.Error += err.Error()
+	}
+	j.update(func(r *Record) {
+		if change != nil {
+			change(r)
+		}
+		for _, err := range errs {
+			if err != nil {
+				r.Error = also(r.Error, err.Error())
+			}
+		}
+		r.enter(next, j.now())
 	})
+	return next
+}
+
+// also adds a text to one that may be there already.
+func also(have, text string) string {
+	if have == "" {
+		return text
+	}
+	return have + "; " + text
 }
 
 // conclude writes the history and sends the notifications of a job that ended. A process that was
 // started again after the end does what the first one did not come to.
 func (j *job) conclude(ctx context.Context) {
 	rec := j.record()
-	if !j.addHistory(rec) {
+	if j.isSaved() { // else a new process, which finds an older record, still needs it
+		_, _ = j.Store.TakeControl(j.name, rec.ID) // the cancel that ended it, or one that came too late
+	}
+	if rec.didNothing() || !j.addHistory(rec) {
 		return
 	}
-	_, _ = j.Store.TakeControl(j.name, rec.ID) // the cancel that ended it, or one that came too late
+	j.sending.Wait() // one notification at a time
 	ctx = context.WithoutCancel(ctx)
 	switch {
 	case rec.Phase == PhaseFailed:
@@ -294,6 +328,12 @@ func (j *job) conclude(ctx context.Context) {
 	case rec.Phase == PhaseDone && rec.Kind != KindStop && len(rec.Installed) > 0:
 		j.event(ctx, notify.KindModUpdateApplied, map[string]any{"Count": len(rec.Installed)})
 	}
+}
+
+// didNothing reports whether the job was a start that found the server running. It gets no history
+// entry, which would end a hold and count as the last restart.
+func (r Record) didNothing() bool {
+	return r.Kind == KindStart && r.Phase == PhaseDone && r.Note == noteRunning
 }
 
 // addHistory appends the entry of an ended job, unless it is there already.
