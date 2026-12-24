@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/bzed/dayz-server-operator/internal/instance"
@@ -28,7 +29,11 @@ const reloadTry = 20 * time.Second
 // the unit that systemd starts may bring the update.
 func PutBack(ctx context.Context, o Options, lc instance.Lifecycle, name, build string) (Result, error) {
 	var res Result
-	runtime := filepath.Join(o.Cfg.Paths.Instances, name, "runtime")
+	unlock, lockErr := lock(ctx, o.Cfg)
+	if lockErr == nil {
+		defer unlock()
+	}
+	runtime := o.runtime(name)
 	applied, ok, err := readGens(gensFile(runtime))
 	if err != nil {
 		return res, err
@@ -56,25 +61,42 @@ func PutBack(ctx context.Context, o Options, lc instance.Lifecycle, name, build 
 			want.Mods[mod] = gen
 		}
 	}
-	// The record too: it follows the unit only after a reload, so it shows one that failed.
+	// What a start brings if systemd does not read the unit.
+	loaded, err := mayHold(o, name)
+	harmless := err == nil && !slices.ContainsFunc(loaded, func(g Gens) bool {
+		// Without a build to go back to, both the one of the unit and the one that ran are no update.
+		return brings(g, ran, build) || build == "" && g.Build != want.Build && g.Build != ran.Build
+	})
 	write := brings(inUnit, ran, build) || brings(applied, ran, build)
+	if lockErr != nil {
+		if write || !harmless {
+			return res, lockErr
+		}
+		res.Warnings = append(res.Warnings, lockErr.Error())
+		return res, nil
+	}
 	if write {
-		path, err := writeUnitAt(o, name, &want)
+		// The record comes before the reload: as long as it names the update, nothing is pending, and the
+		// next sync writes the update again. A failed write of the mark or of the record keeps no server
+		// down whose unit is right and read.
+		path, notes, err := writeUnitAt(o, name, &want)
 		if err != nil {
 			return res, err
 		}
 		res.Written = append(res.Written, path)
+		res.Warnings = append(res.Warnings, notes...)
+		if err := writeGens(gensFile(runtime), want); err != nil {
+			res.Warnings = append(res.Warnings, "the record of the generations: "+err.Error())
+		}
 	}
 	if err := reloadTwice(ctx, lc); err != nil {
-		if write {
+		if !harmless {
 			return res, err
 		}
-		res.Warnings = append(res.Warnings, err.Error()) // systemd has nothing new to read
+		res.Warnings = append(res.Warnings, err.Error())
 		return res, nil
 	}
-	if write {
-		return res, writeGens(gensFile(runtime), want)
-	}
+	res.Warnings = append(res.Warnings, clearUnread(o)...)
 	return res, nil
 }
 
@@ -103,9 +125,9 @@ func reloadTwice(ctx context.Context, lc instance.Lifecycle) error {
 
 // unitGens returns the generations that the unit of an instance on disk names.
 func unitGens(o Options, name string) (Gens, bool) {
-	path := filepath.Join(o.dir(Quadlet), "dzo-"+name+".container")
+	path := o.quadletFile(name)
 	if o.Cfg.Remote() {
-		path = filepath.Join(o.dir(Systemd), "dzo-"+name+".service")
+		path = o.serviceFile(name)
 	}
 	b, err := os.ReadFile(path) //nolint:gosec // dzo's own unit dir
 	if err != nil {
@@ -115,30 +137,33 @@ func unitGens(o Options, name string) (Gens, bool) {
 }
 
 // writeUnitAt writes the unit of an instance with the generations of g, and returns its path. Mods that
-// are not in the list of the site any more are left out, also of g.
-func writeUnitAt(o Options, name string, g *Gens) (string, error) {
+// are not in the list of the site any more are left out, also of g. A mark that cannot be written is a warning.
+func writeUnitAt(o Options, name string, g *Gens) (path string, warnings []string, err error) {
 	tree, err := site.LoadTree(o.Cfg.Paths.Site)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	inst, err := resolve.Resolve(o.Cfg, tree, name)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if inst, err = inst.At(o.Cfg, *g); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	*g = inst.Gens()
 	f, err := instanceFile(o, inst)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	path := filepath.Join(o.dir(f.Dir), f.Name)
+	path = filepath.Join(o.dir(f.Dir), f.Name)
 	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
-		return "", err
+		return "", nil, err
+	}
+	if err := markUnread(o, name); err != nil {
+		warnings = append(warnings, "the mark for daemon-reload: "+err.Error())
 	}
 	if err := writeAtomic(path, []byte(f.Content), 0o644); err != nil { //nolint:gosec // unit files are read by systemd
-		return "", fmt.Errorf("units: %w", err)
+		return "", nil, fmt.Errorf("units: %w", err)
 	}
-	return path, nil
+	return path, warnings, nil
 }

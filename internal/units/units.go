@@ -26,7 +26,6 @@ import (
 	"time"
 
 	"github.com/bzed/dayz-server-operator/internal/api"
-	"github.com/bzed/dayz-server-operator/internal/backup"
 	"github.com/bzed/dayz-server-operator/internal/config"
 	"github.com/bzed/dayz-server-operator/internal/instance"
 	"github.com/bzed/dayz-server-operator/internal/quadlet"
@@ -58,6 +57,8 @@ type File struct {
 	Enable  string // unit to enable and start with it ("" for none)
 	Install bool   // also enable this unit, without starting it (a supervised instance unit)
 	Hold    bool   // keep the file that is there: an update is pending (see Options.Deploy)
+
+	instance string // whose unit it is, "" for the other files
 }
 
 // Options say where and how units are generated.
@@ -73,6 +74,10 @@ type Options struct {
 	// updates pending keeps the unit it has, so that a crash restart or a
 	// reboot never picks up a half-announced update. "*" deploys all.
 	Deploy []string
+	// Reload makes Sync tell systemd to read the units in any case, and a failure is an error: the caller
+	// starts a server next. Without it a failure is a warning, and there is a reload only if there is
+	// something new to read.
+	Reload bool
 }
 
 func (o Options) deploys(name string) bool {
@@ -166,14 +171,20 @@ func Pending(inst *resolve.Instance) []string {
 	if !ok {
 		return nil // never deployed: nothing is "pending", the first start uses what is current
 	}
-	now := GensOf(inst)
 	var out []string
 	// A server build is pinned per instance: a newer installed build waits for `dzo instance upgrade`.
 	if inst.Product.Latest != "" && inst.Product.Latest != inst.Product.Build {
 		out = append(out, "build")
 	}
+	out = append(out, changedMods(applied, GensOf(inst))...)
+	sort.Strings(out)
+	return out
+}
+
+// changedMods lists the mods of both that have another generation in now than in old, sorted.
+func changedMods(old, now Gens) (out []string) {
 	for name, gen := range now.Mods {
-		if old, had := applied.Mods[name]; had && old != gen {
+		if g, had := old.Mods[name]; had && g != gen {
 			out = append(out, name)
 		}
 	}
@@ -183,12 +194,7 @@ func Pending(inst *resolve.Instance) []string {
 
 // Record writes the generations of the instance's current unit.
 func Record(inst *resolve.Instance) error {
-	// The instance directory may not exist yet (units are written before the first render): create
-	// it as the subvolume a backup needs, not as the plain directory MkdirAll would leave.
-	if _, err := backup.EnsureInstanceDir(inst.Paths.Root); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(inst.Paths.Runtime, 0o750); err != nil {
+	if err := ensureRuntime(inst.Paths.Root, inst.Paths.Runtime); err != nil {
 		return err
 	}
 	if err := writeGens(gensFile(inst.Paths.Runtime), GensOf(inst)); err != nil {
@@ -261,7 +267,7 @@ func instanceFile(o Options, inst *resolve.Instance) (File, error) {
 	if err != nil {
 		return File{}, fmt.Errorf("instance %s: %w", inst.Name, err)
 	}
-	f.Content = generated(unit)
+	f.Content, f.instance = generated(unit), inst.Name
 	return f, nil
 }
 
@@ -282,7 +288,11 @@ func Desired(o Options, tree *site.Tree) (files []File, warnings []string, err e
 			if err != nil {
 				return nil, nil, err
 			}
-			if p := Pending(inst); len(p) > 0 && !o.deploys(name) {
+			p := Pending(inst)
+			if g, ok := unitGens(o, name); ok && len(p) == 0 {
+				p = changedMods(g, GensOf(inst)) // the record is not that of the unit: its write failed
+			}
+			if len(p) > 0 && !o.deploys(name) {
 				// Hold what exists: a running server keeps its unit until it is
 				// restarted. After a mode switch the unit of the other mode is what
 				// is there, which is nothing to hold: then the new one is written.
@@ -356,6 +366,14 @@ type Result struct {
 	Warnings         []string
 }
 
+func (o Options) quadletFile(name string) string {
+	return filepath.Join(o.dir(Quadlet), "dzo-"+name+".container")
+}
+
+func (o Options) serviceFile(name string) string {
+	return filepath.Join(o.dir(Systemd), "dzo-"+name+".service")
+}
+
 func (o Options) dir(d Dir) string {
 	if d == Quadlet {
 		return o.QuadletDir
@@ -368,7 +386,17 @@ func (o Options) dir(d Dir) string {
 // systemd (daemon-reload, then enable --now for timers and the exporter,
 // enable without starting for a supervised instance unit). Instances are
 // never started or stopped by it. With dryRun nothing is written.
+//
+// It holds the lock of the units until systemd has read them. Do not call it, or PutBack, with that lock.
 func Sync(ctx context.Context, o Options, tree *site.Tree, lc instance.Lifecycle, dryRun bool) (Result, error) {
+	unlock := func() {}
+	if !dryRun {
+		var err error
+		if unlock, err = lock(ctx, o.Cfg); err != nil {
+			return Result{}, err
+		}
+	}
+	defer unlock()
 	files, warnings, err := Desired(o, tree)
 	res := Result{Warnings: warnings}
 	if err != nil {
@@ -394,9 +422,7 @@ func Sync(ctx context.Context, o Options, tree *site.Tree, lc instance.Lifecycle
 		}
 		if f.Hold {
 			res.Unchanged++
-			// Keyed by the instance, whatever the pending unit is: a quadlet of
-			// local mode or a supervised service of remote mode.
-			held[strings.TrimSuffix(strings.TrimSuffix(f.Name, ".container"), ".service")] = true
+			held[f.instance] = true
 			continue
 		}
 		if old, err := os.ReadFile(path); err == nil && string(old) == f.Content { //nolint:gosec // dzo's own unit dir
@@ -413,6 +439,11 @@ func Sync(ctx context.Context, o Options, tree *site.Tree, lc instance.Lifecycle
 		if dryRun {
 			continue
 		}
+		if f.instance != "" {
+			if err := markUnread(o, f.instance); err != nil {
+				return res, err
+			}
+		}
 		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 			return res, err
 		}
@@ -420,9 +451,9 @@ func Sync(ctx context.Context, o Options, tree *site.Tree, lc instance.Lifecycle
 			return res, err
 		}
 	}
-	instances := map[string]bool{} // an instance's own supervised unit must never be disabled
+	instances := map[string]string{} // by the file of the unit
 	for _, name := range tree.InstanceNames() {
-		instances["dzo-"+name+".service"] = true
+		instances[o.quadletFile(name)], instances[o.serviceFile(name)] = name, name
 	}
 	var gone []string // timers and services to disable
 	for _, d := range []Dir{Quadlet, Systemd} {
@@ -439,13 +470,18 @@ func Sync(ctx context.Context, o Options, tree *site.Tree, lc instance.Lifecycle
 			switch {
 			case strings.HasSuffix(e.Name(), ".timer"):
 				gone = append(gone, e.Name())
-			case d == Systemd && strings.HasSuffix(e.Name(), ".service") && !instances[e.Name()]:
+			case d == Systemd && strings.HasSuffix(e.Name(), ".service") && instances[p] == "":
 				// A stale timer, exporter or serve unit: disable it. An instance's
 				// own unit is not: a switch back to local mode removes it, but
 				// disabling (--now) would stop a running server.
 				gone = append(gone, e.Name())
 			}
 			if !dryRun {
+				if name := instances[p]; name != "" {
+					if err := markUnread(o, name); err != nil {
+						return res, err
+					}
+				}
 				if err := os.Remove(p); err != nil {
 					return res, err
 				}
@@ -465,18 +501,28 @@ func Sync(ctx context.Context, o Options, tree *site.Tree, lc instance.Lifecycle
 	}
 	for _, name := range tree.InstanceNames() {
 		inst, err := resolve.Resolve(o.Cfg, tree, name)
-		if err == nil && len(inst.Missing) == 0 && !held["dzo-"+name] {
+		if err == nil && len(inst.Missing) == 0 && !held[name] {
 			if err := Record(inst); err != nil {
 				return res, err
 			}
 		}
 	}
-	if len(res.Written) > 0 || len(res.Removed) > 0 {
-		if err := lc.DaemonReload(ctx); err != nil {
+	// A mark is left of a sync that was cut off, or whose reload failed.
+	if o.Reload || len(res.Written) > 0 || len(res.Removed) > 0 || len(unread(o)) > 0 {
+		reload := lc.DaemonReload
+		if o.Reload {
+			reload = func(ctx context.Context) error { return reloadTwice(ctx, lc) }
+		}
+		if err := reload(ctx); err != nil {
+			if o.Reload {
+				return res, err
+			}
 			res.Warnings = append(res.Warnings, "daemon-reload: "+err.Error())
 			return res, nil
 		}
+		res.Warnings = append(res.Warnings, clearUnread(o)...)
 	}
+	unlock()
 	if len(install) > 0 {
 		// Enable, never start: the unit comes up with the user manager after a
 		// reboot; a running server is left alone.

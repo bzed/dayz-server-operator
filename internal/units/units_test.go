@@ -99,6 +99,12 @@ func (e *env) localMod(name, gen string) {
 	require.NoError(e.t, store.SetCurrent(gen))
 }
 
+// current makes an installed generation of a local mod the current one.
+func (e *env) current(name, gen string) {
+	e.t.Helper()
+	require.NoError(e.t, product.LocalModStore(e.opts.Cfg.Paths.Cache, name).SetCurrent(gen))
+}
+
 func (e *env) tree() *site.Tree {
 	e.t.Helper()
 	tree, err := site.LoadTree(e.opts.Cfg.Paths.Site)

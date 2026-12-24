@@ -437,14 +437,11 @@ func (d *downtime) snapshot(ctx context.Context, reasons ...backup.Reason) error
 func (d *downtime) syncUnits(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), switchTimeout)
 	defer cancel()
-	res, err := units.Sync(ctx, d.opts, d.tree, d.lc, false)
+	o := d.opts
+	o.Reload = true
+	res, err := units.Sync(ctx, o, d.tree, d.lc, false)
 	printWarnings(d.cmd.ErrOrStderr(), res.Warnings)
-	if err != nil {
-		return err
-	}
-	// Sync does not reload when it finds nothing to write, but the units may be those of a sync that was
-	// cut off before its reload; and a reload that failed is only a warning there.
-	return d.lc.DaemonReload(ctx)
+	return err
 }
 
 // jobLog is where everything goes that a job prints: to the journal, and to the log file of the server.

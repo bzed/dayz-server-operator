@@ -291,6 +291,12 @@ server stays down only if a start would still install the update, for example be
 an old generation is not installed any more or systemd does not read the unit. The
 error names the reason. Correct the problem, then run ``dzo restart <name>``.
 
+Only one dzo process at a time writes the units. ``dzo units sync``, ``dzo instance apply``
+and a restart wait for each other for 30 seconds at most. After that, the command stops
+with an error that names the lock file ``units.lock`` in ``paths.db``, and it writes no
+unit. Run it again when the other process has ended. If systemd did not read a new unit,
+the next ``dzo units sync`` tells systemd to read it again.
+
 ``dzo restart <name>`` does the same cycle by hand; ``--cancel`` ends a running
 countdown and unlocks the server. ``dzo update gc`` removes generations nobody
 uses any more. It keeps what a server runs, also after ``dzo instance apply`` wrote a

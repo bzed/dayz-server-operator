@@ -460,7 +460,7 @@ func TestUpgradePutsTheUnitBackToo(t *testing.T) {
 	assert.Equal(t, "1", e.pin())
 	assert.Contains(t, e.unit(), "/dayz-stable/1:/dayz", "the next start must not bring build 2")
 
-	// The record shows that systemd has not read the unit yet. The next failure reads it.
+	// A mark shows that systemd has not read the unit yet. The next failure reads it.
 	e.let("reload-fails", false)
 	reloads := strings.Count(e.calls(), "daemon-reload")
 	_, err = p.run(t.Context(), e.upgrade(), jobs.Record{Request: jobs.Request{Build: "9", PrevBuild: "1"}})
