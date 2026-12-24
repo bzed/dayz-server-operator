@@ -159,6 +159,46 @@ type skippingServer struct{ fakeServer }
 
 func (skippingServer) Start(context.Context, string) error { return nil }
 
+// systemd counts the starts that somebody asked for like those after a crash (restart_limit).
+func TestAJobResetsTheStartCounter(t *testing.T) {
+	b := newBench(t)
+	b.run(b.ask(jobs.KindRestart, nil))
+	assert.Equal(t, []string{"stop", "down", "start"}, b.did())
+	assert.Equal(t, []int{2}, b.acked, "once, right before the start")
+
+	b = newBench(t)
+	b.run(b.ask(jobs.KindStop, nil))
+	assert.Empty(t, b.acked)
+
+	b = newBench(t)
+	b.run(b.ask(jobs.KindStart, nil))
+	assert.Empty(t, b.acked, "it runs already")
+
+	b = newBench(t) // the process died in the start: whether the reset came before that is not known
+	b.setState("inactive")
+	id := b.has(jobs.KindStart, jobs.PhaseStarting, nil)
+	b.run(id)
+	assert.Equal(t, []int{0}, b.acked)
+
+	t.Run("without success", func(t *testing.T) {
+		for _, hangs := range []bool{false, true} {
+			b := newBench(t)
+			b.runner.StateTimeout = time.Millisecond
+			b.onAck = func(ctx context.Context) error {
+				if hangs {
+					<-ctx.Done()
+					return ctx.Err()
+				}
+				return errBoom
+			}
+			r := b.run(b.ask(jobs.KindRestart, nil))
+			assert.Equal(t, jobs.PhaseDone, r.Phase)
+			assert.Empty(t, r.Error+r.Note)
+			assert.Contains(t, strings.Join(b.logged, "\n"), "the start counter was not reset")
+		}
+	})
+}
+
 func TestStartThatFails(t *testing.T) {
 	b := newBench(t)
 	b.onStart = func(context.Context) error { return errBoom }

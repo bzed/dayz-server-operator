@@ -37,6 +37,8 @@ type Server interface {
 	Start(ctx context.Context, name string) error
 	StartNoBlock(ctx context.Context, name string) error
 	Stop(ctx context.Context, name string) error
+	// AckFailure resets the counter with which systemd limits the starts of the unit (restart_limit).
+	AckFailure(ctx context.Context, name string) error
 }
 
 // Steps are the parts of a job that need the site and the configuration.
@@ -72,8 +74,8 @@ type Runner struct {
 	// StopWait is how long a start waits for a server that is just stopping, 0 means five minutes. It
 	// has to be longer than systemd waits before it kills the server.
 	StopWait time.Duration
-	// StateTimeout bounds one call of Server.State, 0 means 15 seconds. Some are made under the lock of
-	// the record, which everybody waits for who talks to the job.
+	// StateTimeout bounds one call of Server.State or Server.AckFailure, 0 means 15 seconds. Some are made under
+	// the lock of the record, which everybody waits for who talks to the job.
 	StateTimeout time.Duration
 	Now          func() time.Time
 	// Sleep waits for d or until ctx ends.

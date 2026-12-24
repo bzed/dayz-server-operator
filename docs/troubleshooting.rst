@@ -20,7 +20,7 @@ mission is unchanged.
 
 If the instance is marked ``failed-render`` after a crash restart, starting is
 blocked until its inputs change. After fixing the cause, or to retry as is:
-``dzo instance ack-failure <name>``.
+``dzo instance ack-failure <name>``. ``dzo start`` does not remove this mark.
 
 A server is in a crash loop
 ---------------------------
@@ -36,7 +36,11 @@ critical.
 #. A broken mod: remove it (``dzo mod remove <id> --instance <name>``) until it
    is fixed, or restore a snapshot from before the update if the world data was
    affected (:doc:`backups`).
-#. ``dzo instance ack-failure <name>``, then ``dzo start <name>``.
+#. ``dzo start <name>``. It also sets the start counter of ``restart_limit`` back to zero. Only for
+   ``dzo instance start`` run ``dzo instance ack-failure <name>`` first.
+
+The next scheduled restart starts the server too. If it must stay down until you know the cause, run
+``dzo stop <name>``.
 
 "Steam login required"
 ----------------------

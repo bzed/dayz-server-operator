@@ -966,8 +966,11 @@ Keys:
 
 ``restart_limit``
    Crash-loop brake: after ``burst`` (default 5) starts within ``interval`` (default ``30m``)
-   the server stays stopped and dzo alerts you. dzo accepts ``cooldown`` for a retry after
-   that time but does not act on it yet. Site default.
+   the server stays stopped and dzo alerts you. The limit counts the starts after a crash, and those of
+   ``dzo instance start`` and ``dzo instance restart``. ``dzo start``, ``dzo restart``, a scheduled restart and a
+   restart of the web set the counter back to zero before they start the server. So they also work for a server that
+   the limit stopped. For ``dzo instance start`` run ``dzo instance ack-failure <name>`` first. dzo accepts
+   ``cooldown`` for a retry after that time but does not act on it yet. Site default.
 
 ``notify``
    ``discord`` lists the names of the webhooks of ``notify.discord`` in ``config.yaml``

@@ -240,7 +240,10 @@ func (s *realSystemd) load(dummies []*dummy) {
 			s.unitFile(first, "[Service]\n"+d.gated(firstService))
 			unit = "Wants=" + first + "\nAfter=" + first + "\n"
 		case "failed":
-			unit = brokenLimit
+			unit = startLimit
+		case "start-limit":
+			unit = startLimit
+			s.unitFile("dzo-"+d.name+"-ref.service", "[Unit]\nAfter="+d.unit+"\n[Service]\n"+plainService)
 		case "schedule":
 			// Not in the subtest: a program that was just written is busy while another one forks.
 			program := filepath.Join(s.out, "renamed-units")

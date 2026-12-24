@@ -101,6 +101,12 @@ func (s watchedServer) Stop(context.Context, string) error {
 	return nil
 }
 
+// The unit file limits the starts of a server that crashes. Nobody asked for this one.
+func (s watchedServer) AckFailure(context.Context, string) error {
+	assert.Fail(s.f.t, "the watchdog resets the start counter")
+	return nil
+}
+
 func (f *watched) check() error {
 	f.t.Helper()
 	return f.w.Check(f.t.Context(), "x")

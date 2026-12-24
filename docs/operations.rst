@@ -414,6 +414,12 @@ Two brakes stop endless restarts:
 * ``restart_limit``: after ``burst`` starts within ``interval`` the unit stays
   failed, Icinga turns critical and Discord reports the crash loop.
 
+The ``restart_limit`` is only for a server that crashes. systemd counts every start of the unit. A
+:ref:`job <jobs>` sets the counter back to zero right before it starts the server. So ``dzo start``, ``dzo restart``,
+the scheduled restarts and the restarts of the web never reach the limit, and they also start a server that a crash
+loop stopped. ``dzo instance start`` and ``dzo instance restart`` do not reset the counter. For these, run
+``dzo instance ack-failure <name>`` first.
+
 Console and RCon
 ----------------
 

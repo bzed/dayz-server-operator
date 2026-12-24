@@ -36,9 +36,9 @@ const (
 	// It never says that it is ready, like a server that hangs in its boot.
 	bootingService = "Type=notify\nExecStart=sleep infinity\nTimeoutStartSec=300\n"
 	slowService    = "Type=notify\nNotifyAccess=all\nExecStart=sh -c 'WAIT.boot; systemd-notify --ready; exec sleep infinity'\nTimeoutStartSec=300\nRuntimeMaxSec=300\n"
-	// Like that of a server. brokenLimit ends it.
+	// Like that of a server. startLimit ends it.
 	brokenService = "Type=notify\nExecStart=false\nRestart=always\nRestartSec=60\n"
-	brokenLimit   = "StartLimitIntervalSec=600\nStartLimitBurst=2\n"
+	startLimit   = "StartLimitIntervalSec=600\nStartLimitBurst=2\n"
 	lazyService   = plainService + "ExecStop=WAIT.stop\n"
 	// The oneshot that the server of lazyService waits for.
 	firstService = "Type=oneshot\nExecStart=WAIT.first\nTimeoutStartSec=300\n"
@@ -63,6 +63,7 @@ func TestJobsWithRealSystemd(t *testing.T) {
 		{"killed in the boot", slowService, "", testKilledInTheBoot},
 		{"dies every time", plainService, downCrashes, testDiesEveryTime},
 		{"failed", brokenService, "", testFailed},
+		{"start limit", plainService, "", testStartLimit},
 		{"cancel", plainService, "", testCancel},
 		{"shutdown", plainService, "", testShutdown},
 		{"stop takes over", plainService, "", testTakeOver},
@@ -250,6 +251,30 @@ func testFailed(d *dummy) {
 	assert.Equal(t, 1, strings.Count(d.logged(), "phase deploying"), "one process")
 	d.is("activating", 1, 1) // systemd tries it again later
 	assert.Equal(t, []string{"start failed"}, d.history())
+}
+
+// testStartLimit restarts a server more often than its unit allows after a crash.
+func testStartLimit(d *dummy) {
+	t := d.t
+	// systemd forgets a stopped unit, and with it the counter, unless another one names it. For a server that is
+	// default.target.
+	d.systemctl("start", "dzo-"+d.name+"-ref.service")
+	d.start()
+	for i := range 3 {
+		rec := d.ended(d.launch(jobs.KindRestart, 0, nil))
+		require.Equal(t, jobs.PhaseDone, rec.Phase, rec.Error)
+		d.is("active", i+2, i+1)
+	}
+	// Without a job the limit is as before.
+	d.systemctl("stop", d.unit)
+	d.systemctl("start", d.unit)
+	d.systemctl("stop", d.unit)
+	require.Error(t, d.s.lc.Start(t.Context(), d.name))
+	d.state("failed")
+	// Which a job ends.
+	rec := d.ended(d.launch(jobs.KindStart, 0, nil))
+	assert.Equal(t, jobs.PhaseDone, rec.Phase, rec.Error)
+	d.state("active")
 }
 
 func testCancel(d *dummy) {

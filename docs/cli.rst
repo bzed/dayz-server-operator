@@ -102,7 +102,7 @@ Instances
    * - ``dzo instance shutdown <name>``
      - ask the server to shut down over RCon and wait (the unit's ``ExecStop``)
    * - ``dzo instance ack-failure <name>``
-     - allow starts again after a failed render or crash loop
+     - allow starts again after a failed render or crash loop (after a crash loop, ``dzo start`` works without it)
    * - ``dzo instance start | stop <name> [--config <file>]``, ``dzo instance restart <name> [--config <file>] [--graceful --rcon-addr <host:port>]``
      - low-level: ``systemctl --user`` on the unit, without a countdown and without the mod updates that wait (use
        ``dzo start``, ``dzo stop`` and ``dzo restart``). Refused while a job of the server runs. ``start`` and

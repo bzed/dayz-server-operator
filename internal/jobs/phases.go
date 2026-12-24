@@ -49,12 +49,15 @@ func (j *job) up(ctx context.Context) bool {
 // isUp reports whether a server in this state has started. One that is activating does not answer yet.
 func isUp(state string) bool { return state == "active" || state == "reloading" }
 
-func (j *job) state(ctx context.Context) (string, error) {
-	timeout := j.StateTimeout
-	if timeout <= 0 {
-		timeout = defaultStateTimeout
+func (j *job) stateTimeout() time.Duration {
+	if j.StateTimeout > 0 {
+		return j.StateTimeout
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	return defaultStateTimeout
+}
+
+func (j *job) state(ctx context.Context) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, j.stateTimeout())
 	defer cancel()
 	state, err := j.Server.State(ctx, j.name)
 	if err != nil {
@@ -356,7 +359,10 @@ func (j *job) start(ctx context.Context) (Phase, error) {
 	}
 	merr := j.clearMark()
 	stopping := func(context.Context) Phase { return PhaseStopping }
-	c, err := j.beside(ctx, stopping, func(ctx context.Context) error { return j.Server.Start(ctx, j.name) })
+	c, err := j.beside(ctx, stopping, func(ctx context.Context) error {
+		j.resetStarts(ctx)
+		return j.Server.Start(ctx, j.name)
+	})
 	j.endTurn()
 	if c != nil { // a boot that hangs must not hold up a stop
 		return PhaseStopping, nil
@@ -389,6 +395,16 @@ func (j *job) start(ctx context.Context) (Phase, error) {
 		return PhaseDone, nil
 	}
 	return j.move(PhaseFailed, nil, err, locked), nil
+}
+
+// resetStarts makes systemd forget the starts before this one. It counts those that somebody asked for like those
+// after a crash, and refuses one above restart_limit. Without the reset the start may still work.
+func (j *job) resetStarts(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, j.stateTimeout())
+	defer cancel()
+	if err := j.Server.AckFailure(ctx, j.name); err != nil {
+		j.log("the start counter was not reset: %v", err)
+	}
 }
 
 // awaitTurn waits until no other staggered job starts its server. stopped means that a stop took the

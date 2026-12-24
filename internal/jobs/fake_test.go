@@ -72,6 +72,7 @@ type bench struct {
 	runner jobs.Runner
 	// The steps; tests replace them.
 	onCheck, onReady, onStop, onStart func(ctx context.Context) error
+	onAck                             func(ctx context.Context) error // not in calls: every start has it
 	onDown                            func(ctx context.Context, r jobs.Record, done func(string) bool, finish func(string) error) ([]string, error)
 	dial                              func(ctx context.Context) (instance.Commander, error)
 
@@ -80,6 +81,7 @@ type bench struct {
 	stateErr error
 	calls    []string // check, stop, down, start
 	asked    int      // how often Ready was called
+	acked    []int    // the length of calls at each reset of the start counter
 	cmds     []string // to RCon
 	cmdErr   map[string]error
 	phases   []jobs.Phase // as saved
@@ -100,6 +102,7 @@ func newBenchIn(t *testing.T, s jobs.Store, name string) *bench {
 	takes := func(ctx context.Context) error { return b.clk.wait(ctx, 5*time.Second) }
 	b.onCheck, b.onStop, b.onStart = takes, takes, takes
 	b.onReady = func(context.Context) error { return nil }
+	b.onAck = b.onReady
 	b.onDown = func(ctx context.Context, _ jobs.Record, _ func(string) bool, _ func(string) error) ([]string, error) {
 		return nil, takes(ctx)
 	}
@@ -220,6 +223,16 @@ func (s fakeServer) StartNoBlock(context.Context, string) error {
 	return errors.New("a job waits for its start")
 }
 
+func (s fakeServer) AckFailure(ctx context.Context, name string) error {
+	if name != s.b.name {
+		return errors.New("wrong server " + name)
+	}
+	s.b.mu.Lock()
+	s.b.acked = append(s.b.acked, len(s.b.calls))
+	s.b.mu.Unlock()
+	return s.b.onAck(ctx)
+}
+
 func (s fakeServer) run(ctx context.Context, name, what string, f func(context.Context) error, state string) error {
 	if name != s.b.name {
 		return errors.New("wrong server " + name)
@@ -284,4 +297,19 @@ func (b *bench) marked() bool {
 	_, found, err := b.store.Mark(b.name)
 	require.NoError(b.t, err)
 	return found
+}
+
+// has saves the record of a job whose process died in a phase, and returns its id.
+func (b *bench) has(kind jobs.Kind, phase jobs.Phase, change func(r *jobs.Record)) string {
+	b.t.Helper()
+	r := jobs.Record{
+		Request: jobs.Request{ID: jobs.NewID(), Instance: b.name, Kind: kind, Reason: jobs.ReasonManual, Actor: "anna", Source: "cli", StartAfterReboot: true},
+		Began:   at, Phase: phase, BootID: "boot",
+	}
+	r.LaunchID = r.ID
+	if change != nil {
+		change(&r)
+	}
+	require.NoError(b.t, b.store.Save(r))
+	return r.ID
 }
