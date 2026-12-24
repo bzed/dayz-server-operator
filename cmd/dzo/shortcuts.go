@@ -117,7 +117,7 @@ func newStopCmd() *cobra.Command {
 			"--lock, --kick and --text, counts down in game like dzo restart: announcements, the lock against new " +
 			"logins --lock minutes before the stop, the kick --kick minutes before it, then the stop. The values " +
 			"that are not given come from the instance's restarts.announce. A stopped server is in maintenance: scheduled " +
-			"restarts and the update check skip it until dzo start or dzo restart. After a reboot of the host it starts " +
+			"restarts and the update check skip it until dzo start, dzo restart or dzo instance upgrade. After a reboot of the host it starts " +
 			"again, unless --no-start-after-reboot is given. The stop is a job of its own (a systemd unit): the command " +
 			"prints its log, and Ctrl-C ends only the printing. A stop replaces a restart that is counting down. If the job " +
 			"cannot be launched, the server is stopped at once, without a countdown and without maintenance. --cancel " +

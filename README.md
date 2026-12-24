@@ -208,10 +208,10 @@ $ dzo restart chernarus --minutes 5              # announce, lock, kick, restart
 
 ```console
 $ dzo status                                     # every instance: state, players, health, restarts
-$ dzo stop chernarus --minutes 10                # announce, then stay stopped until dzo start chernarus
+$ dzo stop chernarus --minutes 10                # announce, then stay stopped until dzo start or a host reboot
 $ dzo restart chernarus --cancel                 # end a countdown, unlock the server
 $ dzo logs chernarus -f                          # the server console
-$ dzo mod update chernarus                       # new mod versions, applied at the next restart
+$ dzo mod update chernarus                       # new mod versions, installed by the next dzo restart
 $ dzo backup create chernarus && dzo backup list chernarus
 $ dzo restore chernarus <snapshot>               # or one path of it
 

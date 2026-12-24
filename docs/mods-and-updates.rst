@@ -20,7 +20,7 @@ Adding and removing mods
 ``dzo mod add`` installs the mod first, and only then adds it to the instance's
 ``instance.yaml`` in the site repository. The file's comments are kept. The
 change stays uncommitted, so you can commit it. The change takes effect at the
-next restart.
+next restart :ref:`job <jobs>` or start job, for example ``dzo restart``.
 
 .. _debug-client-mods:
 
@@ -107,7 +107,7 @@ To avoid a restart for every single mod push, updates can be batched:
      check_interval: 1h                      # default; how often dzo asks Steam for this instance
      window: ["06:00-10:00", "14:00-16:00"]   # only restart in these windows
      quiet_hours: ["20:00-23:00"]            # no update restart here, also not after max_delay
-     min_restart_interval: 4h                # after the last restart of any reason
+     min_restart_interval: 4h                # after the last restart in the restart history
      batch_delay: 20m                        # wait for more updates after the first
      apply_with_scheduled_restart: true      # wait for the next scheduled restart
      max_delay: 12h                          # after this long, ignore every limit but quiet_hours
@@ -197,7 +197,7 @@ incomplete or damaged, or when Steam's own cache serves a bad copy:
 It deletes steamcmd's cached state for the mod, and downloads it again even if
 Steam reports no change. It checks the result (``meta.cpp`` present, every PBO
 readable) and stores it as a new generation. Servers switch to it at their next
-restart. You must pass ``--force`` to make it clear that this
+restart :ref:`job <jobs>`. You must pass ``--force`` to make it clear that this
 downloads regardless of Steam's version. The web interface has no such action.
 
 Server upgrades (manual only)
@@ -246,7 +246,8 @@ When a new build is out:
 
    The upgrade is a :ref:`job <jobs>`, like a restart. The command prints its log, and Ctrl-C ends only the
    printing. ``dzo restart <name> --cancel`` ends the countdown, and the instance stays on its old build. The
-   upgrade also installs the mod updates that wait.
+   upgrade also installs the mod updates that wait. It starts a server that is down too, and it ends the
+   :ref:`maintenance <maintenance>`.
 
 ``dzo product update <product> --force`` validates and re-copies the current
 build, the server-side equivalent of ``dzo mod refresh``.
@@ -285,12 +286,12 @@ The check starts an update restart for a server with ``policy: auto`` only if al
 
 * The server is not in :ref:`maintenance <maintenance>`. Downloads still run for it.
 * The server has no hold. A cancelled countdown, or an update restart that failed, holds the server until a
-  restart or a start through dzo has run. A crash, a reboot and a stop do not end the hold, and
+  restart job or a start job is done. A crash, a reboot and a stop do not end the hold, and
   ``max_delay`` does not end it. A countdown that a shutdown of the host cancelled does not count. A server
   without a schedule waits until someone restarts it.
 * Now, and the end of the countdown, are outside ``quiet_hours``.
 * The update is older than ``max_delay``, or all of this is true: now is inside ``window``,
-  ``min_restart_interval`` has passed since the last restart of any reason, ``batch_delay`` has passed,
+  ``min_restart_interval`` has passed since the last restart in the history, ``batch_delay`` has passed,
   ``restart_minute`` fits, and no scheduled restart comes (``apply_with_scheduled_restart``).
 * No job runs for the server. If one runs, the check reports ``waiting``. This is not an error.
 

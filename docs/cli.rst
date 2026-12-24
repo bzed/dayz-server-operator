@@ -93,7 +93,8 @@ Instances
    * - ``dzo instance remove <name> [--keep-snapshots] [--delete-logs] [--yes]``
      - stop, remove units and data, and the restart history. Refused while a :ref:`job <jobs>` of the server runs
    * - ``dzo instance upgrade <name> --build <id> [--wipe] [--yes] [--dry-run] [--now | --minutes N --lock N --kick N --text T]``
-     - switch to another installed server build, as a :ref:`job <jobs>` (see :doc:`mods-and-updates`)
+     - switch to another installed server build, as a :ref:`job <jobs>` (see :doc:`mods-and-updates`); starts the
+       server and ends the :ref:`maintenance <maintenance>`
    * - ``dzo instance mods list <name>``, ``dzo instance mods move <name> <id> --before | --after <other>``
      - the mod list and its order (add and remove: ``dzo mod add | remove``)
    * - ``dzo instance hook <name> <point>``
@@ -113,7 +114,7 @@ Instances
    * - ``dzo stop <name> | --all [--graceful | --minutes N --lock N --kick N --text T] [--no-start-after-reboot] [--cancel]``
      - stop and stay stopped (:ref:`maintenance <maintenance>`); with a countdown option, announce, lock and kick the players first (:ref:`graceful-stop`); ``--all`` takes every instance, their countdowns running together. A :ref:`job <jobs>`, which replaces a restart that runs. ``--no-start-after-reboot``: also stay stopped after a reboot of the host (default: start again)
    * - ``dzo restart <name> [--minutes N --lock N --kick N --text T] [--now] [--cancel]``
-     - graceful restart that installs the mod updates that wait. A :ref:`job <jobs>`; ``--cancel`` ends its countdown, or that of a stop
+     - graceful restart that installs the mod updates that wait; starts a server that is down, and ends the :ref:`maintenance <maintenance>`. A :ref:`job <jobs>`; ``--cancel`` ends its countdown, or that of a stop
    * - ``dzo status [<name>] [--json] [--write <dir>]``
      - state, players, health, restarts, last render (what the exporter reports)
    * - ``dzo exporter``

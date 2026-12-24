@@ -47,8 +47,10 @@ container's health) and the Steam query on the instance's query port (players, r
 reads the mission manifest and the record of the last render failure of the
 instance, the snapshot index (backups) and the Steam login status. The restart
 counter is systemd's own, reported as ``reason="all"``: the reasons ``crash``,
-``health``, ``scheduled``, ``update`` and ``manual`` are not told apart yet. The reason of each restart is in
-the restart history of the server (:ref:`web-restarts`, and ``GET /instances/<i>/restarts`` in :doc:`api`).
+``health``, ``scheduled``, ``update`` and ``manual`` are not told apart yet. The restart
+history of the server has the reasons of the restart :ref:`jobs <jobs>` and the crashes (:ref:`web-restarts`, and
+``GET /instances/<i>/restarts`` in :doc:`api`). ``dzo instance start | restart``, ``dzo restore``, ``dzo wipe
+--restart`` and ``dzo rcon rotate --restart`` write no entry in it.
 In-game metrics from MetricZ are not included.
 
 Main metrics

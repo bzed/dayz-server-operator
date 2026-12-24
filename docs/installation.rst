@@ -581,15 +581,18 @@ next restart is the next scheduled restart, or ``dzo restart <name>``. Settings
 that did not exist before get their defaults, so no config edit is needed.
 Check ``dzo version`` and ``dzo status`` afterwards.
 
-Run ``dzo units sync`` as ``dayz`` yourself, once after each upgrade, if one of these is true:
+Run ``dzo units sync`` once as ``dayz`` after each upgrade. If the package did it already, the command changes nothing.
+The package cannot always do it, and it does not always print a message. It says nothing in these cases:
 
-* the package prints ``dzo: units sync failed after the upgrade; run it as dayz``. Correct the reason first. It is in the
-  lines above this text,
-* the user manager of ``dayz`` did not run during the upgrade,
-* you installed dzo without a package.
+* The user manager of ``dayz`` does not run during the upgrade.
+* ``/etc/dzo/config.yaml`` is not readable, or the site is not in ``/var/lib/dzo/site`` (another ``paths.site``).
 
-Without this step, the units of a new version are missing. For example, ``dzo-watchdog.timer`` does not exist,
-and the update check does not run every hour (since 0.13.0).
+If the package prints ``dzo: units sync failed after the upgrade; run it as dayz``, the lines above this text have the
+reason. Correct it first.
+
+Without this step, the units of a new version are missing. For example, since 0.13.0 there is no
+:ref:`watchdog <watchdog>` then, the update check does not run every hour, and systemd starts a server in
+:ref:`maintenance <maintenance>`.
 
 Going back to an older version
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -599,9 +602,9 @@ An older dzo does not know the units of a newer one. Before you install a versio
 #. End the :ref:`maintenance <maintenance>` of all servers: ``dzo start --all``. The older dzo cannot end it, and
    systemd does not start a server in maintenance. If a server must stay down, stop it again with the older version.
 #. Install the older version.
-#. Run ``dzo units sync --deploy '*'`` as ``dayz``. A server with a waiting update keeps its unit without ``--deploy``, and
-   that unit has an option that the older dzo refuses, so the server does not start. The command writes the updates to the
-   units. They load at the next start of each server.
+#. Run ``dzo units sync --deploy '*'`` as ``dayz``. It writes all units again, with the updates that wait. The updates
+   load at the next start of each server. ``--deploy`` is necessary: without it, a server with a waiting update keeps its
+   unit. That unit has an option that the older dzo refuses. Then the server does not start.
 
 Log in to Steam
 ---------------

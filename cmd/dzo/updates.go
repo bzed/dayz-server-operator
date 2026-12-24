@@ -203,7 +203,7 @@ func newUpdateCheckCmd() *cobra.Command {
 			"date (workshop mods and local servermods). On every run it looks at what each server lags behind: with policy auto it " +
 			"starts a restart job (countdown, stop, snapshot, deploy, start) and does not wait for it, if the rules allow one " +
 			"now. No job starts in quiet_hours, for a server in maintenance, or after a cancelled countdown or a failed update " +
-			"restart. notify tells the admins once; manual only records. A new server build is only reported. While Steam wants " +
+			"restart until another restart or start job is done. notify tells the admins once; manual only records. A new server build is only reported. While Steam wants " +
 			"a login nothing is downloaded and nothing is restarted for an update.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {

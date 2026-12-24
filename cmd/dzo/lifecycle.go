@@ -193,7 +193,8 @@ func newInstanceUpgradeCmd() *cobra.Command {
 		Short: "Switch an instance to another installed server build: announce, stop, snapshot, wipe, switch, render, start",
 		Long: "An instance runs the server build it was deployed with; a newer build (dzo product update) waits until you " +
 			"upgrade each instance explicitly. --dry-run shows the render plan for the new build. --wipe also deletes the world (the persistence) after a destructive snapshot. " +
-			"The upgrade is a restart job like that of dzo restart: Ctrl-C ends only the printing of its log, and dzo restart <name> --cancel ends the countdown.",
+			"The upgrade is a restart job like that of dzo restart: Ctrl-C ends only the printing of its log, and dzo restart <name> --cancel ends the countdown. " +
+			"It installs the mod updates that wait, starts a server that is down too, and ends the maintenance that dzo stop began.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfg, inst, err := loadInstance(configPath, args[0])
@@ -439,7 +440,7 @@ func newModRemoveCmd() *cobra.Command {
 		Use:   "remove <workshop id | local name> --instance <name>",
 		Short: "Remove a mod from an instance's mod list in the site repo",
 		Long: "Edits instance.yaml (its comments are kept, the change is left uncommitted). The mod stays in the cache " +
-			"until nothing uses it (dzo update gc); the server drops it at its next restart.",
+			"until nothing uses it (dzo update gc); the server drops it at the next dzo restart or dzo start.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			_, tree, err := loadSite(configPath)

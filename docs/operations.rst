@@ -41,9 +41,10 @@ nothing. Correct the problem with systemd, then run the command again.
 Jobs
 ----
 
-Every restart, stop and start of dzo is a job: a systemd user service of its own,
-``dzo-job@<name>.service``. A restart by the timer, a restart for a mod update and
-``dzo instance upgrade`` are jobs too. A job does not need your session, ``dzo serve`` or ``dzo web``.
+``dzo restart``, ``dzo stop``, ``dzo start`` and ``dzo instance upgrade`` each run as a job: a systemd user service of
+its own, ``dzo-job@<name>.service``. A restart by the timer, a restart for a mod update and the restarts, stops and
+starts of the web interface and the API are jobs too. ``dzo instance start | stop | restart`` are not jobs: they only
+call ``systemctl``. A job does not need your session, ``dzo serve`` or ``dzo web``.
 
 .. code-block:: text
 
@@ -75,8 +76,8 @@ late to cancel. If you press Ctrl-C after dzo sent the
 cancel, the cancel still applies. If dzo cannot unlock the server, the
 command prints a warning with the RCon command that does it.
 
-After a cancelled countdown, the update check starts no restart for that server until a restart or a start
-through dzo has run. The same is true after an update restart that failed. See :doc:`mods-and-updates`.
+After a cancelled countdown, the update check starts no restart for that server until a restart job or a start
+job is done. The same is true after an update restart that failed. See :doc:`mods-and-updates`.
 
 **After a crash of the job,** systemd starts it again. The job goes on with the time that is left, and does not take
 a finished snapshot again.
@@ -88,8 +89,8 @@ day and ``updates.policy`` make no difference. A new server build always needs `
 Some starts are not a job. They use the unit as it is, and an update that waits goes on waiting:
 
 * systemd starts the server again after a crash.
-* systemd starts the server when the host boots. A server in :ref:`maintenance <maintenance>` is different: it gets a
-  start job, which installs the updates.
+* systemd starts the server when the host boots. It does not start a server in :ref:`maintenance <maintenance>`. If the
+  reboot ends the maintenance, the watchdog starts the server with a start job, which installs the updates.
 * ``dzo instance start | restart``, ``dzo rcon rotate --restart``, ``dzo wipe --restart`` and ``dzo restore``.
 * The :ref:`watchdog <watchdog>` starts the server without its job, after the job died two times.
 
@@ -301,7 +302,8 @@ A server that ``dzo stop`` stopped is in maintenance. dzo writes a mark for it,
   line ``ConditionPathExists=!<mark>``. The file is in ``~/.config/systemd/user``, also for a quadlet unit. A
   server that waits for a restart to take its updates gets the file too. A blocked start is not a failure. An older
   dzo did not write this file: see :ref:`upgrading`.
-* ``dzo start`` and ``dzo restart`` end the maintenance. Other commands that start the server
+* ``dzo start``, ``dzo restart`` and ``dzo instance upgrade`` start the server and end the maintenance. The other
+  commands that start the server
   (``dzo instance start | restart``, ``dzo rcon rotate --restart``, and ``dzo restore`` and ``dzo wipe --restart`` of a
   server that ran) end it too.
 * After a reboot of the host the maintenance ends, and the server starts again. This is the default. With
@@ -512,8 +514,8 @@ instance's units; unless ``--keep-snapshots``, it also deletes the snapshots. Th
 ``instances/<name>/`` from the site repository.
 
 Development mode: ``dzo instance render`` (render only, nothing is started) and ``dzo shell`` (a
-container with the instance's mounts and a shell, without starting the server). Only
-``dzo start`` starts a server.
+container with the instance's mounts and a shell, without starting the server). Neither
+starts the server.
 
 You cannot rename an instance in place, because the name is part of unit names,
 paths and the database. Clone to the new name and remove the old instance.

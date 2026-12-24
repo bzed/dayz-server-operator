@@ -59,7 +59,7 @@ A mod download is broken or Steam keeps serving a bad copy
 
 It wipes steamcmd's state for the mod and downloads it again as a new
 generation, also when Steam reports no new version. ``--all`` does that for every
-mod. Servers switch to the new generation at their next restart.
+mod. Servers switch to the new generation at their next restart :ref:`job <jobs>`.
 
 A new DayZ version is out
 -------------------------

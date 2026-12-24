@@ -312,7 +312,8 @@ All paths start with ``/api/v1``. Responses are JSON. The one exception is ``GET
      - one instance's state, as in the list. ``restart`` is the state of its restarts, updates and maintenance, and
        ``next_restart`` is the time of the next restart (see :ref:`restart-state`)
    * - ``GET /instances/<i>/restarts[?limit=<n>]``
-     - the history of the restarts, stops and starts of the instance, newest first. ``limit`` is 50 by default and 200
+     - the restart history of the instance, newest first: its restart, stop and start :ref:`jobs <jobs>`, and its
+       crashes. ``limit`` is 50 by default and 200
        at most, which is all that dzo keeps. An entry has the same fields as ``last`` in :ref:`restart-state`, and
        a role below ``operator`` does not see the names and the errors in it either. ``500`` when dzo cannot
        read the history
@@ -412,7 +413,7 @@ this part too. This example shows a server that restarts for a mod update:
        systemd did not answer, dzo cannot read the record of the last job (a job can run then, and ``job`` is left
        out), or the server runs and dzo cannot read its maintenance mark (the scheduled restart fails then)
    * - ``waiting``
-     - the mods with an installed update that the server does not use yet. The next start of the server uses them.
+     - the mods with an installed update that the server does not use yet. The next restart job or start job installs them.
        Empty without ``waiting_unknown`` means that no update waits
    * - ``waiting_unknown``
      - ``true`` when dzo does not know which updates wait. Then ``waiting``, ``waiting_at`` and ``waiting_why`` are
@@ -630,7 +631,7 @@ and apply it.
        when ``dzo serve`` loaded it, with their path below the site directory. These are also the unit files that
        ``dzo units sync`` would write or remove, and the unit files that are written but that systemd did not read, enable
        or disable yet, because a step failed. An empty list means that everything is applied. A unit that
-       dzo holds back because an update waits for the next start is not in the list
+       dzo holds back because an update waits for the next restart job is not in the list
    * - ``more``
      - ``true`` when there are other changed files that are not in ``changed``: you may not see them, or there are too many
    * - ``error``

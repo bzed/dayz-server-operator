@@ -440,7 +440,7 @@ explained there, see :ref:`instance-yaml`.
        check_interval: 1h                # default; due up to 5 minutes early
        window: ["06:00-10:00"]
        quiet_hours: ["20:00-23:00"]      # no update restart, also not after max_delay
-       min_restart_interval: 4h          # counts every restart
+       min_restart_interval: 4h          # counts from the last restart in the history
        batch_delay: 20m
        apply_with_scheduled_restart: true
        max_delay: 12h                    # not stronger than quiet_hours
@@ -552,7 +552,7 @@ replaces the site's (see :ref:`site-yaml` for the rules). The notes below say
      check_interval: 1h            # default; a check is due up to 5 minutes early
      window: ["06:00-10:00", "14:00-16:00"]   # default: none (any time)
      quiet_hours: ["20:00-23:00"]  # default: none; no update restart, also not after max_delay
-     min_restart_interval: 4h      # default: none; counts from the last restart of any reason
+     min_restart_interval: 4h      # default: none; counts from the last restart in the history
      batch_delay: 20m              # default: none
      apply_with_scheduled_restart: true   # default: false
      max_delay: 12h                # default: none; ends every limit but quiet_hours
@@ -865,9 +865,11 @@ Keys:
       install the updates. A range that dzo cannot read makes the check report the server as failed
       (``the update schedule is invalid``). The check reads the key on every run.
    ``min_restart_interval``
-      No automatic update restart less than this after the last restart. Default: none. Every restart and
-      start counts, whatever its reason: scheduled, by hand, upgrade, update, a reboot or a crash. dzo takes the time from the
-      restart history of the server. A server without a history uses the last update restart that an older
+      No automatic update restart less than this after the last restart. Default: none. dzo takes the
+      time from the restart history of the server. Every restart :ref:`job <jobs>` and start job that is done counts,
+      whatever its reason, and so does a crash. ``dzo instance start | restart``, ``dzo restore``, ``dzo wipe --restart``,
+      ``dzo rcon rotate --restart`` and a start by systemd at the boot of the host do not count, because they are not in
+      the history. A server without a history uses the last update restart that an older
       dzo recorded. A change applies at the next check.
    ``batch_delay``
       Wait this long after the first pending update for more, so they go in one restart.
@@ -880,8 +882,8 @@ Keys:
       ``batch_delay``, ``min_restart_interval``, ``apply_with_scheduled_restart`` and ``restart_minute`` do
       not hold the restart back. ``quiet_hours`` still does: with ``max_delay: 12h`` and quiet hours
       ``20:00-23:00``, an update that is 13 hours old at 21:00 waits until 23:00. The time counts from
-      the check that found the update. It starts again after a restart or start that dzo did, because that
-      installs the updates. A restart by systemd after a crash does not start it again. It does not end the hold after a
+      the check that found the update. It starts again after a restart :ref:`job <jobs>` or a start job, because that
+      installs the updates. Other starts, for example by systemd after a crash, do not start it again. It does not end the hold after a
       cancelled countdown or a failed update restart, see :doc:`mods-and-updates`. A change applies at the
       next check.
    ``restart_minute``

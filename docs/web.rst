@@ -303,7 +303,8 @@ Restarts
 --------
 
 The dashboard, the overview and the instance bar show what ``dzo serve`` knows about the restarts of a server.
-It does not matter who or what started a restart: the schedule, an update, a person or the command line.
+It does not matter who or what started a restart :ref:`job <jobs>`: the schedule, an update, a person or the command
+line. Of a restart that is not a job, for example ``dzo instance restart``, you see only that the server is down.
 
 .. list-table::
    :header-rows: 1
@@ -319,7 +320,8 @@ It does not matter who or what started a restart: the schedule, an update, a per
    * - ``Checking the configuration``, ``Stopping``, ``Installing 2 mod updates``, ``Starting``
      - The step that runs now.
    * - ``In maintenance since 15:02``
-     - A person stopped the server. It stays off until a person starts it.
+     - A person stopped the server. It stays off until a person starts it, or until a reboot of the host if
+       **Start again after a host reboot** is on (see :ref:`maintenance <maintenance>`).
    * - ``Server is down``
      - The server does not run, and it is not in maintenance. ``The state of its restart cannot be read`` beside it
        means that a restart can be the reason: ``dzo serve`` cannot read the record of the last job.
@@ -334,14 +336,16 @@ The dashboard and the overview also show these parts:
 * **The countdown line.** The filled part of the line is over. The mark with the name above the line is the time when
   the server is locked. The mark with the name below the line is the time when the players are kicked. If both are at
   the same time, there is one mark. The end of the line is the restart. A countdown of 0 minutes has no line.
-* **The mod updates that wait**, for example ``2 mod updates waiting, install at 20:00``. The next restart or start
-  through dzo installs them. The overview also lists the mods. If the update check does not restart the server for them, the
+* **The mod updates that wait**, for example ``2 mod updates waiting, install at 20:00``. The next restart job or
+  start job installs them (see :ref:`jobs`). The overview also lists the mods. If the update check does not restart the server for them, the
   overview gives the reason.
 * **The last failure**, in red, for example ``The restart failed``. It stays until a later restart, stop or start.
-  The details of the error need the ``operator`` role.
+  The page shows the error only with the ``operator`` role. All details are on the host, in the log of the last
+  :ref:`job <jobs>`, ``<paths.db>/jobs/<name>.log``. If the job ended before it began its work, look at
+  ``journalctl --user -u dzo-job@<name>``.
 
-The overview also has the list **Last restarts**. Open it to see the last ten restarts, stops and starts with the
-time, the reason and the result.
+The overview also has the list **Last restarts**. Open it to see the last ten entries of the restart history: the
+restarts, stops and starts that were :ref:`jobs <jobs>`, and the crashes, with the time, the reason and the result.
 
 .. figure:: images/restarts.webp
    :alt: The restarts of an instance: a countdown with the times of the lock and the kick, and the list of the last restarts
