@@ -36,7 +36,9 @@ type Client struct {
 	// the browser's address and ProxyAddr the proxy it came through (X-Dzo-Client, X-Dzo-Proxy); only
 	// web tokens may report them.
 	Session, ClientAddr, ProxyAddr string
-	HTTP                           *http.Client
+	// Poll says that a page asks by itself: the request does not count as a use of the session (X-Dzo-Poll).
+	Poll bool
+	HTTP *http.Client
 }
 
 // New returns a client with a sane timeout. Streams use their own context.
@@ -75,6 +77,13 @@ func (c *Client) ForProxy(addr string) *Client {
 	return &d
 }
 
+// ForPoll returns a copy whose requests do not count as a use of the session.
+func (c *Client) ForPoll() *Client {
+	d := *c
+	d.Poll = true
+	return &d
+}
+
 // Error is a non-2xx answer of the API.
 type Error struct {
 	Status  int
@@ -97,6 +106,9 @@ func (c *Client) newReq(ctx context.Context, method, path string, body io.Reader
 	}
 	if c.Source != "" {
 		r.Header.Set("X-Dzo-Source", c.Source)
+	}
+	if c.Poll {
+		r.Header.Set("X-Dzo-Poll", "1")
 	}
 	for k, v := range map[string]string{"X-Dzo-Session": c.Session, "X-Dzo-Client": c.ClientAddr, "X-Dzo-Proxy": c.ProxyAddr} {
 		if v != "" {

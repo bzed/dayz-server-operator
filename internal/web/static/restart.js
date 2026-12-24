@@ -13,7 +13,8 @@
   // minutes, until and since write as those of restarts.go, and short as span of facts.go.
   var ahead = 0;
   function now() { return Date.now() - ahead; }
-  function setClock(at) { if (!isNaN(at)) { ahead = Date.now() - at; } }
+  // The header Date has full seconds: a small difference is no other clock, and would move the minutes to and fro.
+  function setClock(at) { if (Math.abs(Date.now() - at - ahead) > 2000) { ahead = Date.now() - at; } }
 
   function minutes(n) {
     var h = Math.floor(n / 60), m = n % 60;
@@ -68,27 +69,70 @@
   document.addEventListener('htmx:beforeRequest', function (e) {
     if (live(e) && document.hidden) { e.preventDefault(); }
   });
-  // An answer that is the same as the last one changes nothing on the page. After an error the page keeps what it
-  // shows, marked as not current.
+  // A page that asks by itself says so: that is no use of the session. It does not wait long either.
+  document.addEventListener('htmx:configRequest', function (e) {
+    if (!live(e) && !e.detail.elt.hasAttribute('data-poll')) { return; }
+    e.detail.headers['X-Dzo-Poll'] = '1';
+    e.detail.timeout = 15000; // dzo web itself waits for 10 s
+  });
+
+  // patch makes the children of el those of want and touches only what differs. So the focus, a selected text, an
+  // open list and the text in a form survive a refresh. It reports whether it changed anything.
+  function patch(el, want) {
+    var at = el.firstChild, did = false;
+    function drop() { var next = at.nextSibling; at.remove(); at = next; did = true; }
+    Array.prototype.forEach.call(want.childNodes, function (n) {
+      var same = null;
+      if (n.id) { // what stands before it is gone
+        for (same = at; same && same.id !== n.id; same = same.nextSibling) { }
+        while (same && at !== same) { drop(); }
+      }
+      if (at && at.nodeName === n.nodeName && (at.id || '') === (n.id || '')) {
+        did = update(at, n) || did;
+        at = at.nextSibling;
+        return;
+      }
+      n = document.importNode(n, true);
+      el.insertBefore(n, at);
+      if (n.nodeType === Node.ELEMENT_NODE) { htmx.process(n); }
+      did = true;
+    });
+    while (at) { drop(); }
+    return did;
+  }
+  function update(el, want) {
+    var did = false;
+    if (el.nodeType !== Node.ELEMENT_NODE) {
+      if (el.nodeValue === want.nodeValue) { return false; }
+      el.nodeValue = want.nodeValue;
+      return true;
+    }
+    Array.prototype.forEach.call(want.attributes, function (a) {
+      if (el.getAttribute(a.name) !== a.value && !own(el, a.name)) { el.setAttribute(a.name, a.value); did = true; }
+    });
+    Array.prototype.slice.call(el.attributes).forEach(function (a) {
+      if (!want.hasAttribute(a.name) && !own(el, a.name)) { el.removeAttribute(a.name); did = true; }
+    });
+    // draw writes the minutes
+    return el.hasAttribute('data-until') || el.hasAttribute('data-since') ? did : patch(el, want) || did;
+  }
+  // own reports whether an attribute is set by this script or by the reader, and not by the server.
+  function own(el, name) {
+    return name === 'open' || (name === 'title' && el.hasAttribute('datetime')) || (name === 'style' && el.classList.contains('cd-done'));
+  }
+
+  // After an error the page keeps what it shows, marked as not current.
   document.addEventListener('htmx:beforeSwap', function (e) {
     var el = live(e);
     if (!el || e.detail.target !== el || e.detail.xhr.status !== 200) { return; }
+    e.detail.shouldSwap = false;
     setClock(Date.parse(e.detail.xhr.getResponseHeader('Date')));
-    var same = el.dzoShown === e.detail.serverResponse;
-    el.dzoShown = e.detail.serverResponse;
-    if (same) { e.detail.shouldSwap = false; return; }
-    el.dzoOpen = Array.prototype.map.call(el.querySelectorAll('details[open][id]'), function (d) { return d.id; });
-  });
-  document.addEventListener('htmx:afterSwap', function (e) {
-    var el = live(e);
-    if (!el) { return; }
-    (el.dzoOpen || []).forEach(function (id) {
-      var d = document.getElementById(id);
-      if (d) { d.open = true; }
-    });
+    var t = document.createElement('template');
+    t.innerHTML = e.detail.serverResponse;
+    var did = patch(el, t.content);
     draw();
     titles();
-    if (el !== bar) { changed(); } // the bar of the same page says the same
+    if (did && el !== bar) { changed(); } // the bar of the same page says the same
   });
   document.addEventListener('htmx:afterRequest', function (e) {
     var el = live(e);
@@ -110,14 +154,26 @@
 
   // dzoStream opens the event stream of a page and calls on[kind] for its events, and on.open and on.error. The
   // browser connects again by itself after a break, but not after an answer that is an error, as while dzo serve
-  // restarts.
+  // restarts or after the end of the session. Then this does it, after a while that gets longer, and only while
+  // somebody looks.
+  var first = 5000, wait = first;
+  function whenShown(run) {
+    if (!document.hidden) { run(); return; }
+    document.addEventListener('visibilitychange', function shown() {
+      if (document.hidden) { return; }
+      document.removeEventListener('visibilitychange', shown);
+      run();
+    });
+  }
   window.dzoStream = function (url, on) {
     var src = new EventSource(url);
     src.addEventListener('status', status);
-    src.addEventListener('open', function () { streamIs(false); });
+    src.addEventListener('open', function () { wait = first; streamIs(false); });
     src.addEventListener('error', function () {
       streamIs(true);
-      if (src.readyState === EventSource.CLOSED) { setTimeout(function () { window.dzoStream(url, on); }, 5000); }
+      if (src.readyState !== EventSource.CLOSED) { return; }
+      setTimeout(whenShown, wait, function () { window.dzoStream(url, on); });
+      wait = Math.min(2 * wait, 60000);
     });
     Object.keys(on).forEach(function (kind) { src.addEventListener(kind, on[kind]); });
   };

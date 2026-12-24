@@ -9,7 +9,7 @@
   <h2><i class="fa fa-cloud" aria-hidden="true"></i>{{.Name}}{{with .Info}} <small>installation {{.Installation}}, dzo {{.Version}}, you are {{.Role}}</small>{{end}}</h2>
   {{if .Err}}<p class="flash err">{{.Err}}</p>{{end}}
   {{if .Instances}}
-  <div class="scroll"><table class="rows" data-unsorted>
+  <div class="scroll"><table class="rows">
     <thead><tr><th>Instance</th><th>Game server</th><th class="opt">World</th><th class="opt">Time</th><th><i class="fa fa-users" aria-hidden="true"></i>Players</th><th class="opt"><i class="fa fa-car" aria-hidden="true"></i>Vehicles</th><th class="opt">Up</th><th class="opt">Mod</th></tr></thead>
     {{range .Instances}}{{$f := facts . $now}}
     <tbody{{if not .Connected}} class="off"{{end}}>

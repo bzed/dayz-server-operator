@@ -93,6 +93,7 @@ type Server struct {
 // Accounts is what the API needs of the people and their sessions (moderation.Store).
 type Accounts interface {
 	Session(ctx context.Context, hash string, now time.Time, idle, max time.Duration) (moderation.LoginSession, error)
+	PeekSession(ctx context.Context, hash string, now time.Time, idle, max time.Duration) (moderation.LoginSession, error)
 	CreateSession(ctx context.Context, hash, steamID, client string, now time.Time) error
 	DeleteSession(ctx context.Context, hash string) error
 	DeleteSessions(ctx context.Context, steamID, keepHash string) error
@@ -324,8 +325,8 @@ func (s *Server) Handler() http.Handler {
 	s.accountRoutes(route, base)
 	route("GET "+base+"/audit", PermAuditView, false, s.audit)
 	route("GET "+base+"/tiles/{map}/{rest...}", PermView, false, s.tile)
-	route("GET "+base+"/instances/{instance}", PermView, true, func(w http.ResponseWriter, _ *http.Request, c *call) {
-		writeJSON(w, 200, statusAs(c.hub.Status(), c.role()))
+	route("GET "+base+"/instances/{instance}", PermView, true, func(w http.ResponseWriter, r *http.Request, c *call) {
+		writeJSON(w, 200, s.statusAs(r.Context(), c.hub.Status(), c.role()))
 	})
 	route("GET "+base+"/instances/{instance}/players", PermView, true, s.players)
 	route("GET "+base+"/instances/{instance}/vehicles", PermView, true, s.vehicles)
@@ -482,7 +483,7 @@ func (s *Server) resolveSession(w http.ResponseWriter, r *http.Request, c *call)
 		return false
 	}
 	c.session = auth.HashSecret(secret)
-	user, code, msg := s.loadUser(r.Context(), c.who, c.session)
+	user, code, msg := s.loadUser(r.Context(), c.who, c.session, r.Header.Get("X-Dzo-Poll") == "")
 	if user == nil {
 		fail(w, code, "%s", msg)
 		return false
@@ -494,8 +495,13 @@ func (s *Server) resolveSession(w http.ResponseWriter, r *http.Request, c *call)
 
 // loadUser finds the person of a session hash and checks they may still act through the token. It is used
 // when a request starts and again by open streams. Without a person it returns the status and message to answer.
-func (s *Server) loadUser(ctx context.Context, who Principal, sessionHash string) (*User, int, string) {
-	sess, err := s.Accounts.Session(ctx, sessionHash, s.now(), s.Login.idle(), s.Login.max())
+// Without used the session does not count as used: a page that asks by itself has nobody who works with it.
+func (s *Server) loadUser(ctx context.Context, who Principal, sessionHash string, used bool) (*User, int, string) {
+	find := s.Accounts.PeekSession
+	if used {
+		find = s.Accounts.Session
+	}
+	sess, err := find(ctx, sessionHash, s.now(), s.Login.idle(), s.Login.max())
 	var person moderation.Person
 	if err == nil {
 		person, err = s.Accounts.Person(ctx, sess.SteamID)
@@ -553,11 +559,11 @@ func (s *Server) info(w http.ResponseWriter, _ *http.Request, c *call) {
 	writeJSON(w, 200, info)
 }
 
-func (s *Server) instances(w http.ResponseWriter, _ *http.Request, c *call) {
+func (s *Server) instances(w http.ResponseWriter, r *http.Request, c *call) {
 	out := []admin.Status{}
 	for _, n := range s.Hubs.Names() {
 		if hub, ok := s.Hubs.Hub(n); ok && c.who.Allowed(n) {
-			out = append(out, statusAs(hub.Status(), c.who.RoleOn(n)))
+			out = append(out, s.statusAs(r.Context(), hub.Status(), c.who.RoleOn(n)))
 		}
 	}
 	writeJSON(w, 200, out)
@@ -667,7 +673,7 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request, c *call) {
 	var restart *jobs.State // what the client has, see the beat
 	sendStatus := func(st admin.Status) bool {
 		restart = st.Restart
-		return send("status", statusAs(st, c.role()))
+		return send("status", s.statusAs(r.Context(), st, c.role()))
 	}
 	wanted := func(kind string) bool { return len(only) == 0 || slices.Contains(only, kind) }
 	if wanted("status") {
@@ -736,7 +742,7 @@ func (s *Server) stillAllowed(ctx context.Context, c *call) bool {
 	if c.session == "" {
 		return true
 	}
-	user, _, _ := s.loadUser(ctx, c.who, c.session)
+	user, _, _ := s.loadUser(ctx, c.who, c.session, false)
 	if user == nil {
 		return false
 	}

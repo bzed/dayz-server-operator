@@ -8,6 +8,7 @@ package web
 import (
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/bzed/dayz-server-operator/internal/admin"
 	"github.com/bzed/dayz-server-operator/internal/api"
 	"github.com/bzed/dayz-server-operator/internal/jobs"
 )
@@ -163,6 +165,200 @@ func TestE2ERestartRefreshDisturbsNobody(t *testing.T) {
 	require.True(t, b.truth(`document.querySelector('details.switch').open`), "the menu stays open")
 	require.Zero(t, b.count(".rows th[aria-sort]"))
 }
+
+// During a countdown every answer of the server differs a little. The page touches only what a person can see
+// change: the focus and a selected text stay, also when something else on the page changes.
+func TestE2ERestartRefreshKeepsFocusAndSelection(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	useRealAssets(t, e.assets)
+	e.api.Control = webControl{history: []jobs.Entry{{Time: time.Now(), Kind: jobs.KindRestart, Reason: jobs.ReasonManual, Actor: "anna", Result: jobs.PhaseDone}}}
+	b := newBrowserWithin(t, 120*time.Second)
+	for _, tc := range []struct{ page, part, focus string }{
+		{alpha, `[data-live][hx-get$="/restart/full"]`, ".rhist summary"},
+		{"/", `[data-live][hx-get="/servers"]`, "#srv-alpha"},
+	} {
+		s := inMinutes(12)
+		e.hub.SetRestart(s)
+		b.run(t, chromedp.Navigate(e.url(tc.page)), chromedp.WaitVisible(".rhead", chromedp.ByQuery), chromedp.Focus(tc.focus, chromedp.ByQuery),
+			chromedp.Evaluate(`(function(){
+				var part = document.querySelector(`+jsString(tc.part)+`), why = part.querySelector('.rhead .rwhy');
+				window.part = part; window.focused = document.activeElement; window.asked = 0; window.all = 0; window.touched = [];
+				getSelection().selectAllChildren(why);
+				document.addEventListener('htmx:afterRequest', function (e) { if (!e.detail.elt.hasAttribute('data-live')) { return; } window.all++; if (e.detail.elt === part) { window.asked++; } });
+				new MutationObserver(function (l) { l.forEach(function (m) {
+					var at = m.target.nodeType === 1 ? m.target : m.target.parentNode;
+					if (at === part || !at || at.closest('.rfull, .rhist') || !at.isConnected) { window.touched.push(m.type + ' in ' + (at && (at.className || at.nodeName))); }
+				}); }).observe(part, { childList: true, characterData: true, subtree: true });
+			})()`, nil))
+		stays := func(when string) {
+			assert.True(t, b.truth(`document.activeElement === focused && focused !== document.body && focused.isConnected`), "%s: the focus %s", tc.page, when)
+			assert.True(t, b.truth(`getSelection().toString() === 'Mod update: RevGuns, VPP'`), "%s: the selection %s", tc.page, when)
+		}
+		require.Eventually(t, func() bool { return b.truth(`asked >= 4`) }, 40*time.Second, 100*time.Millisecond)
+		stays("after four refreshes")
+		assert.True(t, b.truth(`touched.length === 0`), "%s: nothing was put into the page again", tc.page)
+		assert.True(t, b.truth(`all <= 7`), "%s: the parts do not make each other ask", tc.page)
+		s.Waiting = []string{"CF"}
+		e.hub.SetRestart(s)
+		b.shows(t, ".rfull", "1 mod update waiting, this restart installs it", tc.page)
+		stays("after a change beside it")
+		s.Waiting = nil
+		e.hub.SetRestart(s)
+		require.Eventually(t, func() bool { return !strings.Contains(b.textOf(".rfull"), "waiting") }, 6*time.Second, 50*time.Millisecond, tc.page)
+		stays("after it is gone again")
+	}
+}
+
+// When the clocks of the server and the page differ by a moment, the minutes do not jump to and fro.
+func TestE2ERestartMinutesAreThoseOfThePage(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	useRealAssets(t, e.assets)
+	s := inMinutes(12)
+	e.hub.SetRestart(s)
+	b := newBrowser(t)
+	b.run(t, chromedp.Navigate(e.url(alpha)), chromedp.WaitVisible(".rhead", chromedp.ByQuery), chromedp.Evaluate(`(function(){
+		window.seen = []; window.asked = 0;
+		document.addEventListener('htmx:beforeSwap', function (e) {
+			if (e.detail.elt.id === 'restartbar' || !e.detail.elt.hasAttribute('data-live')) { return; }
+			e.detail.serverResponse = e.detail.serverResponse.replace(/in 12 min/g, 'in 11 min');
+			window.asked++;
+		}, true);
+		new MutationObserver(function (l) { l.forEach(function (m) { window.seen.push(m.target.textContent); }); })
+			.observe(document.querySelector('.rhead'), { childList: true, characterData: true, subtree: true });
+	})()`, nil))
+	require.Eventually(t, func() bool { return b.truth(`asked >= 2`) }, 15*time.Second, 50*time.Millisecond)
+	assert.True(t, b.truth(`seen.length === 0`))
+	assert.Contains(t, b.textOf(".rhead"), "in 12 min")
+}
+
+// Every time on the countdown line is at its mark, at every width and also when the times are close together.
+func TestE2ERestartCountdownLine(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	useRealAssets(t, e.assets)
+	b := newBrowserWithin(t, 120*time.Second)
+	for _, tc := range []struct{ minutes, lock, kick, marks int }{{30, 7, 3, 2}, {30, 2, 1, 2}, {30, 3, 3, 1}, {30, 5, 0, 1}, {30, 0, 0, 0}, {60, 59, 58, 2}, {15, 15, 1, 2}, {1, 1, 0, 1}} {
+		s := inMinutes(tc.minutes)
+		j := s.Job
+		j.Timeline = jobs.Timeline{Minutes: tc.minutes, Lock: tc.lock, Kick: tc.kick}
+		j.LockAt, j.KickAt = j.DownAt.Add(-time.Duration(tc.lock)*time.Minute), j.DownAt.Add(-time.Duration(tc.kick)*time.Minute)
+		e.hub.SetRestart(s)
+		for _, width := range []int64{320, 390, 1200} {
+			for _, page := range []string{"/", alpha} {
+				var wrong string
+				b.run(t, chromedp.EmulateViewport(width, 800), chromedp.Navigate(e.url(page)), chromedp.WaitVisible(".cd", chromedp.ByQuery), chromedp.Evaluate(`(function(){
+					var box = function (el) { return el.getBoundingClientRect(); }, cd = document.querySelector('.cd'), line = box(cd.querySelector('.cd-line'));
+					var ticks = cd.querySelectorAll('.cd-tick'), keys = cd.querySelectorAll('.cd-key'), out = [];
+					if (ticks.length !== `+strconv.Itoa(tc.marks)+` || keys.length !== ticks.length) { out.push(ticks.length + ' marks, ' + keys.length + ' names'); }
+					keys.forEach(function (k, i) {
+						var x = (box(ticks[i]).left + box(ticks[i]).right) / 2, r = box(k);
+						if (x < r.left - 1.5 || x > r.right + 1.5) { out.push(k.textContent + ' is not at its mark: ' + x + ' of ' + r.left + '-' + r.right); }
+						if (r.top < line.bottom && r.bottom > line.top) { out.push(k.textContent + ' is on the line'); }
+						if ((r.top < line.top) !== (box(ticks[i]).top < line.top)) { out.push(k.textContent + ': the mark points to the other side'); }
+					});
+					var texts = Array.prototype.slice.call(cd.querySelectorAll('.cd-key, .cd-from, .cd-to')).concat([document.querySelector('.rhead')]);
+					texts.forEach(function (a, i) {
+						var r = box(a);
+						if (i < texts.length - 1 && (r.left < box(cd).left - 1 || r.right > box(cd).right + 1 || r.right > innerWidth)) { out.push(a.textContent + ' sticks out'); }
+						texts.slice(i + 1).forEach(function (o) { var q = box(o); if (r.left < q.right && q.left < r.right && r.top < q.bottom - 1 && q.top < r.bottom - 1) { out.push(a.textContent + ' is on ' + o.textContent); } });
+					});
+					if (line.width < box(cd).width / 2) { out.push('the line is only ' + line.width + ' wide'); }
+					return out.join('; ');
+				})()`, &wrong))
+				assert.Empty(t, wrong, "%d minutes, lock %d, kick %d at %d px on %s", tc.minutes, tc.lock, tc.kick, width, page)
+			}
+		}
+	}
+}
+
+// What a page asks for by itself says so, and what a person does does not.
+func TestE2EPollsSayWhatTheyAre(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	useRealAssets(t, e.assets)
+	var feeds atomic.Int64
+	e.apiProxy(func(_ http.ResponseWriter, r *http.Request) bool {
+		if strings.HasSuffix(r.URL.Path, "/feed") && r.Header.Get("X-Dzo-Poll") == "1" {
+			feeds.Add(1)
+		}
+		return false
+	})
+	b := newBrowserWithin(t, 60*time.Second)
+	e.hub.SetRestart(jobs.State{Server: "active"})
+	b.run(t, chromedp.Navigate(e.url(alpha)), chromedp.WaitVisible("[data-rowpanel]", chromedp.ByQuery), chromedp.Evaluate(`(function(){
+		window.wrong = []; window.polls = {}; window.clicks = 0;
+		document.addEventListener('htmx:beforeSend', function (e) {
+			var c = e.detail.requestConfig, el = e.detail.elt, poll = el.hasAttribute('data-poll') || el.hasAttribute('data-live');
+			if (poll) { polls[c.path] = 1; } else { clicks++; }
+			if ((c.headers['X-Dzo-Poll'] === '1') !== poll) { wrong.push(c.path); }
+			if (poll && !(c.timeout > 0 && c.timeout <= 15000)) { wrong.push(c.path + ' waits ' + c.timeout); }
+		});
+	})()`, nil))
+	require.Eventually(t, func() bool { return b.truth(`Object.keys(polls).length === 5`) }, 25*time.Second, 100*time.Millisecond)
+	b.run(t, chromedp.Click("[data-rowpanel]", chromedp.ByQuery))
+	require.Eventually(t, func() bool { return b.truth(`clicks > 0`) }, 5*time.Second, 50*time.Millisecond)
+	assert.True(t, b.truth(`wrong.length === 0`))
+
+	b.run(t, chromedp.Navigate(e.url(alpha+"/events")), chromedp.WaitVisible("#evlog", chromedp.ByQuery))
+	before := feeds.Load()
+	require.Eventually(t, func() bool {
+		e.hub.AddFeed(admin.FeedEvent{Kind: admin.FeedChat, Text: "hi"})
+		return feeds.Load() > before
+	}, 10*time.Second, 200*time.Millisecond)
+}
+
+// A stream that the browser gave up is opened again, but ever more seldom, and not while nobody looks.
+func TestE2ERestartStreamBacksOff(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	useRealAssets(t, e.assets)
+	var away atomic.Bool
+	var asked atomic.Int64
+	proxy := e.apiProxy(func(w http.ResponseWriter, r *http.Request) bool {
+		if !strings.HasSuffix(r.URL.Path, "/stream") {
+			return false
+		}
+		asked.Add(1)
+		if away.Load() {
+			http.Error(w, "away", http.StatusBadGateway)
+		}
+		return away.Load()
+	})
+	e.hub.SetRestart(jobs.State{Server: "active"})
+	b := newBrowserWithin(t, 90*time.Second)
+	b.expect("Failed to load resource")
+	b.expect("ERR_INCOMPLETE_CHUNKED_ENCODING")
+	b.run(t, chromedp.Navigate(e.url(alpha+"/events")), chromedp.WaitVisible(".rline", chromedp.ByQuery), chromedp.Evaluate(`(function(){
+		var real = window.setTimeout;
+		window.waits = [];
+		window.setTimeout = function (f, ms) { // htmx waits 15000
+			if (ms >= 5000 && ms !== 15000) { waits.push(ms); ms /= 100; }
+			return real.apply(window, [f, ms].concat(Array.prototype.slice.call(arguments, 2)));
+		};
+	})()`, nil))
+	require.Eventually(t, func() bool { return asked.Load() == 1 }, 5*time.Second, 20*time.Millisecond)
+	away.Store(true)
+	proxy.CloseClientConnections()
+	require.Eventually(t, func() bool { return b.truth(`waits.length >= 6`) }, 30*time.Second, 50*time.Millisecond)
+	assert.True(t, b.truth(`waits.slice(0, 6).join() === '5000,10000,20000,40000,60000,60000'`))
+
+	b.run(t, chromedp.Evaluate(`Object.defineProperty(document, 'hidden', { configurable: true, get: function () { return true; } })`, nil))
+	quiet := func() bool { // one may be on its way
+		n := asked.Load()
+		return !assert.Eventually(discard{}, func() bool { return asked.Load() > n }, 1500*time.Millisecond, 50*time.Millisecond)
+	}
+	require.Eventually(t, quiet, 20*time.Second, 10*time.Millisecond, "a hidden page does not ask")
+	away.Store(false)
+	b.run(t, chromedp.Evaluate(`delete document.hidden; document.dispatchEvent(new Event('visibilitychange'))`, nil))
+	require.Eventually(t, func() bool { return b.truth(`!document.querySelector('#restartbar').classList.contains('stale')`) }, 5*time.Second, 50*time.Millisecond, "and does at once when it shows again")
+	away.Store(true)
+	b.run(t, chromedp.Evaluate(`waits.length = 0`, nil))
+	proxy.CloseClientConnections()
+	require.Eventually(t, func() bool { return b.truth(`waits.length > 0`) }, 20*time.Second, 50*time.Millisecond)
+	assert.True(t, b.truth(`waits[0] === 5000`), "after a stream that opened it starts anew")
+}
+
+// discard takes the failure of a check that is asked for its outcome.
+type discard struct{}
+
+func (discard) Errorf(string, ...any) {}
 
 // While dzo serve is away the pages say that the time is not current, and then go on without a reload.
 func TestE2ERestartIsMarkedAsNotCurrent(t *testing.T) {

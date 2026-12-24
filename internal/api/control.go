@@ -653,7 +653,7 @@ func (s *Server) setMaintenance(w http.ResponseWriter, r *http.Request, c *call,
 	ctx, cancel := context.WithTimeout(r.Context(), stateLimit)
 	defer cancel()
 	st, _ := ctl.State(ctx, c.hub.Name) // the change is made, and the state says what is not known
-	writeJSON(w, http.StatusOK, restartAs(st, c.role()))
+	writeJSON(w, http.StatusOK, s.namesIn(r.Context())(restartAs(st, c.role())))
 }
 
 // restarts is the history of a server, newest first.
@@ -663,9 +663,9 @@ func (s *Server) restarts(w http.ResponseWriter, r *http.Request, c *call, ctl C
 		fail(w, http.StatusInternalServerError, "the history of the restarts could not be read")
 		return
 	}
-	out := make([]jobs.Entry, len(h))
+	out, named := make([]jobs.Entry, len(h)), s.namesIn(r.Context())
 	for i := range h {
-		out[i] = *restartAs(jobs.State{Last: &h[i]}, c.role()).Last
+		out[i] = *named(restartAs(jobs.State{Last: &h[i]}, c.role())).Last
 	}
 	writeJSON(w, http.StatusOK, out)
 }

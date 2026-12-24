@@ -66,6 +66,7 @@ type Server struct {
 	tmpl     *template.Template
 	navc     navCache
 	now      func() time.Time // the clock, replaced by tests
+	pollWait time.Duration    // default pollWait; tests shorten it
 
 	infos       infoCache
 	webURLCache atomic.Pointer[webURLInfo]

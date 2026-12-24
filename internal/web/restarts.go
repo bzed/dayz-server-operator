@@ -60,6 +60,18 @@ func (v restartView) Left() string { return v.left }
 // ShortLeft reports whether Left is written as for an older dzo serve.
 func (v restartView) ShortLeft() bool { return v.short }
 
+// Title is the tooltip of the reason in the instance bar, where it can be cut off.
+func (v restartView) Title() string {
+	short := upperFirst(v.Short)
+	switch {
+	case strings.HasPrefix(v.Long, short):
+		return v.Long
+	case strings.HasPrefix(short, v.Long):
+		return short
+	}
+	return short + ". " + v.Long
+}
+
 // Icon is the icon of the line.
 func (v restartView) Icon() string {
 	switch v.Tone {
@@ -91,7 +103,7 @@ func restartOf(s admin.Status, now time.Time) restartView {
 	st := *s.Restart
 	switch j := st.Job; {
 	case j != nil && !j.Final():
-		v.job(*j, len(st.Waiting), now)
+		v.job(*j, st.Waiting, now)
 	default:
 		if j != nil {
 			v.Failed = failure(j.Kind, j.Phase, j.Error)
@@ -102,8 +114,8 @@ func restartOf(s admin.Status, now time.Time) restartView {
 	return v
 }
 
-// job describes the job that runs. waiting is how many updates the next start takes into use.
-func (v *restartView) job(j jobs.Record, waiting int, now time.Time) {
+// job describes the job that runs. waiting are the updates that the next start takes into use.
+func (v *restartView) job(j jobs.Record, waiting []string, now time.Time) {
 	v.because(reasonOf(j.Reason, j.Actor), reasonInFull(j.Reason, j.Mods, j.Build, j.Actor))
 	if j.CountingDown() {
 		v.JobID = j.ID
@@ -120,13 +132,15 @@ func (v *restartView) job(j jobs.Record, waiting int, now time.Time) {
 			v.Begin, v.Lock, v.Kick, v.Down = j.DownAt.Add(-time.Duration(j.Minutes)*time.Minute), j.LockAt, j.KickAt, j.DownAt
 			v.Part = min(1, max(0, float64(now.Sub(v.Begin))/float64(v.Down.Sub(v.Begin))))
 		}
-		if j.Kind == jobs.KindRestart && j.Reason != jobs.ReasonUpdate && waiting > 0 {
-			v.Short += ", installs " + modUpdates(waiting)
+		if j.Kind == jobs.KindRestart && j.Reason != jobs.ReasonUpdate && len(waiting) > 0 {
+			v.Short += ", installs " + modUpdates(len(waiting))
 		}
 	case j.Phase == jobs.PhaseStopping:
 		v.say("stopping", "")
 	case j.Phase == jobs.PhaseDeploying:
-		switch n := cmp.Or(len(j.Mods), waiting); {
+		all := slices.Concat(j.Mods, waiting)
+		slices.Sort(all)
+		switch n := len(slices.Compact(all)); {
 		case j.Reason == jobs.ReasonUpgrade:
 			v.say("installing the server update", "")
 		case n > 0:
@@ -164,6 +178,11 @@ func (v *restartView) idle(st jobs.State, now time.Time) {
 	case st.Server == "failed" || st.Server == "inactive":
 		v.Tone = "down"
 		v.say("server is down", "")
+		if st.NextUnknown { // a restart can be the reason
+			const why = "the state of its restart cannot be read"
+			v.because(why, why)
+			return
+		}
 		const why = "not in maintenance"
 		long := why
 		if st.Next != nil && st.Next.After(now) {
@@ -398,30 +417,30 @@ func (v restartView) Countdown() string {
 	return "Countdown from " + v.Begin.Format("15:04") + ", " + strings.Join(append(steps, kind+" at "+v.Down.Format("15:04")), ", ")
 }
 
-// cdKey is a time on the countdown line. Label is empty for its end.
+// cdKey is a mark on the countdown line.
 type cdKey struct {
 	Label, Clock string
 	Left         string // where it is on the line, "76.7%"
+	Above        bool   // it is named above the line, else below: a lock and a kick close together have room
 }
 
-// Keys are the lock, the kick and the end of the countdown. Steps at the same time are one.
+// Keys are the lock and the kick. Steps at the same time are one, and one at the end of the countdown is none.
 func (v restartView) Keys() []cdKey {
-	key := func(label string, at time.Time) cdKey {
-		return cdKey{label, at.Format("15:04"), percent(float64(at.Sub(v.Begin)) / float64(v.Down.Sub(v.Begin)))}
+	key := func(label string, at time.Time, above bool) cdKey {
+		return cdKey{Label: label, Clock: at.Format("15:04"), Left: percent(float64(at.Sub(v.Begin)) / float64(v.Down.Sub(v.Begin))), Above: above}
+	}
+	lock, kick := v.Lock.Before(v.Down), v.Kick.Before(v.Down)
+	if lock && kick && v.Lock.Equal(v.Kick) {
+		return []cdKey{key("lock and kick", v.Lock, true)}
 	}
 	var out []cdKey
-	switch lock, kick := v.Lock.Before(v.Down), v.Kick.Before(v.Down); {
-	case lock && kick && v.Lock.Equal(v.Kick):
-		out = append(out, key("lock and kick", v.Lock))
-	default:
-		if lock {
-			out = append(out, key("lock", v.Lock))
-		}
-		if kick {
-			out = append(out, key("kick", v.Kick))
-		}
+	if lock {
+		out = append(out, key("lock", v.Lock, true))
 	}
-	return append(out, key("", v.Down))
+	if kick {
+		out = append(out, key("kick", v.Kick, false))
+	}
+	return out
 }
 
 // Done is Part as a width.

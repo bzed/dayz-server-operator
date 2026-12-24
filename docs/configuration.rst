@@ -255,7 +255,8 @@ the file and print what is wrong. A key dzo does not know is ignored.
       the address from the API, so it is set once, on the host of ``dzo serve``. Changing it takes
       effect when ``dzo serve`` starts, and passkeys registered under the old name stop working.
    ``login``
-      ``session_idle_hours`` (unset: 12) is how long a web session can sit unused before it ends.
+      ``session_idle_hours`` (unset: 12) is how long a web session can sit unused before it ends. A page that
+      refreshes itself is no use of the session.
       ``session_max_days`` (unset: 7) is how long it lives at most however busy the person is. Both
       are whole numbers and must be at least 1; dzo refuses ``0`` and negative values when the
       configuration loads. A change affects the sessions that exist as soon as ``dzo serve``

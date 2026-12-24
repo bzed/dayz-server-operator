@@ -139,6 +139,71 @@ func TestActorsAreHiddenBelowOperator(t *testing.T) {
 	}
 }
 
+// A person who used the web interface is a Steam ID in the records. The API says their name, if they have one.
+func TestPeopleAreCalledByName(t *testing.T) {
+	w := newWebEnv(t)
+	f := &fakeControl{states: map[string]jobs.State{}}
+	w.srv.Control = f
+	tok := w.webToken(RoleAdmin)
+	operator, viewer := w.login(steamA, g("alpha", RoleOperator)), w.login(steamB, g("alpha", RoleViewer))
+	require.NoError(t, w.m.st.PutPerson(t.Context(), moderation.Person{SteamID: steamC, Username: "nameless", Grants: []moderation.Grant{g("*", RoleAdmin)}}, banNow))
+	const stranger = "web:76561198000000099"
+	hub, _ := w.hubs.Hub("alpha")
+	state := func(actor, ender string) jobs.State {
+		return jobs.State{
+			Job:         &jobs.Record{Request: jobs.Request{ID: "1", Actor: actor}, EndedBy: ender, Phase: jobs.PhaseFailed},
+			Maintenance: &jobs.Mark{By: actor}, Last: &jobs.Entry{ID: "2", Actor: actor, EndedBy: ender},
+		}
+	}
+	for _, tc := range []struct{ actor, want string }{
+		{"web:" + steamA, "P1"},
+		{"web:" + steamC, "web:" + steamC}, // has only a login name, which is not for operators
+		{stranger, stranger},
+		{"anna", "anna"},
+		{steamA, steamA}, // no one of the web
+		{"", ""},
+		{jobs.EndedByShutdown, jobs.EndedByShutdown},
+	} {
+		stored := state(tc.actor, "web:"+steamB)
+		f.history = []jobs.Entry{*stored.Last, *stored.Last}
+		hub.SetRestart(stored)
+		check := func(where string, got jobs.State) {
+			want := state(tc.want, "P2")
+			assert.Equal(t, want.Job, got.Job, "%s: %s", where, tc.actor)
+			assert.Equal(t, want.Maintenance, got.Maintenance, "%s: %s", where, tc.actor)
+			assert.Equal(t, want.Last, got.Last, "%s: %s", where, tc.actor)
+		}
+		var one, streamed admin.Status
+		code, b := w.as("GET", alphaPath, tok, operator, "")
+		require.Equal(t, 200, code)
+		require.NoError(t, json.Unmarshal(b, &one))
+		check("status", *one.Restart)
+		var all []admin.Status
+		_, b = w.as("GET", "/api/v1/instances", tok, operator, "")
+		require.NoError(t, json.Unmarshal(b, &all))
+		check("instances", *all[0].Restart)
+		_, events := openStream(t, w.ts.URL+alphaPath+"/stream?only=status", tok, "X-Dzo-Session", operator)
+		require.NoError(t, json.Unmarshal([]byte(nextEvent(t, events).data), &streamed))
+		check("stream", *streamed.Restart)
+		var h []jobs.Entry
+		_, b = w.as("GET", alphaPath+"/restarts", tok, operator, "")
+		require.NoError(t, json.Unmarshal(b, &h))
+		require.Len(t, h, 2)
+		for _, e := range h {
+			assert.Equal(t, *state(tc.want, "P2").Last, e, "history")
+		}
+		assert.Equal(t, tc.actor, hub.Status().Restart.Job.Actor, "the state of the hub stays")
+		assert.Equal(t, tc.actor, f.history[0].Actor, "the entries of the store stay")
+
+		for _, path := range []string{alphaPath, alphaPath + "/restarts"} {
+			_, b := w.as("GET", path, tok, viewer, "")
+			for _, secret := range []string{steamA, steamB, `"P1"`, `"P2"`, "nameless", "anna"} {
+				assert.NotContains(t, string(b), secret, path)
+			}
+		}
+	}
+}
+
 // The role of a person can change while the stream is open.
 func TestStreamHidesActorsAfterADemotion(t *testing.T) {
 	w := newWebEnv(t)

@@ -32,6 +32,22 @@ func (s *Store) CreateSession(ctx context.Context, hash, steamID, client string,
 // Session finds a session that is neither idle for longer than idle nor older than max, and notes the use
 // (at most once a minute). Anything else is ErrNotFound.
 func (s *Store) Session(ctx context.Context, hash string, now time.Time, idle, max time.Duration) (LoginSession, error) {
+	out, err := s.PeekSession(ctx, hash, now, idle, max)
+	if err != nil {
+		return LoginSession{}, err
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE login_sessions SET last_used = ? WHERE hash = ? AND last_used < ?`, now.Unix(), hash, now.Add(-touchEvery).Unix())
+	if err != nil {
+		return LoginSession{}, wrap("session", err)
+	}
+	if n, _ := res.RowsAffected(); n == 1 { //nolint:errcheck // sqlite reports it
+		out.LastUsed = time.Unix(now.Unix(), 0).UTC()
+	}
+	return out, nil
+}
+
+// PeekSession is Session for a look that is no use of the session.
+func (s *Store) PeekSession(ctx context.Context, hash string, now time.Time, idle, max time.Duration) (LoginSession, error) {
 	var out LoginSession
 	var created, used int64
 	err := s.db.QueryRowContext(ctx, `SELECT steam_id, client, created_at, last_used FROM login_sessions WHERE hash = ?`, hash).
@@ -46,13 +62,6 @@ func (s *Store) Session(ctx context.Context, hash string, now time.Time, idle, m
 	if now.Sub(out.Created) > max || now.Sub(out.LastUsed) > idle {
 		_ = s.DeleteSession(ctx, hash) // best effort: PruneLogins gets it otherwise
 		return LoginSession{}, ErrNotFound
-	}
-	res, err := s.db.ExecContext(ctx, `UPDATE login_sessions SET last_used = ? WHERE hash = ? AND last_used < ?`, now.Unix(), hash, now.Add(-touchEvery).Unix())
-	if err != nil {
-		return LoginSession{}, wrap("session", err)
-	}
-	if n, _ := res.RowsAffected(); n == 1 { //nolint:errcheck // sqlite reports it
-		out.LastUsed = time.Unix(now.Unix(), 0).UTC()
 	}
 	return out, nil
 }

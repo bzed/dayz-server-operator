@@ -162,15 +162,19 @@ header nav a[aria-current] { text-decoration: underline; text-underline-offset: 
 .rhead .rwhy, .rmods, .rfailed { min-width: 0; overflow-wrap: anywhere; }
 .rows .rfailed { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .rmods { max-width: 80ch; margin-top: .2rem; }
-/* The countdown is a scale bar, as on the edge of a map: the filled part is over, the ticks are the lock and
-   the kick. */
-.cd { max-width: 32rem; margin: .1rem 0; }
-.cd-line { position: relative; height: 8px; border: 1px solid var(--ink); background: var(--surface); }
+/* The countdown is a scale bar, as on the edge of a map: the filled part is over. The lock is named above its mark
+   and the kick below, so the two have room however close they are. A name is moved to the left by the same part
+   of its own width as its mark is along the line: it is always at its mark, and never beyond the line. */
+.cd { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; column-gap: .5rem; max-width: 32rem; color: var(--muted); font-size: .9rem; line-height: 1.3; font-variant-numeric: tabular-nums; }
+.cd-from, .cd-line, .cd-to { grid-row: 2; }
+.cd-from { grid-column: 1; }
+.cd-to { grid-column: 3; color: var(--ink); font-weight: 600; }
+.cd-line { grid-column: 2; position: relative; height: 8px; border: 1px solid var(--ink); background: var(--surface); }
 .cd-done { position: absolute; inset: 0 auto 0 0; background: var(--ink); }
-.cd-tick { position: absolute; top: -4px; bottom: -4px; width: 0; border-left: 2px solid var(--signal); }
-.cd-keys { display: flex; gap: .9rem; margin-top: .15rem; color: var(--muted); font-size: .9rem; line-height: 1.3; font-variant-numeric: tabular-nums; }
-.cd-keys span:first-child { margin-right: auto; }
-.cd-keys span:last-child { color: var(--ink); font-weight: 600; }
+.cd-tick { position: absolute; top: -1px; bottom: -6px; width: 2px; margin-left: -1px; background: var(--signal); }
+.cd-tick.cd-above { top: -6px; bottom: -1px; }
+.cd-key { grid-column: 2; grid-row: 3; position: relative; justify-self: start; margin-top: .25rem; white-space: nowrap; }
+.cd-key.cd-above { grid-row: 1; margin: 0 0 .25rem; }
 .rhist { margin-top: .5rem; }
 .rhist summary { cursor: pointer; }
 .rhist td:last-child, .rhist th:last-child { text-align: left; white-space: normal; overflow-wrap: anywhere; min-width: 12rem; }

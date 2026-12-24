@@ -59,7 +59,9 @@ is ``403 this token needs a user session``. The same ``403`` answers for a
 disabled person, or one with no role on any existing instance. An unknown or
 expired session answers ``401 session expired``. While ``serve.web_url`` is not
 set (user logins are off), the answer is ``503 logins are not configured``. The audit actor is ``<token
-name>:<Steam ID>``; ``X-Dzo-Actor`` is ignored. A token is either ``--delegate`` or ``--web``, and a web
+name>:<Steam ID>``; ``X-Dzo-Actor`` is ignored. With the header ``X-Dzo-Poll: 1`` a request does not count as a use
+of the session (``session_idle_hours``). ``dzo web`` sends it when a page refreshes itself. An open stream does not
+count either. A token is either ``--delegate`` or ``--web``, and a web
 token has the role viewer, moderator, operator or admin.
 
 Roles per instance
@@ -375,14 +377,14 @@ this part too. This example shows a server that restarts for a mod update:
        "id": "9f2c41d07be6a835", "instance": "chernarus", "kind": "restart", "reason": "update",
        "mods": ["@CF"], "source": "cli",
        "minutes": 15, "lock": 5, "kick": 1, "text": "Update of the mods",
-       "began": "2026-12-24T12:00:00Z", "lock_at": "2026-12-24T12:10:00Z",
-       "kick_at": "2026-12-24T12:14:00Z", "down_at": "2026-12-24T12:15:00Z",
-       "phase": "announcing", "updated": "2026-12-24T12:00:01Z"
+       "began": "2026-12-24T13:00:00+01:00", "lock_at": "2026-12-24T13:10:00+01:00",
+       "kick_at": "2026-12-24T13:14:00+01:00", "down_at": "2026-12-24T13:15:00+01:00",
+       "phase": "announcing", "updated": "2026-12-24T13:00:01+01:00"
      },
      "next": "2026-12-24T20:00:00+01:00",
      "waiting": ["@CF"],
      "waiting_at": "2026-12-24T20:00:00+01:00",
-     "last": {"time": "2026-12-24T03:00:00Z", "kind": "restart", "reason": "scheduled", "result": "done", "seconds": 95},
+     "last": {"time": "2026-12-24T04:00:00+01:00", "kind": "restart", "reason": "scheduled", "result": "done", "seconds": 95},
      "announce": {"minutes": 30, "lock": 10, "kick": 3, "text": "Scheduled restart"}
    }
 
@@ -482,6 +484,10 @@ neither is known, and while a stop runs.
 A role below ``operator`` does not see who did something: ``actor``, ``by`` and ``ended_by`` are ``an admin``
 (``ended_by`` stays ``system shutdown`` when no person ended the job). For it the messages (``text`` and
 ``message``), ``error`` and ``note`` are left out too.
+
+From ``operator`` up these three fields name a person who used the web interface by their display name (``name`` in
+``GET /users``), if they have one. If not, they have ``<token name>:<Steam ID>``. This is also the text in the audit
+log and in the files of the jobs, which always keep the Steam ID. The history of the restarts has the same names.
 
 dzo looks at the files of the jobs once a second. It asks systemd once a minute, and also after a change of these
 files and after a reload of the site. While a server is ``activating``, ``deactivating`` or ``queued``, it asks
@@ -607,7 +613,7 @@ and apply it.
 
    {
      "changed": ["dzo-restart-chernarus.timer", "instances/chernarus/instance.yaml"],
-     "last": {"time": "2026-12-24T17:48:00Z", "ok": true, "output": "units are up to date\n", "actor": "web:76561198000000000"},
+     "last": {"time": "2026-12-24T18:48:00+01:00", "ok": true, "output": "units are up to date\n", "actor": "web:76561198000000000"},
      "announce": {"minutes": 30, "lock": 10, "kick": 3, "text": "Scheduled restart"}
    }
 

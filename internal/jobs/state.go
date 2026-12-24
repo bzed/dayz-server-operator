@@ -56,25 +56,14 @@ func (r Record) Shown() Record {
 
 // WithoutActors is the state for a reader who may not know which admin did something.
 func (s State) WithoutActors() State {
-	s = s.clone()
 	var names []string
-	hide := func(name *string) {
-		if *name != "" && *name != EndedByShutdown {
-			names = append(names, *name)
-			*name = AnAdmin
+	s = s.WithActors(func(name string) string {
+		if name == EndedByShutdown {
+			return name
 		}
-	}
-	if s.Job != nil {
-		hide(&s.Job.Actor)
-		hide(&s.Job.EndedBy)
-	}
-	if s.Maintenance != nil {
-		hide(&s.Maintenance.By)
-	}
-	if s.Last != nil {
-		hide(&s.Last.Actor)
-		hide(&s.Last.EndedBy)
-	}
+		names = append(names, name)
+		return AnAdmin
+	})
 	// One name can be a part of another.
 	slices.SortFunc(names, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
 	var pairs []string
@@ -88,6 +77,28 @@ func (s State) WithoutActors() State {
 	}
 	if s.Last != nil {
 		s.Last.Error = texts.Replace(s.Last.Error)
+	}
+	return s
+}
+
+// WithActors is the state with what call says for everybody who did something.
+func (s State) WithActors(call func(name string) string) State {
+	s = s.clone()
+	set := func(names ...*string) {
+		for _, n := range names {
+			if *n != "" {
+				*n = call(*n)
+			}
+		}
+	}
+	if s.Job != nil {
+		set(&s.Job.Actor, &s.Job.EndedBy)
+	}
+	if s.Maintenance != nil {
+		set(&s.Maintenance.By)
+	}
+	if s.Last != nil {
+		set(&s.Last.Actor, &s.Last.EndedBy)
 	}
 	return s
 }

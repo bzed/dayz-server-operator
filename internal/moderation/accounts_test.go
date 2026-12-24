@@ -292,6 +292,22 @@ func TestSessionTouchThrottled(t *testing.T) {
 	assert.Equal(t, t0.Add(2*time.Minute).Unix(), got.LastUsed.Unix())
 }
 
+// A look at a session is no use of it: it ends as if nobody had looked.
+func TestPeekSession(t *testing.T) {
+	s, _ := newStore(t)
+	putAnn(t, s, Grant{"*", "admin"})
+	ctx := t.Context()
+	require.NoError(t, s.CreateSession(ctx, "h1", steamA, "", t0))
+	got, err := s.PeekSession(ctx, "h1", t0.Add(50*time.Minute), time.Hour, 24*time.Hour)
+	require.NoError(t, err)
+	assert.Equal(t, steamA, got.SteamID)
+	assert.Equal(t, t0.Unix(), got.LastUsed.Unix())
+	_, err = s.PeekSession(ctx, "h1", t0.Add(61*time.Minute), time.Hour, 24*time.Hour)
+	require.ErrorIs(t, err, ErrNotFound)
+	_, err = s.Session(ctx, "h1", t0.Add(2*time.Minute), time.Hour, 24*time.Hour)
+	require.ErrorIs(t, err, ErrNotFound, "it is gone")
+}
+
 func TestDeleteSessions(t *testing.T) {
 	s, _ := newStore(t)
 	putAnn(t, s, Grant{"*", "admin"})

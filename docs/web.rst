@@ -194,7 +194,8 @@ one the administrator gave them, so they can also log in without Steam; the seco
 step stays.
 
 **Sessions.** A session ends after ``serve.login.session_idle_hours`` (default 12) without a request, and
-after ``serve.login.session_max_days`` (default 7) at the latest. Logging out, ``dzo user reset``, disabling a
+after ``serve.login.session_max_days`` (default 7) at the latest. Only what you do counts as a request. A page that
+refreshes itself, or a map that stays open, does not keep the session. Logging out, ``dzo user reset``, disabling a
 person and removing their last grant end it at once. Changing or removing the password also ends it,
 and so does removing a second factor (an authenticator app or a
 passkey). That works in the browser or with ``dzo user
@@ -318,7 +319,8 @@ It does not matter who or what started a restart: the schedule, an update, a per
    * - ``In maintenance since 15:02``
      - A person stopped the server. It stays off until a person starts it.
    * - ``Server is down``
-     - The server does not run, and it is not in maintenance.
+     - The server does not run, and it is not in maintenance. ``The state of its restart cannot be read`` beside it
+       means that a restart can be the reason: ``dzo serve`` cannot read the record of the last job.
    * - ``No restart scheduled``
      - The instance has no schedule, and no restart runs.
    * - ``Restart time unknown``
@@ -327,8 +329,9 @@ It does not matter who or what started a restart: the schedule, an update, a per
 
 The dashboard and the overview also show these parts:
 
-* **The countdown line.** The filled part of the line is over. The two marks are the times when the server is locked
-  and when the players are kicked. The end of the line is the restart. A countdown of 0 minutes has no line.
+* **The countdown line.** The filled part of the line is over. The mark with the name above the line is the time when
+  the server is locked. The mark with the name below the line is the time when the players are kicked. If both are at
+  the same time, there is one mark. The end of the line is the restart. A countdown of 0 minutes has no line.
 * **The mod updates that wait**, for example ``2 mod updates waiting, install at 20:00``. The next start of the server
   installs them. The overview also lists the mods. If the update check does not restart the server for them, the
   overview gives the reason.
@@ -339,7 +342,7 @@ The overview also has the list **Last restarts**. Open it to see the last ten re
 time, the reason and the result.
 
 The instance bar shows the time and a short reason in one line. On a narrow screen the reason is cut, but the time is
-always complete.
+always complete. Hold the pointer over the reason to see all of it.
 
 The times are in the time zone of the host of the server. A date or ``tomorrow`` is added when the time is not
 today. Hold the pointer over a time to see it in the time zone of your browser.
@@ -347,10 +350,14 @@ today. Hold the pointer over a time to see it in the time zone of your browser.
 The texts refresh themselves. You do not have to reload the page. The dashboard and the overview ask for them every 5
 seconds. The instance bar asks every 15 seconds. On the map and the events page, the live connection also tells the
 bar about a change at once. The minutes count down in the browser. A hidden browser tab does not ask, and it refreshes
-when you show it again. If a refresh fails, the page keeps the last text and marks it as ``not current``.
+when you show it again. A refresh keeps the keyboard focus and a text that you selected. If a refresh fails, or if
+there is no answer within 10 seconds, the page keeps the last text and marks it as ``not current``. If the live
+connection breaks, the page opens it again. It waits 5 seconds first, and up to a minute when it fails again.
 
-A role below ``operator`` does not see who did something: the pages show ``an admin``. Others see the name. A person
-who used the web interface is shown with their Steam ID, and you see your own name for what you did yourself.
+A role below ``operator`` does not see who did something: the pages show ``an admin``. Others see the name. For a
+person who used the web interface this is their display name (``dzo user grant ... --name``). A person without a
+display name is shown with their Steam ID, because the username is a login name. For what you did yourself, the page
+then shows your username.
 
 An older ``dzo serve`` reports only the time of the next restart. The pages then show only this time.
 

@@ -44,7 +44,7 @@
   function fetchRows() {
     if (fetching) { again = true; return; }
     fetching = true;
-    fetch(log.getAttribute('data-feed') + '?after=' + last, {credentials: 'same-origin'})
+    fetch(log.getAttribute('data-feed') + '?after=' + last, {credentials: 'same-origin', headers: {'X-Dzo-Poll': '1'}})
       .then(function (r) { return r.ok ? r.text() : ''; })
       .then(append)
       .catch(function () {})

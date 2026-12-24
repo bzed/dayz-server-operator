@@ -13,6 +13,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -104,6 +105,7 @@ func TestRestartOf(t *testing.T) {
 		"mark, no answer":   {jobs.State{Maintenance: anna, NextUnknown: true}, restartView{Tone: "stale", Text: "in maintenance since 14:10", Short: "systemd does not answer", Long: "Systemd does not answer"}},
 		"down":              {jobs.State{Server: "failed", Next: evening}, restartView{Tone: "down", Text: "server is down", Short: "not in maintenance", Long: "Not in maintenance, next restart 20:00"}},
 		"inactive":          {jobs.State{Server: "inactive"}, restartView{Tone: "down", Text: "server is down", Short: "not in maintenance", Long: "Not in maintenance"}},
+		"down, unreadable":  {jobs.State{Server: "inactive", NextUnknown: true}, restartView{Tone: "down", Text: "server is down", Short: "the state of its restart cannot be read", Long: "The state of its restart cannot be read"}},
 		"systemd starts it": {jobs.State{Server: "activating", Next: evening}, restartView{Text: "starting"}},
 		"systemd stops it":  {jobs.State{Server: "deactivating", Next: evening}, restartView{Text: "stopping"}},
 		"queued":            {jobs.State{Server: "queued", Next: evening}, restartView{Text: "waiting for systemd"}},
@@ -111,6 +113,7 @@ func TestRestartOf(t *testing.T) {
 		"stopping":          {jobs.State{Server: "deactivating", Job: inPhase(jobs.PhaseStopping, countdown(jobs.KindRestart, jobs.ReasonUpdate, two...))}, restartView{Text: "stopping", Short: "mod update", Long: "Mod update: RevGuns, VPP"}},
 		"deploying":         {jobs.State{Server: "inactive", Job: inPhase(jobs.PhaseDeploying, countdown(jobs.KindRestart, jobs.ReasonUpdate, two...))}, restartView{Text: "installing 2 mod updates", Short: "mod update", Long: "Mod update: RevGuns, VPP"}},
 		"deploying others":  {jobs.State{Server: "inactive", Waiting: two[:1], Job: inPhase(jobs.PhaseDeploying, countdown(jobs.KindRestart, jobs.ReasonScheduled))}, restartView{Text: "installing 1 mod update", Short: "scheduled", Long: "Scheduled"}},
+		"deploying both":    {jobs.State{Server: "inactive", Waiting: []string{"VPP", "CF"}, Job: inPhase(jobs.PhaseDeploying, countdown(jobs.KindRestart, jobs.ReasonUpdate, two...))}, restartView{Text: "installing 3 mod updates", Short: "mod update", Long: "Mod update: RevGuns, VPP"}},
 		"deploying a build": {jobs.State{Server: "inactive", Job: inPhase(jobs.PhaseDeploying, countdown(jobs.KindRestart, jobs.ReasonUpgrade))}, restartView{Text: "installing the server update", Short: "server update", Long: "Server update"}},
 		"deploying nothing": {jobs.State{Server: "inactive", Job: inPhase(jobs.PhaseDeploying, countdown(jobs.KindRestart, jobs.ReasonScheduled))}, restartView{Text: "preparing the start", Short: "scheduled", Long: "Scheduled"}},
 		"starting":          {jobs.State{Server: "activating", Job: starting}, restartView{Text: "starting, since 3 min", Short: "by anna", Long: "By anna"}},
@@ -147,6 +150,38 @@ func TestRestartOfTheCountdownLine(t *testing.T) {
 	r = countdown(jobs.KindRestart, jobs.ReasonUpdate)
 	late := restartOf(admin.Status{Restart: &jobs.State{Job: r}}, hostTime(24, 18, 5))
 	assert.InDelta(t, 1, late.Part, 0, "never beyond its end")
+}
+
+// The marks of the countdown line: the lock is named above it and the kick below, so that they never meet.
+func TestRestartKeys(t *testing.T) {
+	at := func(hour, minute int) time.Time { return hostTime(24, hour, minute) }
+	for name, tc := range map[string]struct {
+		lock, kick time.Time
+		want       []cdKey
+	}{
+		"both":         {at(17, 53), at(17, 57), []cdKey{{"lock", "17:53", "76.7%", true}, {"kick", "17:57", "90.0%", false}}},
+		"same time":    {at(17, 57), at(17, 57), []cdKey{{"lock and kick", "17:57", "90.0%", true}}},
+		"no kick":      {at(17, 53), at(18, 0), []cdKey{{"lock", "17:53", "76.7%", true}}},
+		"no lock":      {at(18, 0), at(17, 57), []cdKey{{"kick", "17:57", "90.0%", false}}},
+		"none":         {at(18, 0), at(18, 0), nil},
+		"at the start": {at(17, 30), at(18, 0), []cdKey{{"lock", "17:30", "0.0%", true}}},
+	} {
+		v := restartView{Begin: at(17, 30), Lock: tc.lock, Kick: tc.kick, Down: at(18, 0)}
+		assert.Equal(t, tc.want, v.Keys(), name)
+	}
+}
+
+// The tooltip of the bar has everything that can be cut off, once.
+func TestRestartTitle(t *testing.T) {
+	for _, tc := range []struct{ short, long, want string }{
+		{"scheduled, installs 5 mod updates", "Scheduled", "Scheduled, installs 5 mod updates"},
+		{"mod update", "Mod update: RevGuns, VPP", "Mod update: RevGuns, VPP"},
+		{"server update, installs 2 mod updates", "Server update to build 17, by anna", "Server update, installs 2 mod updates. Server update to build 17, by anna"},
+		{"1 mod update waiting", "", "1 mod update waiting"},
+		{"by anna", "By anna", "By anna"},
+	} {
+		assert.Equal(t, tc.want, restartView{Short: tc.short, Long: tc.long}.Title())
+	}
 }
 
 // A minute that has begun counts: at 17:48:30 the restart at 18:00 is 12 minutes away.
@@ -230,6 +265,7 @@ func TestRestartPages(t *testing.T) {
 	_, body, _ = e.get("/servers")
 	assert.Contains(t, body, `href="/b/main/i/alpha"`)
 	assert.Contains(t, body, `role="img"`)
+	assert.Contains(t, strip(body), "lock 17:53")
 	assert.Contains(t, body, "from 17:30, the server is locked at 17:53, the players are kicked at 17:57, restart at 18:00")
 
 	for _, path := range []string{base, base + "/restart/full"} {
@@ -245,6 +281,109 @@ func TestRestartPages(t *testing.T) {
 		assert.Contains(t, text, "&lt;b&gt;VPP&lt;/b&gt;", "the waiting mods: "+path)
 		assert.Equal(t, 10, strings.Count(body, `<tr class="rh"`), path)
 	}
+}
+
+// A page that was made while dzo serve did not answer shows the restarts later, without a reload.
+func TestRestartPagesMadeWithoutAStatus(t *testing.T) {
+	e := restartEnv(t, api.RoleAdmin)
+	e.hub.SetRestart(jobs.State{Server: "active"})
+	rest := e.toAPI()
+	broken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/instances/alpha") {
+			http.Error(w, "away", http.StatusBadGateway)
+			return
+		}
+		rest.ServeHTTP(w, r)
+	}))
+	t.Cleanup(broken.Close)
+	e.srv.backend("main").Client.Base = broken.URL
+	for _, page := range []string{"", "/map", "/events"} {
+		_, body, _ := e.get("/b/main/i/alpha" + page)
+		assert.Contains(t, body, `hx-get="/b/main/i/alpha/restart/bar"`, page)
+		assert.NotContains(t, body, "template error", page)
+	}
+}
+
+// A poll of the pages does not wait long for a dzo serve that hangs, and does not count as a use of the session.
+func TestPollsOfThePages(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	e.srv.pollWait = 50 * time.Millisecond
+	rest := e.toAPI()
+	var hang atomic.Bool
+	var polls, others atomic.Int64
+	between := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Dzo-Poll") == "1" {
+			polls.Add(1)
+		} else {
+			others.Add(1)
+		}
+		if hang.Load() {
+			<-r.Context().Done()
+			return
+		}
+		rest.ServeHTTP(w, r)
+	}))
+	t.Cleanup(between.Close)
+	e.srv.backend("main").Client.Base = between.URL
+	e.get("/") // the pages ask once whether there are logins, which has nothing to do with a session
+	polls.Store(0)
+	others.Store(0)
+	ask := func(path string, hdr map[string]string) int {
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer cancel()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, e.web.URL+path, nil)
+		require.NoError(t, err)
+		for k, v := range hdr {
+			req.Header.Set(k, v)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	poll := map[string]string{"X-Dzo-Poll": "1", "HX-Request": "true"}
+	parts := []string{"/servers", "/b/main/i/alpha/restart/bar", "/b/main/i/alpha/restart/full"}
+	for _, path := range parts {
+		e.srv.forgetInfo(e.session)
+		require.Equal(t, 200, ask(path, poll), path)
+	}
+	assert.Zero(t, others.Load(), "every request for a poll says so")
+	n := polls.Load()
+	e.srv.forgetInfo(e.session)
+	require.Equal(t, 200, ask("/", nil))
+	assert.Equal(t, n, polls.Load(), "a page is no poll")
+
+	hang.Store(true)
+	for _, path := range parts {
+		e.srv.forgetInfo(e.session) // the check of the session hangs too
+		assert.Equal(t, 502, ask(path, poll), path)
+	}
+}
+
+// The stream of a page is open for as long as the page is, so it is no use of the session.
+func TestTheStreamOfAPageIsAPoll(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	rest := e.toAPI()
+	asked := make(chan string, 10)
+	between := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked <- r.Header.Get("X-Dzo-Poll")
+		rest.ServeHTTP(w, r)
+	}))
+	t.Cleanup(between.Close)
+	e.get("/")
+	e.srv.forgetInfo(e.session)
+	e.srv.backend("main").Client.Base = between.URL
+	e.srv.pollWait = time.Nanosecond // is not for streams
+	ctx, cancel := context.WithCancel(t.Context())
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, e.web.URL+"/b/main/i/alpha/stream?only=feed,status", nil)
+	require.NoError(t, err)
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	require.Equal(t, 200, resp.StatusCode)
+	cancel()
+	_ = resp.Body.Close()
+	assert.Equal(t, "1", <-asked, "the check of the session")
+	assert.Equal(t, "1", <-asked, "the stream")
 }
 
 // strip is the text of a page, with single spaces.
