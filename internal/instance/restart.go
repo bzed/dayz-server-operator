@@ -121,7 +121,11 @@ func (r Restarter) log(format string, a ...any) {
 // failed snapshot never leaves the server down. An instance that is not running
 // is not announced to: it is only started (after between).
 func (r Restarter) Restart(ctx context.Context, name string, a Announcement, between func(ctx context.Context) error) error {
-	active, _ := r.Lifecycle.IsActive(ctx, name)
+	// An unknown state is not "down": between may only run on a stopped server.
+	active, err := r.Lifecycle.IsRunning(ctx, name)
+	if err != nil {
+		return err
+	}
 	if active {
 		if err := r.announceAndStop(ctx, name, a); err != nil {
 			return err
@@ -144,7 +148,11 @@ func (r Restarter) Restart(ctx context.Context, name string, a Announcement, bet
 // announcements, the lock and the kick. An instance that is not running is not announced to.
 func (r Restarter) Stop(ctx context.Context, name string, a Announcement) error {
 	a.Event = "shutdown"
-	if active, _ := r.Lifecycle.IsActive(ctx, name); !active {
+	switch active, err := r.Lifecycle.IsRunning(ctx, name); {
+	case err != nil:
+		// A stop is always possible: count down as if the server ran.
+		r.log("the state of %s is unknown (%v), stopping it as a running server", name, err)
+	case !active:
 		return r.Lifecycle.Stop(ctx, name)
 	}
 	return r.announceAndStop(ctx, name, a)

@@ -142,18 +142,18 @@ func TestStopCancelNamesTheInstance(t *testing.T) {
 
 func TestStopCountdownLogsNameTheInstance(t *testing.T) {
 	cfg := exporterSite(t, "")
-	script := writeActiveSystemctlCmd(t) // is-active answers "active", but the fixture has no RCon password
+	script := writeActiveSystemctlCmd(t) // the unit is "active", but the fixture has no RCon password
 	out, err := runCmd(t, "stop", "x", "--graceful", "--config", cfg, "--command", script)
 	require.NoError(t, err, "stop --graceful: %s", out)
 	assert.Contains(t, out, "x: RCon unreachable", "the countdown log names the instance")
 }
 
-// writeActiveSystemctlCmd writes a systemctl stub whose is-active answers "active" and that
+// writeActiveSystemctlCmd writes a systemctl stub that says the unit is "active" and that
 // succeeds otherwise: the unit is running, so dzo stop counts down before stopping it.
 func writeActiveSystemctlCmd(t testing.TB) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "fake-systemctl.sh")
-	writeFile(t, path, "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = \"is-active\" ] && { echo active; exit 0; }; done\nexit 0\n")
+	writeFile(t, path, "#!/bin/sh\n"+showState("active")+"exit 0\n")
 	require.NoError(t, os.Chmod(path, 0o755)) //nolint:gosec // test fixture, needs to run
 	return path
 }
@@ -176,17 +176,17 @@ network: host
 func writeRecordingSystemctlCmd(t testing.TB, argsFile string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "fake-systemctl.sh")
-	writeFile(t, path, "#!/bin/sh\necho \"$@\" >> "+argsFile+"\nexit 0\n")
+	writeFile(t, path, "#!/bin/sh\necho \"$@\" >> "+argsFile+"\n"+showState("inactive")+"exit 0\n")
 	require.NoError(t, os.Chmod(path, 0o755)) //nolint:gosec // test fixture, needs to run
 	return path
 }
 
-// writeActiveRecordingSystemctlCmd is writeRecordingSystemctlCmd whose is-active answers "active":
+// writeActiveRecordingSystemctlCmd is writeRecordingSystemctlCmd whose units are "active":
 // the units are running, so dzo stop counts down before stopping them.
 func writeActiveRecordingSystemctlCmd(t testing.TB, argsFile string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "fake-systemctl.sh")
-	writeFile(t, path, "#!/bin/sh\necho \"$@\" >> "+argsFile+"\nfor a in \"$@\"; do [ \"$a\" = \"is-active\" ] && { echo active; exit 0; }; done\nexit 0\n")
+	writeFile(t, path, "#!/bin/sh\necho \"$@\" >> "+argsFile+"\n"+showState("active")+"exit 0\n")
 	require.NoError(t, os.Chmod(path, 0o755)) //nolint:gosec // test fixture, needs to run
 	return path
 }
@@ -215,7 +215,7 @@ func TestStartAllContinuesAfterAFailure(t *testing.T) {
 	dir := t.TempDir()
 	args := filepath.Join(dir, "systemctl-args")
 	script := filepath.Join(dir, "systemctl")
-	writeFile(t, script, "#!/bin/sh\necho \"$@\" >> "+args+"\nfor a in \"$@\"; do [ \"$a\" = \"dzo-y.service\" ] && exit 1; done\nexit 0\n")
+	writeFile(t, script, "#!/bin/sh\necho \"$@\" >> "+args+"\n"+showState("inactive")+"for a in \"$@\"; do [ \"$a\" = \"dzo-y.service\" ] && exit 1; done\nexit 0\n")
 	require.NoError(t, os.Chmod(script, 0o755)) //nolint:gosec // test fixture, needs to run
 	_, err := runCmd(t, "start", "--all", "--config", cfg, "--command", script)
 	require.Error(t, err, "one failing instance must fail the run")

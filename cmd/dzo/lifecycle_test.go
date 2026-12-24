@@ -153,6 +153,7 @@ func TestInstanceModsAndModRemove(t *testing.T) {
 }
 
 func TestMissionUpdateInitRollbackReinit(t *testing.T) {
+	pathSystemctl(t, showState("inactive"))
 	cfg, root, repo := renderSetup(t)
 	live := filepath.Join(root, "mpmissions", "empty.m")
 
@@ -197,6 +198,7 @@ func TestMissionUpdateInitRollbackReinit(t *testing.T) {
 }
 
 func TestWipe(t *testing.T) {
+	pathSystemctl(t, showState("inactive"))
 	cfg, root, _ := renderSetup(t)
 	storage := filepath.Join(root, "storage", "empty.m")
 	writeFile(t, filepath.Join(storage, "storage_1", "data.bin"), "world")
@@ -276,6 +278,7 @@ network: host
 }
 
 func TestInstanceCloneAndRemove(t *testing.T) {
+	pathSystemctl(t, showState("inactive"))
 	isolatedHome(t)
 	data := t.TempDir()
 	cfg, root, repo := renderSetupIn(t, data)

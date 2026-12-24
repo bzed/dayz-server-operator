@@ -260,7 +260,11 @@ func newRestoreCmd() *cobra.Command {
 			o := backup.RestoreOptions{
 				Path: path,
 				Stop: func(ctx context.Context) error {
-					wasActive, _ = lc.IsActive(ctx, args[0])
+					running, err := lc.IsRunning(ctx, args[0])
+					if err != nil {
+						return err
+					}
+					wasActive = running
 					if !wasActive {
 						return nil
 					}

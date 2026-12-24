@@ -66,7 +66,11 @@ func newInstanceRemoveCmd() *cobra.Command {
 				return err
 			}
 			lc := instance.Lifecycle{UserMode: true}
-			if active, _ := lc.IsActive(cmd.Context(), name); active {
+			active, err := lc.IsRunning(cmd.Context(), name)
+			if err != nil {
+				return err
+			}
+			if active {
 				if err := lc.Stop(cmd.Context(), name); err != nil {
 					return err
 				}
@@ -179,8 +183,14 @@ func newInstanceCloneCmd() *cobra.Command {
 				return fmt.Errorf("instance %s exists (%s)", to.Name, to.Paths.Root)
 			}
 			lc := instance.Lifecycle{UserMode: true}
-			if active, _ := lc.IsActive(cmd.Context(), from.Name); active && !force {
-				return fmt.Errorf("instance %s is running: stop it, or use --force for a crash-consistent copy", from.Name)
+			if !force {
+				active, err := lc.IsRunning(cmd.Context(), from.Name)
+				if err != nil {
+					return err
+				}
+				if active {
+					return fmt.Errorf("instance %s is running: stop it, or use --force for a crash-consistent copy", from.Name)
+				}
 			}
 			if sub, _ := btrfs.IsSubvolume(from.Paths.Root); sub {
 				if err := btrfs.Snapshot(from.Paths.Root, to.Paths.Root, false); err != nil {

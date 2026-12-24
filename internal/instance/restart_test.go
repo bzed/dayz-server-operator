@@ -18,17 +18,17 @@ import (
 )
 
 // fakeSystemctl returns a Lifecycle whose systemctl logs its calls to a file
-// and answers is-active from the file's presence.
+// and answers show with an active or an inactive unit.
 func fakeSystemctl(t testing.TB, active bool) (Lifecycle, func() []string) {
 	t.Helper()
 	dir := t.TempDir()
 	log := filepath.Join(dir, "calls")
 	script := "#!/bin/sh\necho \"$@\" >> " + log + "\n"
+	state := "inactive"
 	if active {
-		script += "[ \"$2\" = is-active ] && echo active\n"
-	} else {
-		script += "[ \"$2\" = is-active ] && { echo inactive; exit 3; }\n"
+		state = "active"
 	}
+	script += "[ \"$2\" = show ] && echo ActiveState=" + state + "\n"
 	script += "exit 0\n"
 	p := filepath.Join(dir, "systemctl")
 	err := os.WriteFile(p, []byte(script), 0o755)
@@ -264,4 +264,47 @@ func TestACancelledContextStillEndsTheCountdownAfterAFailure(t *testing.T) {
 	r := Restarter{Lifecycle: lc, Dial: f.dial, Sleep: func(time.Duration) { cancel() }}
 	err := r.Restart(ctx, "x", Announcement{Minutes: 3, Lock: 2, Kick: 1}, nil)
 	require.ErrorIs(t, err, context.Canceled, "err")
+}
+
+// brokenSystemctl answers no query but takes every other command.
+func brokenSystemctl(t testing.TB) (Lifecycle, func() []string) {
+	t.Helper()
+	lc, calls := fakeSystemctl(t, true)
+	b, err := os.ReadFile(lc.Command)
+	require.NoError(t, err)
+	s := strings.Replace(string(b), "exit 0\n", "[ \"$2\" = show ] && exit 1\nexit 0\n", 1)
+	require.NoError(t, os.WriteFile(lc.Command, []byte(s), 0o755)) //nolint:gosec // test fixture, needs to run
+	return lc, calls
+}
+
+func TestAnUnknownStateIsNotReadAsDown(t *testing.T) {
+	lc, calls := brokenSystemctl(t)
+	r := Restarter{Lifecycle: lc, Dial: func(context.Context) (Commander, error) { return nil, errors.New("refused") }}
+	err := r.Restart(t.Context(), "x", Announcement{}, func(context.Context) error {
+		assert.Fail(t, "nothing may run while the server might be up")
+		return nil
+	})
+	require.Error(t, err)
+	got := strings.Join(calls(), "\n")
+	assert.NotContains(t, got, "start", "no start of a server in an unknown state")
+
+	// a stop is always possible: the players are warned as if the server ran
+	var logged []string
+	r.Log = func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }
+	require.NoError(t, r.Stop(t.Context(), "x", Announcement{}))
+	assert.Contains(t, strings.Join(logged, "\n"), "RCon unreachable")
+	assert.Contains(t, strings.Join(calls(), "\n"), "stop dzo-x.service")
+}
+
+func TestABootingServerIsStoppedBeforeBetween(t *testing.T) {
+	lc, calls := fakeSystemctl(t, true)
+	b, err := os.ReadFile(lc.Command)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(lc.Command, []byte(strings.Replace(string(b), "ActiveState=active", "ActiveState=activating", 1)), 0o755)) //nolint:gosec // test fixture, needs to run
+	r := Restarter{Lifecycle: lc, Dial: func(context.Context) (Commander, error) { return nil, errors.New("still booting") }}
+	err = r.Restart(t.Context(), "x", Announcement{}, func(context.Context) error {
+		assert.Contains(t, strings.Join(calls(), "\n"), "stop dzo-x.service", "stopped before the snapshot")
+		return nil
+	})
+	require.NoError(t, err)
 }

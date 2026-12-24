@@ -175,7 +175,10 @@ func newRconRotateCmd() *cobra.Command {
 				return err
 			}
 			lc := instance.Lifecycle{UserMode: true}
-			active, _ := lc.IsActive(cmd.Context(), inst.Name)
+			active, err := lc.IsRunning(cmd.Context(), inst.Name)
+			if err != nil {
+				return err
+			}
 			if active && !restart {
 				return fmt.Errorf("instance %s is running: its RCon password changes at the next start; use --restart to restart it now", inst.Name)
 			}

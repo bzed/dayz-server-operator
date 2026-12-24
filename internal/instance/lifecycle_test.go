@@ -86,26 +86,6 @@ func TestLifecycleFailurePropagates(t *testing.T) {
 	assert.Contains(t, err.Error(), "some error")
 }
 
-func TestLifecycleIsActiveTrue(t *testing.T) {
-	script := writeFakeSystemctl(t, filepath.Join(t.TempDir(), "args.txt"), "active", 0)
-	l := Lifecycle{Command: script}
-
-	active, err := l.IsActive(t.Context(), "deerisle")
-	require.NoError(t, err, "IsActive")
-	assert.True(t, active, "expected IsActive to be true")
-}
-
-func TestLifecycleIsActiveFalseOnNonZeroExit(t *testing.T) {
-	// systemctl is-active exits non-zero for "inactive"/"failed" etc -
-	// that must not surface as a Go error.
-	script := writeFakeSystemctl(t, filepath.Join(t.TempDir(), "args.txt"), "inactive", 3)
-	l := Lifecycle{Command: script}
-
-	active, err := l.IsActive(t.Context(), "deerisle")
-	require.NoError(t, err, "IsActive")
-	assert.False(t, active, "expected IsActive to be false")
-}
-
 func TestLifecycleAckFailure(t *testing.T) {
 	argsFile := filepath.Join(t.TempDir(), "args.txt")
 	script := writeFakeSystemctl(t, argsFile, "", 0)

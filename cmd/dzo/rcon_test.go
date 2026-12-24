@@ -148,6 +148,7 @@ func TestRconConsoleAndRotate(t *testing.T) {
 	require.Contains(t, out, "pong", "console")
 	require.Contains(t, out, "< Player #1 Survivor connected", "the console prints server events that arrived before it ended")
 
+	pathSystemctl(t, showState("inactive"))
 	pwFile := filepath.Join(data, "secrets", "rcon", "x")
 	writeFile(t, pwFile, "old\n")
 	out, err = runCmd(t, "rcon", "rotate", "x", "--config", cfg)

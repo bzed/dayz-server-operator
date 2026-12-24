@@ -61,21 +61,6 @@ func (l Lifecycle) Restart(ctx context.Context, name string) error {
 	return err
 }
 
-// IsActive reports whether the unit is currently active, mirroring
-// `systemctl is-active`'s own semantics (a non-active unit is not an
-// error to ask about).
-func (l Lifecycle) IsActive(ctx context.Context, name string) (bool, error) {
-	out, err := l.run(ctx, "is-active", unitName(name))
-	state := strings.TrimSpace(out)
-	if err != nil {
-		// is-active exits non-zero for every state other than "active"
-		// (inactive, failed, activating, ...) - that is its normal,
-		// successful answer, not a command failure.
-		return false, nil
-	}
-	return state == "active", nil
-}
-
 // AckFailure runs `systemctl reset-failed dzo-<name>.service`, the
 // systemd half of `dzo instance ack-failure` (F3 layer 2/3): it lets the
 // unit's own start-limit counter accept new attempts again. Clearing the

@@ -188,8 +188,9 @@ func renderInstance(cmd *cobra.Command, cfg *config.Config, inst *resolve.Instan
 		// Every render rotates the mod's token (§C13). The mod reads its config once, at
 		// start: rotating it under a running server cuts the server off (HTTP 401 until the
 		// next restart), and a changed config would not apply anyway. The render that starts
-		// the unit (ExecStartPre) runs while the unit is "activating", not "active".
-		if active, _ := (instance.Lifecycle{UserMode: true}).IsActive(cmd.Context(), inst.Name); active {
+		// the unit (ExecStartPre) runs while the unit is "activating": so only "active" keeps
+		// the config, not IsRunning. Without an answer (no user manager) it is written too.
+		if state, _ := (instance.Lifecycle{UserMode: true}).State(cmd.Context(), inst.Name); state == "active" {
 			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "dzo-admin config kept (the server is running; it is written at the next start)")
 		} else {
 			if err := serve.WriteModConfig(cfg, inst); err != nil {

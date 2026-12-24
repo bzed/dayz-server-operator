@@ -494,7 +494,11 @@ func newMissionReinitCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if active, _ := (instance.Lifecycle{UserMode: true}).IsActive(cmd.Context(), inst.Name); active {
+			active, err := (instance.Lifecycle{UserMode: true}).IsRunning(cmd.Context(), inst.Name)
+			if err != nil {
+				return err
+			}
+			if active {
 				return fmt.Errorf("instance %s is running: stop it first", inst.Name)
 			}
 			if _, err := os.Stat(inst.Paths.Live); err != nil {
@@ -543,7 +547,10 @@ func newWipeCmd() *cobra.Command {
 				return err
 			}
 			lc := instance.Lifecycle{UserMode: true}
-			active, _ := lc.IsActive(cmd.Context(), inst.Name)
+			active, err := lc.IsRunning(cmd.Context(), inst.Name)
+			if err != nil {
+				return err
+			}
 			if active && !restart {
 				return fmt.Errorf("instance %s is running: stop it first, or use --restart", inst.Name)
 			}

@@ -86,7 +86,7 @@ func TestBackupAndRestoreThroughTheCLI(t *testing.T) {
 	assert.NotContains(t, out, "would prune", "one snapshot is within the policy")
 
 	// a path restore, then a full restore, with the instance not running (no systemd here)
-	lcFlags := []string{"--command", "false"} // `false is-active` fails: the unit is not active
+	lcFlags := []string{"--command", writeFakeSystemctlCmd(t, 0)} // the unit is inactive
 	args := append([]string{"restore", "x", id, "--path", "mpmissions/empty.m/storage_1", "--config", cfg}, lcFlags...)
 	out, err = runCmd(t, args...)
 	require.NoError(t, err, "restore --path: %s", out)
@@ -94,6 +94,10 @@ func TestBackupAndRestoreThroughTheCLI(t *testing.T) {
 	b, _ := os.ReadFile(storage)
 	assert.Equal(t, "player data v1", string(b), "the path must be back")
 	writeFile(t, filepath.Join(root, "marker"), "live")
+	_, err = runCmd(t, "restore", "x", id, "--config", cfg, "--command", "false")
+	require.Error(t, err, "a restore with an unknown state")
+	_, err = os.Stat(filepath.Join(root, "marker"))
+	require.NoError(t, err, "nothing was restored")
 	args = append([]string{"restore", "x", id, "--config", cfg}, lcFlags...)
 	out, err = runCmd(t, args...)
 	require.NoError(t, err, "restore: %s", out)
