@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -58,6 +59,19 @@ func TestHUPHelper(t *testing.T) {
 	}
 }
 
+// hupPending reports whether the kernel has a SIGHUP for a process that it did not get yet.
+func hupPending(t *testing.T, pid int) bool {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "status"))
+	require.NoError(t, err)
+	_, rest, ok := strings.Cut(string(b), "\nShdPnd:\t")
+	require.True(t, ok, "no ShdPnd in the status")
+	line, _, _ := strings.Cut(rest, "\n")
+	set, err := strconv.ParseUint(line, 16, 64)
+	require.NoError(t, err)
+	return set&(1<<(syscall.SIGHUP-1)) != 0
+}
+
 // systemctl reload can come as soon as the process is there. Here it comes while the configuration is read, which
 // is a pipe.
 func TestAnEarlySIGHUPEndsNoService(t *testing.T) {
@@ -71,6 +85,8 @@ func TestAnEarlySIGHUPEndsNoService(t *testing.T) {
 			f, err := os.OpenFile(cfg, os.O_WRONLY, 0) //nolint:gosec // as above; it waits for the reader
 			require.NoError(t, err)
 			require.NoError(t, cmd.Process.Signal(syscall.SIGHUP))
+			// Else the command can be at its end, where it handles no signal any more, before it gets this one.
+			require.Eventually(t, func() bool { return !hupPending(t, cmd.Process.Pid) }, 10*time.Second, time.Millisecond)
 			_, _ = f.WriteString("paths: [\n") // which ends the command; nobody reads it if the signal did
 			_ = f.Close()
 			var exit *exec.ExitError

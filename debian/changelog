@@ -1,3 +1,17 @@
+dayz-server-operator (0.13.1-1) trixie; urgency=medium
+
+  * Fix: dzo units sync, dzo instance apply and Apply in the web removed
+    the systemd unit of a server that has a mod in its list which is not
+    downloaded yet. The server kept running, but systemd could not start
+    it again after a crash, a stop or a reboot. The server now keeps the
+    unit that it has and can start again with its old mod list. A warning
+    says so. Run dzo mod update <name> and dzo restart <name> to bring
+    the mod.
+  * If an older version has removed the unit of a server, run dzo mod
+    update <name> and then dzo units sync as dayz: this writes it again.
+
+ -- Bernd Zeimetz <bernd@bzed.de>  Fri, 25 Dec 2026 20:20:00 +0100
+
 dayz-server-operator (0.13.0-1) trixie; urgency=medium
 
   * Web: restart, stop and start a server from the dashboard and the

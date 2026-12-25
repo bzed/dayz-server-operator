@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -26,6 +27,7 @@ import (
 	"github.com/bzed/dayz-server-operator/internal/integrate"
 	"github.com/bzed/dayz-server-operator/internal/mission"
 	"github.com/bzed/dayz-server-operator/internal/moderation"
+	"github.com/bzed/dayz-server-operator/internal/product"
 	"github.com/bzed/dayz-server-operator/internal/quadlet"
 	"github.com/bzed/dayz-server-operator/internal/resolve"
 	"github.com/bzed/dayz-server-operator/internal/runfiles"
@@ -97,12 +99,14 @@ func newInstanceRenderCmd() *cobra.Command {
 				return startFailure(cmd, "render", args[0], err)
 			}
 			var starts units.Gens
+			loads, oldKeys := inst, false
 			if generations != "" {
 				if starts, err = resolve.ParseGens(generations); err != nil {
 					return startFailure(cmd, "render", args[0], err)
 				}
+				loads, oldKeys = asStarted(cfg, inst, starts)
 			}
-			err = renderInstance(cmd, cfg, inst, dryRun, updatePristine)
+			err = renderStart(cmd, cfg, inst, dryRun, updatePristine, loads, oldKeys)
 			if err == nil && generations != "" && !dryRun { // last: a failed render starts nothing
 				err = units.RecordRunning(inst, starts)
 			}
@@ -117,15 +121,52 @@ func newInstanceRenderCmd() *cobra.Command {
 	return cmd
 }
 
+// asStarted takes the mods out of inst that are not downloaded and that the server which starts does not load: its
+// unit is older than the mod list. loads is inst with the build and the mods of the unit, for the keys. oldKeys
+// reports whether that is not all, because the server loads a mod that is not in the list any more: where that one is
+// installed is not known, but its key is among those of the last start.
+func asStarted(cfg *config.Config, inst *resolve.Instance, starts units.Gens) (loads *resolve.Instance, oldKeys bool) {
+	listed := inst.Gens().Mods
+	for name := range starts.Mods {
+		_, ok := listed[name]
+		oldKeys = oldKeys || !ok
+	}
+	inst.Mods = slices.DeleteFunc(inst.Mods, func(m resolve.Mod) bool {
+		_, ok := starts.Mods[m.Name]
+		return m.Dir == "" && !ok
+	})
+	// The build can be that of the product before a change of it.
+	products := []string{inst.Product.Name}
+	es, _ := os.ReadDir(filepath.Dir(product.ProductStore(cfg.Paths.Cache, inst.Product.Name).Root)) // none is no other
+	for _, e := range es {
+		products = append(products, e.Name())
+	}
+	for _, name := range products {
+		of := *inst
+		of.Product.Name = name
+		if at, err := of.At(cfg, starts); err == nil {
+			return at, oldKeys
+		}
+	}
+	return inst, true // something of the unit is not installed any more
+}
+
 // renderInstance is what `dzo instance render` does: everything the start needs besides the
 // container, with the live mission updated in place. dryRun prints the plan and writes nothing.
 func renderInstance(cmd *cobra.Command, cfg *config.Config, inst *resolve.Instance, dryRun, updatePristine bool) error {
+	return renderStart(cmd, cfg, inst, dryRun, updatePristine, inst, false)
+}
+
+// renderStart is renderInstance for a server that loads the build and the mods of loads, of which it takes the keys.
+// With oldKeys, those of the last start stay beside them.
+func renderStart(cmd *cobra.Command, cfg *config.Config, inst *resolve.Instance, dryRun, updatePristine bool, loads *resolve.Instance, oldKeys bool) error {
 	// Everything that can be wrong with the rest of the start is found
 	// before the live mission is touched (§C5 F3), dry run included.
-	rf, err := prepareRunfiles(cfg, inst)
+	rf, err := prepareRunfiles(cfg, inst, loads)
 	if err != nil {
 		return err
 	}
+	rf.KeepKeys = oldKeys
 	if err := checkModsUsable(inst); err != nil {
 		return err
 	}
@@ -356,8 +397,8 @@ func prepareInstanceDir(cmd *cobra.Command, cfg *config.Config, inst *resolve.In
 
 // prepareRunfiles gathers what the keys, serverDZ.cfg and BattlEye config of
 // an instance are rendered from (§C6 steps 2, 6, 7) and checks that the
-// site's serverDZ.cfg parses.
-func prepareRunfiles(cfg *config.Config, inst *resolve.Instance) (runfiles.Input, error) {
+// site's serverDZ.cfg parses. The keys are those of the build and the mods of loads.
+func prepareRunfiles(cfg *config.Config, inst, loads *resolve.Instance) (runfiles.Input, error) {
 	src, err := os.ReadFile(filepath.Join(cfg.Paths.Site, "instances", inst.Name, "serverDZ.cfg")) //nolint:gosec // the site checkout
 	if err != nil {
 		return runfiles.Input{}, fmt.Errorf("instances/%s/serverDZ.cfg is missing in the site repo: %w", inst.Name, err)
@@ -370,12 +411,12 @@ func prepareRunfiles(cfg *config.Config, inst *resolve.Instance) (runfiles.Input
 		return runfiles.Input{}, err
 	}
 	var clientMods []string
-	for _, m := range inst.Mods {
+	for _, m := range loads.Mods {
 		if !m.Server && m.Dir != "" {
 			clientMods = append(clientMods, m.Dir)
 		}
 	}
-	keys, err := runfiles.Keys(inst.Product.Dir, clientMods)
+	keys, err := runfiles.Keys(loads.Product.Dir, clientMods)
 	if err != nil {
 		return runfiles.Input{}, err
 	}

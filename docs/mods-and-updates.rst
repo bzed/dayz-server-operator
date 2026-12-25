@@ -308,6 +308,19 @@ restart that brings it takes the snapshot and runs the update hooks. A new serve
 build is only reported, never applied automatically. While Steam wants a login
 nothing is downloaded or restarted.
 
+A mod can be in the mod list of a server before it is downloaded, for example after you edited
+``instance.yaml`` by hand. Then ``dzo units sync`` and **Apply** in the web interface keep the unit that the
+server has. ``dzo units sync`` prints the warning ``instance <name> keeps the unit it has, a restart is not
+possible yet``. The web interface does not show this warning; it is in ``last.output`` of the API
+(:ref:`config-routes`). The server continues to run. After a crash or a reboot of the host, systemd starts it
+with the old mod list. This start leaves out the files of the ``integration.yaml`` of the mod that is not
+downloaded. If you removed a mod from the list at the same time, the server still loads that mod and accepts
+its key, but the files of its ``integration.yaml`` are not in the mission any more. ``dzo restart`` refuses to
+restart the server. Run ``dzo mod update <name>``, then ``dzo restart <name>``. A server also keeps its unit
+when the build of its product is not installed, for example after you changed ``product``. Then run ``dzo
+product install <product>`` before the restart. A new server, which has no unit yet, gets none before
+everything is installed (``instance <name> is not deployed``).
+
 If a ``pre_update`` hook or the snapshot fails, the server starts again without the
 update. When ``dzo instance apply`` has already written the update to the unit, dzo
 writes the generations that the server ran to the unit again. Changes of the mod list

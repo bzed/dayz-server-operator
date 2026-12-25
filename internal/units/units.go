@@ -58,7 +58,7 @@ type File struct {
 	Content string
 	Enable  string // unit to enable and start with it ("" for none)
 	Install bool   // also enable this unit, without starting it (a supervised instance unit)
-	Hold    bool   // keep the file that is there: an update is pending (see Options.Deploy)
+	Hold    bool   // keep the file that is there: an update is pending (see Options.Deploy), or a mod is missing
 
 	instance string // whose unit it is, "" for the other files, also those of a server (see Options.owners)
 }
@@ -291,6 +291,24 @@ func instanceFile(o Options, inst *resolve.Instance) (File, error) {
 	return f, nil
 }
 
+// keptUnit is the unit that a server has, for one that has something missing: no new unit can be written, and
+// without the old one systemd could not start the server again after a crash or a reboot. The unit of the other
+// mode counts only if there is none of this one.
+func keptUnit(o Options, name string) (File, bool) {
+	container := File{Dir: Quadlet, Name: filepath.Base(o.quadletFile(name)), Hold: true, instance: name}
+	service := File{Dir: Systemd, Name: filepath.Base(o.serviceFile(name)), Install: o.Cfg.Remote(), Hold: true, instance: name}
+	units := []File{container, service}
+	if o.Cfg.Remote() {
+		units = []File{service, container}
+	}
+	for _, f := range units {
+		if _, err := os.Stat(filepath.Join(o.dir(f.Dir), f.Name)); err == nil {
+			return f, true
+		}
+	}
+	return File{}, false
+}
+
 // about says in an error of the units which instance it is about, "" for none or several: the job of another
 // server must not name that instance.
 func about(instance string, err error) error {
@@ -323,6 +341,9 @@ func desiredOf(o Options, tree *site.Tree, name string) (inst *resolve.Instance,
 				warnings = append(warnings, fmt.Sprintf("instance %s: %s pending, its unit keeps the generations it runs until it is restarted", name, strings.Join(p, ", ")))
 			}
 		}
+		files = append(files, f)
+	} else if f, ok := keptUnit(o, name); ok {
+		warnings = append(warnings, fmt.Sprintf("instance %s keeps the unit it has, a restart is not possible yet: %s", name, strings.Join(inst.Missing, "; ")))
 		files = append(files, f)
 	} else {
 		warnings = append(warnings, fmt.Sprintf("instance %s is not deployed: %s", name, strings.Join(inst.Missing, "; ")))

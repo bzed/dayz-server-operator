@@ -664,3 +664,75 @@ func TestTheTimersOfAHeldServerAreWritten(t *testing.T) {
 	assert.Equal(t, []string{filepath.Join(e.opts.UnitDir, "dzo-restart-x.timer")}, res.Written)
 	assert.NoFileExists(t, filepath.Join(e.data, "instances", "x", "runtime", "unread.json"))
 }
+
+// A mod is in the list of the site before it is downloaded. The server needs its unit to start again after a crash.
+func TestAServerWithAMissingModKeepsItsUnit(t *testing.T) {
+	const more = "\n  - {id: 1559212036}"
+	for _, mode := range []string{"local", "remote"} {
+		for _, deploy := range []string{"", "*"} {
+			t.Run(mode+deploy, func(t *testing.T) {
+				e := newEnv(t)
+				unit := e.opts.quadletFile("x")
+				if mode == "remote" {
+					e.remote()
+					unit = e.opts.serviceFile("x")
+				}
+				if deploy != "" {
+					e.opts.Deploy = []string{deploy}
+				}
+				e.sync(false)
+				before, err := os.ReadFile(unit) //nolint:gosec // test fixture
+				require.NoError(t, err)
+				e.yaml("{local: tools, server: true}", "{local: tools, server: true}"+more)
+				e.yaml("04:00", "06:00")
+
+				assert.NotContains(t, e.sync(true).Removed, unit)
+				res := e.sync(false)
+				assert.Empty(t, res.Removed)
+				assert.Equal(t, []string{"dzo-restart-x.timer"}, names(res.Written), "its timers follow the site")
+				after, err := os.ReadFile(unit) //nolint:gosec // test fixture
+				require.NoError(t, err)
+				assert.Equal(t, string(before), string(after))
+				assert.Contains(t, strings.Join(res.Warnings, "\n"),
+					"instance x keeps the unit it has, a restart is not possible yet: mod 1559212036: not downloaded")
+				assertNeverStops(t, e.calls(), "dzo-x.service")
+				g, _, err := readGens(gensFile(e.opts.runtime("x")))
+				require.NoError(t, err)
+				assert.Len(t, g.Mods, 1, "the record is that of the unit")
+
+				store := product.ModStore(e.opts.Cfg.Paths.Cache, 221100, 1559212036)
+				dir, err := store.NewGeneration("m1")
+				require.NoError(t, err)
+				write(t, filepath.Join(dir, "addons", "a.pbo"), "m1")
+				require.NoError(t, store.SetCurrent("m1"))
+				assert.Equal(t, []string{filepath.Base(unit)}, names(e.sync(false).Written), "the download brings the new unit")
+				after, err = os.ReadFile(unit) //nolint:gosec // test fixture
+				require.NoError(t, err)
+				assert.Contains(t, string(after), "m1")
+			})
+		}
+	}
+}
+
+// After a switch of podman.mode, the unit of the other mode is the only one that can start the server.
+func TestAServerWithAMissingModKeepsTheUnitOfTheOtherMode(t *testing.T) {
+	e := newEnv(t)
+	e.sync(false)
+	e.yaml("{local: tools, server: true}", "{local: tools, server: true}\n  - {id: 1559212036}")
+	e.remote()
+	res := e.sync(false)
+	assert.Empty(t, res.Removed)
+	assert.FileExists(t, e.opts.quadletFile("x"))
+	assert.NoFileExists(t, e.opts.serviceFile("x"))
+
+	e.yaml("\n  - {id: 1559212036}", "")
+	res = e.sync(false)
+	assert.Equal(t, []string{"dzo-x.container"}, names(res.Removed))
+	assert.FileExists(t, e.opts.serviceFile("x"))
+
+	e.yaml("{local: tools, server: true}", "{local: tools, server: true}\n  - {id: 1559212036}")
+	e.opts.Cfg.Podman.Mode = config.PodmanLocal
+	assert.Empty(t, e.sync(false).Removed)
+	assert.FileExists(t, e.opts.serviceFile("x"))
+	assertNeverStops(t, e.calls(), "dzo-x.service")
+}
