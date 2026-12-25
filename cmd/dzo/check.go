@@ -17,10 +17,6 @@ func newCheckCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "check",
 		Short: "Icinga/Nagios-style checks in the Monitoring Plugins API format",
-		// A Nagios plugin's contract is exit code + one stdout line; cobra's
-		// default "Error: ..." stderr line on a non-nil RunE error would
-		// just be noise on top of the already-printed plugin output below.
-		SilenceErrors: true,
 	}
 	cmd.AddCommand(newCheckRemoteCmd(), newCheckA2SCmd())
 	return cmd
@@ -33,6 +29,10 @@ type checkExitErr struct{ code int }
 
 func (e *checkExitErr) Error() string { return fmt.Sprintf("check exited %d", e.code) }
 
+// onlyPluginOutput keeps cobra from adding "Error: ..." to the output. A Nagios plugin's contract is exit code +
+// one line. Call it once the arguments are parsed: a wrong call still says what is wrong.
+func onlyPluginOutput(cmd *cobra.Command) { cmd.SilenceErrors = true }
+
 func newCheckRemoteCmd() *cobra.Command {
 	var url, instance string
 	var timeout time.Duration
@@ -40,6 +40,7 @@ func newCheckRemoteCmd() *cobra.Command {
 		Use:   "remote",
 		Short: "Fetch /status from a remote dzo-exporter and evaluate it",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			onlyPluginOutput(cmd)
 			var result monitor.CheckResult
 			var err error
 			if instance != "" {
@@ -72,6 +73,7 @@ func newCheckA2SCmd() *cobra.Command {
 		Short: "Pure A2S network check of a game server's query port",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			onlyPluginOutput(cmd)
 			result := monitor.CheckA2S(args[0], timeout)
 			_, _ = fmt.Fprintln(cmd.OutOrStdout(), result.Output())
 			if result.Status != monitor.StatusOK {
