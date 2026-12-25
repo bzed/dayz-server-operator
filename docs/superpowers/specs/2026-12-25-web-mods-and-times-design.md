@@ -46,8 +46,8 @@ Findings from reading the code (main @ 28ddcb4). G3, G4, G7, G9 and G10 were rep
    rules, and the countdown defaults.
 3. Change first, then save once: a review shows the changed lines, one save makes one commit under the
    person's name and pushes it to the configured branch.
-4. A save that fails, at whatever point, leaves the servers' configuration valid, and never needs git by hand to
-   go on.
+4. A save that fails, at whatever point, leaves the servers' configuration valid and nothing that has to be
+   repaired with git by hand.
 5. Files look as if the owner had edited them by hand: only the lines of the change differ.
 
 ## Non-goals
@@ -293,8 +293,8 @@ Restarts and updates
 - **Times:** every field has one line of explanation and shows whether the value is the server's own or the site
   default, with a way back to the default. "No quiet hours" and "use the site default" are two choices. A value
   that cannot win against a site default (G7) is refused in the review with that reason. When a default is edited,
-  the review names the servers whose own `false` or `0` it would override. Times are those of the host. Advanced fields are folded: `window`, `check_interval`,
-  `batch_delay`, `max_delay`, `restart_minute`, `apply_with_scheduled_restart`, texts of the countdowns.
+  the review names the servers whose own `false` or `0` it would override. Times are those of the host. Advanced
+  fields are folded: `window`, `check_interval`, `batch_delay`, `max_delay`, `restart_minute`, `apply_with_scheduled_restart`, texts of the countdowns.
 - **Review** shows:
   - the changed lines per file, removed and added;
   - what each change does and when: "livonia: at the next start, scheduled 18:00", "downloads 1.2 GB first";
@@ -307,7 +307,8 @@ Restarts and updates
 - **While saving:** the phase in words, with the mod that is being downloaded, and *Cancel*. The page can be
   closed. Whoever opens Settings meanwhile sees the save and who began it, and can go on editing but not save.
 - **After it:** "Saved as 1a2b3c4 and applied", what waits for the next start, and *Restart…* from step 1. After a
-  failure the error and *Open these changes again*, which fills the page from the record. Commits that came along unseen are listed.
+  failure the error and *Open these changes again*, which fills the page from the record. Commits that came along
+  unseen are listed.
 - **Changes in git that the servers do not have yet** (pushed from elsewhere, or a save that got stuck after the
   push) are listed with *Fetch and apply*. It is a save without edits: the same job, the same checks **(call:
   needed for the stuck case, and it replaces `dzo site pull` by ssh)**.
