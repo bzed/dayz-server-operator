@@ -861,6 +861,8 @@ Keys:
       ``20:00-23:00``. The check looks at two times: now, and the time of the restart at the end of the
       ``restart_announce`` countdown. Both must be outside. With ``20:00-23:00`` and a countdown of 30
       minutes, a check starts a restart at 19:25, but not at 19:45 or 22:45. It can start one at 23:00.
+      The job begins shortly after the check and does not look at the key again. So a countdown that is planned
+      to end just before ``20:00`` can end some seconds after it.
       ``max_delay`` does not override this key. Scheduled restarts and restarts by hand ignore it, and they
       install the updates. A range that dzo cannot read makes the check report the server as failed
       (``the update schedule is invalid``). The check reads the key on every run.

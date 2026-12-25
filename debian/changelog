@@ -1,3 +1,94 @@
+dayz-server-operator (0.13.0-1) trixie; urgency=medium
+
+  * Web: restart, stop and start a server from the dashboard and the
+    overview, with a countdown and a message or at once, and cancel a
+    countdown, also from the map. An admin of all servers can stop and
+    start all of them, and apply a changed configuration. The API has
+    the same actions.
+  * Web: the dashboard, the overview and the map show when a server
+    restarts next and why. The dashboard and the overview also show the
+    countdown with the times of the lock and the kick, and the mod
+    updates that wait. The overview lists the last restarts.
+  * dzo restart, dzo stop, dzo start and dzo instance upgrade are jobs,
+    and so are the scheduled restarts, the update restarts and the
+    restarts, stops and starts of the web. Each job is a systemd service
+    of its own. It goes on when the SSH session ends, when dzo serve
+    restarts and after a crash of its process. dzo watchdog runs every
+    minute and finishes or undoes what a dead job left behind. dzo
+    instance start, stop and restart are not jobs. They refuse to work
+    while a job of the server runs, and start and restart end the
+    maintenance.
+  * A scheduled restart that cannot take place, for example because the
+    site does not load, sends an alert and is in the restart history. The
+    server keeps running.
+  * restart_limit no longer stops a server that somebody restarts often:
+    dzo start, dzo restart and the scheduled restarts set the start
+    counter of systemd back to zero. They also start a server that a
+    crash loop stopped, without dzo instance ack-failure.
+  * Maintenance: dzo stop keeps a server stopped. The schedule, the
+    updates and systemd do not start it. dzo start, dzo restart and dzo
+    instance upgrade start it and end the maintenance. A reboot of the
+    host does so too, unless --no-start-after-reboot was given. A stop of
+    all servers keeps the maintenance of a server that is stopped
+    already.
+    If the stop job cannot begin, dzo stop stops the server at once, does
+    not mark it as in maintenance and warns: the next scheduled restart can
+    start it again. Correct the problem and run dzo stop again.
+  * Mod updates: every restart job and every start job installs the mod
+    updates that wait, not only an update restart. dzo instance start and
+    restart, dzo rcon rotate --restart, dzo wipe --restart and dzo restore
+    are no jobs and do not. A new server build still needs dzo instance
+    upgrade.
+  * Mod updates: max_delay no longer overrides quiet_hours, and the update
+    check starts no countdown that would end in these hours. The time is
+    checked before the job starts, so a countdown planned to end just
+    before quiet_hours can end some seconds inside them. The update check
+    decides at least once an hour. After a cancelled
+    countdown or a failed update restart it starts no restart until
+    another restart of the server is done: the next scheduled one, or dzo
+    restart. dzo start of a server that runs does not count, and the
+    start after a reboot does not count either.
+  * A server whose RCon accepts the login but does not answer no longer
+    holds up its stop for three minutes. It gets 10 seconds for the
+    answer and then stop.timeout (default 30 seconds) to save and exit.
+  * Web: a full disk no longer makes every page fail after a minute.
+  * Web: the link to a player zooms the map to the player also when the
+    map changes its size while the page loads.
+  * The pictures and the cheat sheet of the installed documentation open
+    in a browser: the package no longer compresses them.
+
+  Before and after the upgrade:
+
+  * The units change. Run dzo units sync once as dayz after the upgrade.
+    The package does it in most cases, but not in all, and it does not
+    always say so. A second run changes nothing. Without it there is no
+    watchdog, no hourly update check, and systemd starts a server in
+    maintenance. Going back to an older version needs more steps, see
+    "Upgrading" in the installation guide.
+  * The site does not load with a server that is named "watchdog", or
+    whose name starts with "job@", "apply@" or "-". Rename it first.
+  * restarts.announce.minutes and updates.restart_announce.minutes above
+    1440 (one day) are refused. One server with a larger value stops the
+    whole site from loading: dzo units sync does nothing, dzo serve does
+    not start, and no server gets its scheduled restart. Correct the
+    value before the upgrade.
+  * Upgrade while no countdown runs. A countdown that 0.12.1 started is
+    not a job: dzo restart --cancel and the web do not see it.
+  * Ctrl-C no longer ends a countdown. It only ends the output, and the
+    restart goes on. dzo restart <name> --cancel ends the countdown.
+  * dzo units sync and dzo instance apply exit with an error when systemd
+    refuses the daemon-reload, or to enable or disable a unit. Before,
+    that was only a warning. Check scripts that call them.
+  * API tokens with the role operator or admin that exist already can now
+    restart, stop and start their servers. Give a script that must not do
+    that a token with a lower role.
+  * Web logins: a page that refreshes itself or an open live connection
+    no longer keeps a session alive. A page that is only left open, for
+    example a map on a wall display, is logged out after
+    session_idle_hours (default 12).
+
+ -- Bernd Zeimetz <bernd@bzed.de>  Thu, 24 Dec 2026 23:01:14 +0100
+
 dayz-server-operator (0.12.1-1) trixie; urgency=medium
 
   * Web: the "new events" button of the Events page shows only when new
