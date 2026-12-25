@@ -430,3 +430,35 @@ func TestTheKeysOfAStartAreThoseOfItsUnit(t *testing.T) {
 		})
 	}
 }
+
+// An update is in the unit, and another one lands in the cache before the start. The key of the last start is of no
+// use then, nor is one whose copy was cut off.
+func TestTheKeysOfAStartReplaceThoseOfTheLast(t *testing.T) {
+	e := newJobEnv(t, t.TempDir())
+	b, err := os.ReadFile(e.yaml())
+	require.NoError(t, err)
+	writeFile(t, e.yaml(), strings.Replace(string(b), "{local: tools, server: true}", "{local: tools, debug_client: true}", 1))
+	gen := func(g string) {
+		if g != "g1" { // that one is there
+			e.mod(g)
+		}
+		writeFile(t, filepath.Join(product.LocalModStore(e.cfg.Paths.Cache, "tools").Root, g, "keys", "a.bikey"), "key of "+g)
+	}
+	key := filepath.Join(e.data, "instances", "x", "runtime", "keys", "a.bikey")
+	start := func() string {
+		out, err := runCmd(t, "instance", "render", "x", "--config", e.cfgPath, "--generations", e.startArg())
+		require.NoError(t, err, out)
+		b, err := os.ReadFile(key) //nolint:gosec // test fixture
+		require.NoError(t, err)
+		return string(b)
+	}
+	gen("g1")
+	e.apply()
+	require.Equal(t, "key of g1", start())
+	gen("g2")
+	e.apply()
+	gen("g3")
+	assert.Equal(t, "key of g2", start())
+	writeFile(t, key, "key")
+	assert.Equal(t, "key of g2", start())
+}
