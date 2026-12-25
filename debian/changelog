@@ -31,14 +31,19 @@ dayz-server-operator (0.13.0-1) trixie; urgency=medium
     host does so too, unless --no-start-after-reboot was given. A stop of
     all servers keeps the maintenance of a server that is stopped
     already.
+    If the stop job cannot begin, dzo stop stops the server at once, does
+    not mark it as in maintenance and warns: the next scheduled restart can
+    start it again. Correct the problem and run dzo stop again.
   * Mod updates: every restart job and every start job installs the mod
     updates that wait, not only an update restart. dzo instance start and
     restart, dzo rcon rotate --restart, dzo wipe --restart and dzo restore
     are no jobs and do not. A new server build still needs dzo instance
     upgrade.
-  * Mod updates: quiet_hours are strict. Neither max_delay nor the end of
-    a countdown restarts a server for an update in these hours. The
-    update check decides at least once an hour. After a cancelled
+  * Mod updates: max_delay no longer overrides quiet_hours, and the update
+    check starts no countdown that would end in these hours. The time is
+    checked before the job starts, so a countdown planned to end just
+    before quiet_hours can end some seconds inside them. The update check
+    decides at least once an hour. After a cancelled
     countdown or a failed update restart it starts no restart until
     another restart of the server is done: the next scheduled one, or dzo
     restart. dzo start of a server that runs does not count, and the
