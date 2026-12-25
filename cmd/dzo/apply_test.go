@@ -375,3 +375,58 @@ func TestAnApplyBeforeTheDownloadOfABuild(t *testing.T) {
 	require.NoError(t, err, out)
 	assert.FileExists(t, filepath.Join(e.data, "instances", "x", "runtime", "keys", "dayz.bikey"))
 }
+
+// The unit is held because of a missing mod, while the cache already has something newer than it loads. The keys are
+// those of what starts, also when the newer one has another key with the same name.
+func TestTheKeysOfAStartAreThoseOfItsUnit(t *testing.T) {
+	const missing = "{local: tools, debug_client: true}, {id: 1559212036}"
+	for _, tc := range []struct {
+		name  string
+		newer func(e *jobEnv, yaml string) string // returns the new instance.yaml
+	}{
+		{"mod", func(e *jobEnv, yaml string) string {
+			e.mod("g2")
+			writeFile(e.t, filepath.Join(product.LocalModStore(e.cfg.Paths.Cache, "tools").Root, "g2", "keys", "a.bikey"), "new")
+			return yaml
+		}},
+		{"build", func(e *jobEnv, yaml string) string {
+			s := product.ProductStore(e.cfg.Paths.Cache, "dayz-experimental")
+			dir, err := s.NewGeneration("900")
+			require.NoError(e.t, err)
+			writeFile(e.t, filepath.Join(dir, "DayZServer"), "bin")
+			writeFile(e.t, filepath.Join(dir, "keys", "a.bikey"), "new")
+			require.NoError(e.t, os.CopyFS(filepath.Join(dir, "mpmissions"), os.DirFS(filepath.Join(e.inst().Product.Dir, "mpmissions"))))
+			require.NoError(e.t, s.SetCurrent("900"))
+			return strings.Replace(yaml, "dayz-stable", "dayz-experimental", 1)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newJobEnv(t, t.TempDir())
+			b, err := os.ReadFile(e.yaml())
+			require.NoError(t, err)
+			yaml := strings.Replace(string(b), "{local: tools, server: true}", "{local: tools, debug_client: true}", 1)
+			writeFile(t, e.yaml(), yaml)
+			old := filepath.Join(product.LocalModStore(e.cfg.Paths.Cache, "tools").Root, "g1")
+			if tc.name == "build" {
+				old = e.inst().Product.Dir
+			}
+			writeFile(t, filepath.Join(old, "keys", "a.bikey"), "old")
+			e.apply()
+			before, arg := e.unit(), e.startArg()
+			start := func() string {
+				out, err := runCmd(t, "instance", "render", "x", "--config", e.cfgPath, "--generations", arg)
+				require.NoError(t, err, out)
+				b, err := os.ReadFile(filepath.Join(e.data, "instances", "x", "runtime", "keys", "a.bikey"))
+				require.NoError(t, err)
+				return string(b)
+			}
+			require.Equal(t, "old", start())
+
+			writeFile(t, e.yaml(), strings.Replace(tc.newer(e, yaml), "{local: tools, debug_client: true}", missing, 1))
+			out, err := runCmd(t, "units", "sync", "--config", e.cfgPath)
+			require.NoError(t, err, out)
+			require.Equal(t, before, e.unit())
+			assert.Equal(t, "old", start())
+		})
+	}
+}
