@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/bzed/dayz-server-operator/internal/cache"
 	"github.com/bzed/dayz-server-operator/internal/config"
@@ -28,6 +29,33 @@ type Installer struct {
 	Account   string
 	// Details looks up Steam file details (FileDetailsClient.GetFileDetails in production).
 	Details func(ctx context.Context, ids []uint64) (map[uint64]FileDetails, error)
+	// OnLogin, if set, gets the outcome of every login with the cached Steam session.
+	OnLogin func(steam.Result)
+}
+
+// loginCheckTimeout limits CheckLogin: a steamcmd that hangs would keep the lock.
+const loginCheckTimeout = 5 * time.Minute
+
+// CheckLogin tests the cached Steam session without a download. It returns steam.ErrAuthRequired only when
+// Steam refused the session. Any other failure says nothing about it (Steam is down, a rate limit).
+func (in *Installer) CheckLogin(ctx context.Context) error {
+	unlock, err := in.lockSteam()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	ctx, cancel := context.WithTimeout(ctx, loginCheckTimeout)
+	defer cancel()
+	result, err := login(ctx, in.Command, in.Account, in.OnLogin)
+	switch {
+	case err != nil:
+		return fmt.Errorf("product: test the Steam login: %w", err)
+	case result.Success:
+		return nil
+	case steam.IsAuthFailure(result.Reason):
+		return fmt.Errorf("%w: %s", steam.ErrAuthRequired, result.Reason)
+	}
+	return fmt.Errorf("product: the test of the Steam login failed: %s", result.Reason)
 }
 
 // InstallResult is the outcome for one product or mod.
@@ -80,6 +108,7 @@ func (in *Installer) InstallProduct(ctx context.Context, name string, p config.P
 	}
 	res, err := RunAppUpdate(ctx, AppUpdateOptions{
 		Command: in.Command, Account: in.Account, AppID: p.AppID, InstallDir: work, BetaBranch: p.BetaBranch, Validate: true,
+		OnLogin: in.OnLogin,
 	})
 	if err != nil {
 		return InstallResult{}, err
@@ -250,6 +279,7 @@ func (in *Installer) InstallMods(ctx context.Context, workshopApp uint32, ids []
 	}
 	job, err := RunWorkshopDownload(ctx, WorkshopDownloadOptions{
 		Command: in.Command, Account: in.Account, WorkshopAppID: workshopApp, ItemIDs: todo, InstallDir: work, Validate: true,
+		OnLogin: in.OnLogin,
 	})
 	if err != nil {
 		return nil, err

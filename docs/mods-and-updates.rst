@@ -260,13 +260,24 @@ stored by default. When Steam ends the session:
 
 * downloads pause (nothing fails), and running servers are not affected;
 * Discord, ``/metrics`` (``dzo_steam_auth_required 1``, ``dzo_steam_session_valid 0``) and
-  the host check ``dzo check remote`` report it;
+  the host check ``dzo check remote`` report it (see :ref:`icinga`);
 * after ``dzo steam login`` on the host, the next hourly check resumes the
   paused downloads.
 
 dzo never retries a failed password or code automatically, so it cannot lock
-the account. The hourly check also tests the session, so an expired login is
-noticed before an update needs it.
+the account. The update check also tests the session when no mod has an update,
+so an expired login is noticed before an update needs it. It does this when the
+``check_interval`` of a server is due and a server that is due has a workshop mod.
+
+Every command that runs steamcmd records the result of its login: the update
+check, ``dzo product install``, ``dzo product update``, ``dzo mod add``,
+``dzo mod update`` and ``dzo mod refresh``. If Steam refuses the session in one
+of them, the update check pauses too. If the login works in one of them, the
+pause ends. ``dzo steam status`` shows since when a login is required and why.
+The reason ``login_prompt`` means that steamcmd asked for the password: it has no
+valid session. A rate limit does not ask for a new login. If steamcmd fails to log
+in for a download and dzo does not know the reason, the update check pauses to be
+safe.
 
 The update engine
 -----------------

@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -21,6 +23,7 @@ import (
 	"github.com/bzed/dayz-server-operator/internal/servermods"
 	"github.com/bzed/dayz-server-operator/internal/setup"
 	"github.com/bzed/dayz-server-operator/internal/site"
+	"github.com/bzed/dayz-server-operator/internal/steam"
 )
 
 // steamDetails looks up workshop file details; tests replace it.
@@ -30,6 +33,8 @@ var steamDetails = (&product.FileDetailsClient{}).GetFileDetails
 type installFlags struct {
 	config, steamcmd string
 	ignoreCompat     bool
+	// loginTested is set once steamcmd used the cached Steam session.
+	loginTested bool
 }
 
 func (f *installFlags) add(cmd *cobra.Command) {
@@ -39,11 +44,36 @@ func (f *installFlags) add(cmd *cobra.Command) {
 	cmd.Flags().BoolVar(&f.ignoreCompat, "ignore-compat", false, "use a shipped servermod even if its PBOs differ from the tested set in compat.yaml")
 }
 
-func (f *installFlags) installer(cfg *config.Config) (*product.Installer, error) {
+// installer returns the Installer of the config. It records the outcome of every Steam login, whichever command
+// runs steamcmd, so the monitoring knows it at once.
+func (f *installFlags) installer(cmd *cobra.Command, cfg *config.Config) (*product.Installer, error) {
 	if cfg.Steam.Account == "" {
 		return nil, errors.New("steam.account is not set in config.yaml")
 	}
-	return &product.Installer{CacheRoot: cfg.Paths.Cache, Command: f.steamcmd, Account: cfg.Steam.Account, Details: steamDetails}, nil
+	return &product.Installer{
+		CacheRoot: cfg.Paths.Cache, Command: f.steamcmd, Account: cfg.Steam.Account, Details: steamDetails,
+		OnLogin: func(r steam.Result) {
+			f.loginTested = true
+			err := editSteamStatus(cfg, func(s *steam.Status) { s.Record(cfg.Steam.Account, r, time.Now()) })
+			if err != nil {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: the result of the Steam login is not recorded: %v\n", err)
+			}
+		},
+	}, nil
+}
+
+// editSteamStatus changes the recorded state of the Steam login.
+func editSteamStatus(cfg *config.Config, edit func(*steam.Status)) error {
+	path := steamStatusPath(cfg)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	st, err := steam.LoadStatus(path)
+	if err != nil {
+		return err
+	}
+	edit(&st)
+	return st.Save(path)
 }
 
 // modSet is the mods to act on: workshop ids per workshop app, and local mods.
@@ -115,7 +145,7 @@ func collectMods(cfg *config.Config, t *site.Tree, name string, refs []string) (
 
 // installMods runs the installer over set and prints one line per mod.
 func installMods(cmd *cobra.Command, f *installFlags, cfg *config.Config, t *site.Tree, set modSet, force bool) error {
-	in, err := f.installer(cfg)
+	in, err := f.installer(cmd, cfg)
 	if err != nil {
 		return err
 	}
@@ -371,7 +401,7 @@ func newProductCmdFor(verb, short string, update bool) *cobra.Command {
 			if !ok {
 				return fmt.Errorf("unknown product %q", args[0])
 			}
-			in, err := f.installer(cfg)
+			in, err := f.installer(cmd, cfg)
 			if err != nil {
 				return err
 			}

@@ -12,6 +12,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/bzed/dayz-server-operator/internal/steam"
 )
 
 func writeFakeSteamcmdCmd(t testing.TB, script string) string {
@@ -163,4 +165,81 @@ func TestSteamLoginMissingCommandErrors(t *testing.T) {
 	_, err := runCmdWithStdin(t, "s3cr3t\n", "steam", "login",
 		"--user", "bob", "--command", filepath.Join(t.TempDir(), "does-not-exist"), "--status-file", statusFile)
 	require.Error(t, err, "expected an error for a missing steamcmd binary")
+}
+
+// loginState reads what the commands recorded about the login.
+func (e *installEnv) loginState(t testing.TB) steam.Status {
+	t.Helper()
+	s, err := steam.LoadStatus(filepath.Join(e.data, "secrets", "steam-status.json"))
+	require.NoError(t, err)
+	return s
+}
+
+func (e *installEnv) steamSays(t testing.TB, text string) {
+	t.Helper()
+	writeFile(t, e.steamcmd, "#!/bin/sh\nprintf '"+text+"'\nsleep 0.2\n")
+}
+
+// noSession is what steamcmd prints when it has no valid session.
+const noSession = `Cached credentials not found.\n\npassword: `
+
+func TestEverySteamcmdRunRecordsTheLogin(t *testing.T) {
+	for _, args := range [][]string{{"product", "install", "dayz-stable"}, {"mod", "update"}, {"update", "check"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			e := newInstallEnv(t)
+			good := readFile(t, e.steamcmd)
+			e.steamSays(t, noSession)
+			_, _ = e.run(t, args...)
+			s := e.loginState(t)
+			assert.True(t, s.AuthRequired)
+			assert.NotNil(t, s.AuthRequiredSince)
+			assert.Equal(t, steam.FailureLoginPrompt, s.AuthRequiredReason)
+			assert.Equal(t, "bob", s.Account)
+			out, err := runCmd(t, "steam", "status", "--config", e.cfg)
+			require.NoError(t, err)
+			assert.Regexp(t, `auth required: true since \S+ \(login_prompt\)`, out)
+
+			// a download by hand that works shows that the login is back
+			writeFile(t, e.steamcmd, good)
+			out, err = e.run(t, "product", "install", "dayz-stable")
+			require.NoError(t, err, out)
+			s = e.loginState(t)
+			assert.False(t, s.AuthRequired)
+			assert.NotNil(t, s.LastSuccessAt)
+		})
+	}
+}
+
+func TestARateLimitIsRecordedButAsksForNoLogin(t *testing.T) {
+	e := newInstallEnv(t)
+	e.steamSays(t, `FAILED (Rate Limit Exceeded)\n`)
+	out, err := e.run(t, "product", "install", "dayz-stable")
+	require.Error(t, err)
+	assert.NotContains(t, out, "dzo steam login")
+	s := e.loginState(t)
+	assert.False(t, s.AuthRequired)
+	assert.Equal(t, steam.FailureRateLimited, s.LastFailureReason)
+}
+
+func TestTheUpdateCheckTestsTheLoginWhenNothingIsToDownload(t *testing.T) {
+	e := newInstallEnv(t)
+	out, err := e.run(t, "mod", "update")
+	require.NoError(t, err, out)
+	e.steamSays(t, noSession)
+	out, err = e.run(t, "update", "check")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "paused: Steam wants a login")
+	assert.True(t, e.loginState(t).AuthRequired)
+}
+
+func TestTheUpdateCheckTestsTheLoginOnce(t *testing.T) {
+	e := newInstallEnv(t)
+	logins := func() int {
+		data, _ := os.ReadFile(filepath.Join(e.fake, "calls"))
+		return strings.Count(string(data), "+login bob +quit")
+	}
+	out, err := e.run(t, "update", "check") // downloads the mod, which logs in
+	require.NoError(t, err, out)
+	assert.Equal(t, 1, logins(), "the login of the download is enough")
+	assert.NotNil(t, e.loginState(t).LastSuccessAt)
 }

@@ -58,9 +58,12 @@ type GlobalStatus struct {
 	UpdateLastCheckUnix int64             `json:"update_last_check_unix"`
 	SteamSessionValid   bool              `json:"steam_session_valid"`
 	SteamAuthRequired   bool              `json:"steam_auth_required"`
-	JobsFailedTotal     map[string]int    `json:"jobs_failed_total"` // by job type
-	CacheBytes          int64             `json:"cache_bytes"`
-	DiskFreeBytes       int64             `json:"disk_free_bytes"`
+	// When (unix seconds) and why Steam first refused the session; unset while no login is required.
+	SteamAuthRequiredSinceUnix int64          `json:"steam_auth_required_since_unix,omitempty"`
+	SteamAuthRequiredReason    string         `json:"steam_auth_required_reason,omitempty"`
+	JobsFailedTotal            map[string]int `json:"jobs_failed_total"` // by job type
+	CacheBytes                 int64          `json:"cache_bytes"`
+	DiskFreeBytes              int64          `json:"disk_free_bytes"`
 }
 
 // BackupStatus is the state of one instance's snapshots (§C20).

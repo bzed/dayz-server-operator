@@ -80,7 +80,7 @@ func TestStatusRecordTransientFailureDoesNotSetAuthRequired(t *testing.T) {
 
 func TestIsAuthFailure(t *testing.T) {
 	authFailures := []FailureReason{
-		FailureInvalidPassword, FailureGuardCodeMismatch, FailureAccountLogonDenied, FailureCachedCredentialsGone,
+		FailureInvalidPassword, FailureGuardCodeMismatch, FailureAccountLogonDenied, FailureCachedCredentialsGone, FailureLoginPrompt,
 	}
 	for _, r := range authFailures {
 		assert.True(t, IsAuthFailure(r), "IsAuthFailure(%v) = false, want true", r)
@@ -89,4 +89,29 @@ func TestIsAuthFailure(t *testing.T) {
 	for _, r := range transient {
 		assert.False(t, IsAuthFailure(r), "IsAuthFailure(%v) = true, want false", r)
 	}
+}
+
+func TestStatusKeepsWhenTheLoginWasFirstRefused(t *testing.T) {
+	first := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	refused := Result{Reason: FailureCachedCredentialsGone}
+	var s Status
+	s.Record("bob", refused, first)
+	s.Record("bob", refused, first.Add(time.Hour))
+	require.NotNil(t, s.AuthRequiredSince)
+	assert.True(t, s.AuthRequiredSince.Equal(first), "the first refusal counts, not the last")
+
+	s.Record("bob", Result{Reason: FailureRateLimited}, first.Add(2*time.Hour))
+	assert.True(t, s.AuthRequired, "a rate limit does not repair the login")
+	assert.Equal(t, FailureCachedCredentialsGone, s.AuthRequiredReason, "the reason of the refusal stays")
+
+	s.Record("bob", Result{Success: true}, first.Add(3*time.Hour))
+	assert.False(t, s.AuthRequired)
+	assert.Nil(t, s.AuthRequiredSince)
+	assert.Empty(t, s.AuthRequiredReason)
+
+	s.RequireLogin(FailureUnknown, first.Add(4*time.Hour))
+	s.RequireLogin(FailureLoginPrompt, first.Add(5*time.Hour))
+	assert.True(t, s.AuthRequired)
+	assert.True(t, s.AuthRequiredSince.Equal(first.Add(4*time.Hour)))
+	assert.Equal(t, FailureUnknown, s.AuthRequiredReason)
 }

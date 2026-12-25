@@ -139,13 +139,24 @@ func printSteamStatus(cmd *cobra.Command, s steam.Status) {
 		return
 	}
 	_, _ = fmt.Fprintf(out, "account:       %s\n", s.Account)
-	_, _ = fmt.Fprintf(out, "auth required: %t\n", s.AuthRequired)
+	since := ""
+	if s.AuthRequired && s.AuthRequiredSince != nil {
+		since = " since " + s.AuthRequiredSince.Format(time.RFC3339) + reasonSuffix(s.AuthRequiredReason)
+	}
+	_, _ = fmt.Fprintf(out, "auth required: %t%s\n", s.AuthRequired, since)
 	if s.LastSuccessAt != nil {
 		_, _ = fmt.Fprintf(out, "last success:  %s\n", s.LastSuccessAt.Format(time.RFC3339))
 	}
 	if s.LastFailureAt != nil {
-		_, _ = fmt.Fprintf(out, "last failure:  %s (%s)\n", s.LastFailureAt.Format(time.RFC3339), s.LastFailureReason)
+		_, _ = fmt.Fprintf(out, "last failure:  %s%s\n", s.LastFailureAt.Format(time.RFC3339), reasonSuffix(s.LastFailureReason))
 	}
+}
+
+func reasonSuffix(r steam.FailureReason) string {
+	if r == "" {
+		return ""
+	}
+	return " (" + string(r) + ")"
 }
 
 func resolveStatusPath(configPath, statusFile string) (string, error) {
