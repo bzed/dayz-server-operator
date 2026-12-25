@@ -150,6 +150,7 @@ type Input struct {
 	RConIP      string // address RCon listens on, "" for every interface
 	RConPass    string
 	Keys        []string
+	KeepKeys    bool // the keys that are there stay, beside Keys
 }
 
 // Write renders runtime/keys, runtime/serverDZ.cfg, runtime/priority.txt and the BattlEye seed
@@ -162,8 +163,10 @@ func Write(in Input) error {
 		return err
 	}
 	keys := filepath.Join(in.RuntimeDir, "keys")
-	if err := os.RemoveAll(keys); err != nil {
-		return err
+	if !in.KeepKeys {
+		if err := os.RemoveAll(keys); err != nil {
+			return err
+		}
 	}
 	if err := os.MkdirAll(keys, 0o750); err != nil {
 		return err

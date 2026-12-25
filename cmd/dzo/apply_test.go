@@ -21,7 +21,9 @@ import (
 	"github.com/bzed/dayz-server-operator/internal/control"
 	"github.com/bzed/dayz-server-operator/internal/instance"
 	"github.com/bzed/dayz-server-operator/internal/jobs"
+	"github.com/bzed/dayz-server-operator/internal/product"
 	"github.com/bzed/dayz-server-operator/internal/site"
+	"github.com/bzed/dayz-server-operator/internal/units"
 )
 
 // serving is the Control of a dzo serve that has loaded the site as it is now. Its systemd-run does not start the
@@ -278,4 +280,98 @@ func TestAnApplyWithWaitingUpdates(t *testing.T) {
 	assert.True(t, r.OK)
 	assert.Contains(t, r.Output, "@tools pending")
 	assert.Contains(t, r.Output, "instance z is not deployed")
+}
+
+// startArg is what the unit of the server x gives the render before a start.
+func (e *jobEnv) startArg() string {
+	e.t.Helper()
+	_, arg, ok := strings.Cut(e.unit(), "--generations=")
+	require.True(e.t, ok)
+	arg, _, _ = strings.Cut(arg, "\n")
+	return arg
+}
+
+// A new upload replaces a mod in the list, and is not downloaded yet. After a crash, systemd starts the server with
+// what it had.
+func TestAnApplyBeforeTheDownloadOfAMod(t *testing.T) {
+	const id = 1559212036
+	e := newJobEnv(t, t.TempDir())
+	mods := func(old, now string) {
+		b, err := os.ReadFile(e.yaml())
+		require.NoError(t, err)
+		require.Contains(t, string(b), old)
+		writeFile(t, e.yaml(), strings.Replace(string(b), old, now, 1))
+	}
+	render := func(args ...string) (string, error) {
+		return runCmd(t, append([]string{"instance", "render", "x", "--config", e.cfgPath}, args...)...)
+	}
+	keys := func() []string {
+		m, err := filepath.Glob(filepath.Join(e.data, "instances", "x", "runtime", "keys", "*mod.bikey"))
+		require.NoError(t, err)
+		for i := range m {
+			m[i] = filepath.Base(m[i])
+		}
+		return m
+	}
+	mods("{local: tools, server: true}", "{local: tools, debug_client: true}")
+	writeFile(t, filepath.Join(product.LocalModStore(e.cfg.Paths.Cache, "tools").Root, "g1", "keys", "oldmod.bikey"), "k")
+	e.apply()
+	before, gens := e.unit(), e.startArg()
+	out, err := render("--generations", gens)
+	require.NoError(t, err, out)
+	require.Equal(t, []string{"oldmod.bikey"}, keys())
+
+	mods("{local: tools, debug_client: true}", "{id: 1559212036}")
+	writeFile(t, filepath.Join(e.data, "site", "integrations", "mods", "1559212036", "integration.yaml"),
+		"mod: 1559212036\nname: new\nfiles:\n  types.xml: {source: mod, path: types.xml}\n")
+	out, err = runCmd(t, "units", "sync", "--result", filepath.Join(e.cfg.Paths.DB, "apply.json"), "--config", e.cfgPath)
+	require.NoError(t, err, out)
+	r := e.result()
+	assert.True(t, r.OK)
+	assert.NotContains(t, r.Output, "removed")
+	assert.Contains(t, r.Output, "instance x keeps the unit it has, a restart is not possible yet: mod 1559212036: not downloaded")
+	assert.Equal(t, before, e.unit())
+
+	out, err = render("--generations", gens)
+	require.NoError(t, err, "the step of the unit before the start: %s", out)
+	assert.Equal(t, []string{"oldmod.bikey"}, keys(), "it loads the old mod, so the players need the key")
+	running, ok := units.Running(e.inst())
+	require.True(t, ok)
+	assert.Equal(t, map[string]string{"@tools": "g1"}, running.Mods)
+	_, err = render()
+	require.ErrorContains(t, err, "the mod is not downloaded", "by hand it is about the list")
+
+	s := product.ModStore(e.cfg.Paths.Cache, 221100, id)
+	dir, err := s.NewGeneration("m1")
+	require.NoError(t, err)
+	writeFile(t, filepath.Join(dir, "addons", "a.pbo"), "m1")
+	writeFile(t, filepath.Join(dir, "keys", "newmod.bikey"), "k")
+	writeFile(t, filepath.Join(dir, "types.xml"), "<types>\n</types>\n")
+	require.NoError(t, s.SetCurrent("m1"))
+	e.apply()
+	assert.Contains(t, e.unit(), "m1")
+	out, err = render("--generations", e.startArg())
+	require.NoError(t, err, out)
+	assert.Equal(t, []string{"newmod.bikey"}, keys())
+}
+
+// The same with another product: its build is not installed yet, and the server starts with the old one.
+func TestAnApplyBeforeTheDownloadOfABuild(t *testing.T) {
+	e := newJobEnv(t, t.TempDir())
+	key := filepath.Join(e.inst().Product.Dir, "keys", "dayz.bikey")
+	writeFile(t, key, "k")
+	arg := e.startArg()
+	out, err := runCmd(t, "instance", "render", "x", "--config", e.cfgPath, "--generations", arg)
+	require.NoError(t, err, out)
+	before := e.unit()
+	b, err := os.ReadFile(e.yaml())
+	require.NoError(t, err)
+	writeFile(t, e.yaml(), strings.Replace(string(b), "dayz-stable", "dayz-experimental", 1))
+	out, err = runCmd(t, "units", "sync", "--config", e.cfgPath)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "instance x keeps the unit it has")
+	assert.Equal(t, before, e.unit())
+	out, err = runCmd(t, "instance", "render", "x", "--config", e.cfgPath, "--generations", arg)
+	require.NoError(t, err, out)
+	assert.FileExists(t, filepath.Join(e.data, "instances", "x", "runtime", "keys", "dayz.bikey"))
 }

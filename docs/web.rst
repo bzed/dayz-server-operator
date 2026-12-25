@@ -471,7 +471,8 @@ the error you see depends on your role (see :ref:`config-routes`).
 
 **Apply** needs the ``admin`` role on every instance (``*``). It does the same as ``dzo units sync`` on the host: it
 writes the units and the timers, and ``dzo serve`` reads the configuration again. It does not restart a server. You
-cannot apply a configuration that has an error. If an apply fails, the notice shows its output (see
+cannot apply a configuration that has an error. A server with a mod that is not downloaded yet keeps its old mod list
+until you run ``dzo mod update <name>`` and restart it (see :doc:`mods-and-updates`). If an apply fails, the notice shows its output (see
 :ref:`config-routes`). The notice refreshes itself and goes away when nothing is left to apply.
 
 Pages

@@ -644,9 +644,10 @@ and apply it.
    * - ``last``
      - what came of the last ``POST /config/apply``: ``time``, ``ok``, ``output`` (the last 16 KiB) and ``actor``. ``ok`` is
        ``true`` only if each step worked: the write of the units, ``daemon-reload``, ``enable``, ``disable`` and the reload of
-       ``dzo serve``. An update that waits and a server that is not deployed are not errors. ``ok`` is ``false`` also when the
-       unit did not start, when a signal or the time limit of five minutes ended it, and when it ended without a result.
-       ``output`` has the reason. An apply on the command line is not here
+       ``dzo serve``. An update that waits is not an error, and a mod that is not downloaded yet is not one either:
+       the server keeps the unit that it has, or gets none if it is new, and ``output`` has a warning. ``ok`` is
+       ``false`` also when the unit did not start, when a signal or the time limit of five minutes ended it, and when it
+       ended without a result. ``output`` has the reason. An apply on the command line is not here
    * - ``announce``
      - the countdown in ``defaults.restarts.announce`` of ``site.yaml``, for a form that stops all servers
 

@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -97,12 +98,14 @@ func newInstanceRenderCmd() *cobra.Command {
 				return startFailure(cmd, "render", args[0], err)
 			}
 			var starts units.Gens
+			var oldKeys bool
 			if generations != "" {
 				if starts, err = resolve.ParseGens(generations); err != nil {
 					return startFailure(cmd, "render", args[0], err)
 				}
+				oldKeys = asStarted(inst, starts)
 			}
-			err = renderInstance(cmd, cfg, inst, dryRun, updatePristine)
+			err = renderStart(cmd, cfg, inst, dryRun, updatePristine, oldKeys)
 			if err == nil && generations != "" && !dryRun { // last: a failed render starts nothing
 				err = units.RecordRunning(inst, starts)
 			}
@@ -117,15 +120,40 @@ func newInstanceRenderCmd() *cobra.Command {
 	return cmd
 }
 
+// asStarted takes the mods out of inst that are not downloaded and that the server which starts does not load: its
+// unit is older than the mod list. oldKeys reports whether it loads a mod that is not in the list any more. Where
+// that one is installed is not known, but its keys are among those of the last start.
+func asStarted(inst *resolve.Instance, starts units.Gens) (oldKeys bool) {
+	listed := map[string]bool{}
+	for _, m := range inst.Mods {
+		listed[m.Name] = true
+	}
+	oldKeys = inst.Product.Dir == "" // the build of the unit is that of another product
+	for name := range starts.Mods {
+		oldKeys = oldKeys || !listed[name]
+	}
+	inst.Mods = slices.DeleteFunc(inst.Mods, func(m resolve.Mod) bool {
+		_, loads := starts.Mods[m.Name]
+		return m.Dir == "" && !loads
+	})
+	return oldKeys
+}
+
 // renderInstance is what `dzo instance render` does: everything the start needs besides the
 // container, with the live mission updated in place. dryRun prints the plan and writes nothing.
 func renderInstance(cmd *cobra.Command, cfg *config.Config, inst *resolve.Instance, dryRun, updatePristine bool) error {
+	return renderStart(cmd, cfg, inst, dryRun, updatePristine, false)
+}
+
+// renderStart is renderInstance. With oldKeys, the keys of the last start stay beside those of the mod list.
+func renderStart(cmd *cobra.Command, cfg *config.Config, inst *resolve.Instance, dryRun, updatePristine, oldKeys bool) error {
 	// Everything that can be wrong with the rest of the start is found
 	// before the live mission is touched (§C5 F3), dry run included.
 	rf, err := prepareRunfiles(cfg, inst)
 	if err != nil {
 		return err
 	}
+	rf.KeepKeys = oldKeys
 	if err := checkModsUsable(inst); err != nil {
 		return err
 	}
