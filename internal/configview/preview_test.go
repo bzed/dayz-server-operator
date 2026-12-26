@@ -676,20 +676,20 @@ func TestHostileValuesOfARequest(t *testing.T) {
 		h.head() + "\n", h.head()[:39] + ";",
 	} {
 		_, err := h.views.Preview(t.Context(), api.SaveBody{Base: base, Edits: []configedit.Edit{off}})
-		assert.ErrorContains(t, err, "is not a commit id", base)
+		require.ErrorContains(t, err, "is not a commit id", base)
 	}
 	assert.NoFileExists(t, written)
 
 	for _, name := range []string{"../../../etc", "..", "/etc", "a/../../b", "-v", "a\nproduct: x", "a b", ""} {
 		add := configedit.Edit{Instance: "alpha", Action: configedit.ModAdd, Mod: name, Local: true, Server: true}
 		_, err := h.views.Preview(t.Context(), api.SaveBody{Base: h.head(), Edits: []configedit.Edit{add}})
-		assert.Error(t, err, "%q", name)
+		require.Error(t, err, "%q", name)
 	}
 	for _, name := range []string{"../alpha", "..", "/etc", "alpha/../beta", ""} {
 		away := off
 		away.Instance = name
 		_, err := h.views.Preview(t.Context(), api.SaveBody{Base: h.head(), Edits: []configedit.Edit{away}})
-		assert.Error(t, err, "%q", name)
+		require.Error(t, err, "%q", name)
 	}
 
 	// The text of a countdown cannot write another key.
@@ -697,5 +697,5 @@ func TestHostileValuesOfARequest(t *testing.T) {
 	require.NoError(t, err)
 	_, err = h.views.Preview(t.Context(), api.SaveBody{Base: h.head(), Edits: []configedit.Edit{
 		{Instance: "alpha", Action: configedit.Set, Setting: "restarts.announce.text", Value: text}}})
-	assert.ErrorContains(t, err, "a control character or a line break")
+	require.ErrorContains(t, err, "a control character or a line break")
 }
