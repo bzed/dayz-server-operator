@@ -344,7 +344,7 @@ func moveEdit(path string, file []byte, mod, other string, after bool) (configed
 	if err != nil {
 		return configedit.Edit{}, err
 	}
-	// Which entry comes last moves into the place of the other one, one place lower.
+	// Without the moved entry, everything behind it is one place lower.
 	place := to
 	if to > from {
 		place--

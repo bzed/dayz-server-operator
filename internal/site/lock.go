@@ -21,7 +21,7 @@ const (
 
 // Lock takes the lock of the site checkout: one dzo at a time changes the files of the site or
 // moves the checkout on the branch, so that an edit during the download of a save job is seen
-// before that job pushes. It is not reentrant. A caller that only reads takes it not.
+// before that job pushes. It is not reentrant. A caller that only reads does not take it.
 func Lock(ctx context.Context, dbDir string) (unlock func(), err error) {
 	path := filepath.Join(dbDir, "site.lock")
 	if err := os.MkdirAll(dbDir, 0o750); err != nil {
