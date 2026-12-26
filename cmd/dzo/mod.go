@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -33,8 +32,8 @@ var steamDetails = (&product.FileDetailsClient{}).GetFileDetails
 type installFlags struct {
 	config, steamcmd string
 	ignoreCompat     bool
-	// loginTested is set once steamcmd used the cached Steam session.
-	loginTested bool
+	// login is the last login of steamcmd with the cached Steam session; nil before the first one.
+	login *steam.Result
 }
 
 func (f *installFlags) add(cmd *cobra.Command) {
@@ -53,7 +52,7 @@ func (f *installFlags) installer(cmd *cobra.Command, cfg *config.Config) (*produ
 	return &product.Installer{
 		CacheRoot: cfg.Paths.Cache, Command: f.steamcmd, Account: cfg.Steam.Account, Details: steamDetails,
 		OnLogin: func(r steam.Result) {
-			f.loginTested = true
+			f.login = &r
 			err := editSteamStatus(cfg, func(s *steam.Status) { s.Record(cfg.Steam.Account, r, time.Now()) })
 			if err != nil {
 				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: the result of the Steam login is not recorded: %v\n", err)
@@ -64,16 +63,7 @@ func (f *installFlags) installer(cmd *cobra.Command, cfg *config.Config) (*produ
 
 // editSteamStatus changes the recorded state of the Steam login.
 func editSteamStatus(cfg *config.Config, edit func(*steam.Status)) error {
-	path := steamStatusPath(cfg)
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	st, err := steam.LoadStatus(path)
-	if err != nil {
-		return err
-	}
-	edit(&st)
-	return st.Save(path)
+	return steam.UpdateStatus(steamStatusPath(cfg), edit)
 }
 
 // modSet is the mods to act on: workshop ids per workshop app, and local mods.

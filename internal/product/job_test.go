@@ -7,10 +7,12 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/bzed/dayz-server-operator/internal/config"
 	"github.com/bzed/dayz-server-operator/internal/steam"
 )
 
@@ -250,21 +252,90 @@ func TestARateLimitNeedsNoNewLogin(t *testing.T) {
 }
 
 func TestALoginThatExpiresDuringTheJobIsReported(t *testing.T) {
+	for output, want := range map[string]steam.FailureReason{
+		"FAILED (Invalid Password)": steam.FailureInvalidPassword,
+		"Logging in user 'bob' to Steam Public...FAILED (Account Logon Denied)": steam.FailureAccountLogonDenied,
+		"FAILED (Two-factor code mismatch)":                                     steam.FailureGuardCodeMismatch,
+		"Cached credentials not found.\n\npassword: ":                           steam.FailureLoginPrompt,
+	} {
+		t.Run(output, func(t *testing.T) {
+			seen, app, mods := expireDuringTheJob(t, output)
+			assert.True(t, app.AuthRequired)
+			assert.True(t, mods.AuthRequired)
+			require.Len(t, seen, 4)
+			for _, i := range []int{1, 3} {
+				assert.False(t, seen[i].Success)
+				assert.Equal(t, want, seen[i].Reason)
+			}
+		})
+	}
+}
+
+func TestAFailedDownloadIsNoRefusedLogin(t *testing.T) {
+	for _, output := range []string{
+		"FAILED (Rate Limit Exceeded)",
+		"ERROR! Download item 1 failed (Access Denied).",
+		"ERROR! Failed to install app '1' (No subscription)",
+	} {
+		t.Run(output, func(t *testing.T) {
+			seen, app, mods := expireDuringTheJob(t, output)
+			assert.False(t, app.AuthRequired)
+			assert.False(t, mods.AuthRequired)
+			assert.Len(t, seen, 2, "only the two logins before the jobs")
+		})
+	}
+}
+
+// expireDuringTheJob runs both jobs with a login that works, then steamcmd prints output in the job itself.
+func expireDuringTheJob(t *testing.T, output string) (seen []steam.Result, app, mods JobResult) {
+	t.Helper()
+	text := filepath.Join(t.TempDir(), "output")
+	require.NoError(t, os.WriteFile(text, []byte(output), 0o600))
 	script := writeFakeSteamcmdNoLogin(t, `
 case "$*" in
-  *app_update*|*workshop_download_item*) echo "FAILED (Invalid Password)" ;;
+  *app_update*|*workshop_download_item*) cat "`+text+`" ;;
   *) echo "Waiting for user info...OK" ;;
 esac
 `)
-	var seen []steam.Result
 	see := func(r steam.Result) { seen = append(seen, r) }
-	_, err := RunAppUpdate(t.Context(), AppUpdateOptions{Command: script, Account: "bob", AppID: 1, InstallDir: t.TempDir(), OnLogin: see})
+	app, err := RunAppUpdate(t.Context(), AppUpdateOptions{Command: script, Account: "bob", AppID: 1, InstallDir: t.TempDir(), OnLogin: see})
 	require.NoError(t, err)
-	_, err = RunWorkshopDownload(t.Context(), WorkshopDownloadOptions{Command: script, Account: "bob", WorkshopAppID: 1, ItemIDs: []uint64{1}, OnLogin: see})
+	mods, err = RunWorkshopDownload(t.Context(), WorkshopDownloadOptions{Command: script, Account: "bob", WorkshopAppID: 1, ItemIDs: []uint64{1}, OnLogin: see})
 	require.NoError(t, err)
-	require.Len(t, seen, 4)
-	for _, i := range []int{1, 3} {
-		assert.False(t, seen[i].Success)
-		assert.Equal(t, steam.FailureInvalidPassword, seen[i].Reason)
+	return seen, app, mods
+}
+
+func TestTheLoginCheckDoesNotWaitForAnotherJob(t *testing.T) {
+	in := &Installer{CacheRoot: t.TempDir(), Command: writeFakeSteamcmd(t, ""), Account: "bob"}
+	unlock, err := in.lockSteam()
+	require.NoError(t, err)
+	done := make(chan error, 1)
+	go func() { done <- in.CheckLogin(t.Context()) }()
+	require.Eventually(t, func() bool { return len(done) > 0 }, 10*time.Second, 10*time.Millisecond, "CheckLogin waits for the other job")
+	require.ErrorIs(t, <-done, ErrSteamBusy)
+	unlock()
+	require.NoError(t, in.CheckLogin(t.Context()))
+}
+
+func TestALoginReportsWhenItStarted(t *testing.T) {
+	before := time.Now()
+	seen, _, _ := expireDuringTheJob(t, "FAILED (Invalid Password)")
+	last := before
+	for _, r := range seen {
+		assert.False(t, r.Started.Before(last), "%v", r)
+		last = r.Started
 	}
+}
+
+func TestJobsNeedTheirDirectory(t *testing.T) {
+	in := &Installer{CacheRoot: "/dev/null", Command: writeFakeSteamcmd(t, ""), Account: "bob"}
+	require.Error(t, in.CheckLogin(t.Context()))
+	_, err := in.InstallProduct(t.Context(), "x", config.Product{AppID: 1}, false)
+	require.Error(t, err)
+
+	in.CacheRoot = t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(in.CacheRoot, "steamcmd", ".lock"), 0o750))
+	err = in.CheckLogin(t.Context())
+	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrSteamBusy)
 }

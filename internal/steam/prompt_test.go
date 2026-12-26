@@ -111,3 +111,24 @@ func TestPromptKindString(t *testing.T) {
 		assert.Equal(t, want, got)
 	}
 }
+
+func TestLoginRefusal(t *testing.T) {
+	for log, want := range map[string]FailureReason{
+		"Logging in user 'bob' to Steam Public...FAILED (Invalid Password)\n":     FailureInvalidPassword,
+		"Logging in user 'bob' to Steam Public...\x1b[0mERROR (Invalid Password)": FailureInvalidPassword,
+		"FAILED (Account Logon Denied)":                                           FailureAccountLogonDenied,
+		"FAILED (Two-factor code mismatch)":                                       FailureGuardCodeMismatch,
+		"Cached credentials not found.\n":                                         FailureLoginPrompt,
+		"Loading Steam API...OK\n\npassword: ":                                    FailureLoginPrompt,
+		"Two-factor code:FAILED (Invalid Password)":                               FailureLoginPrompt,
+
+		"": "",
+		"Waiting for user info...OK\nSuccess. Downloaded item 1 to /x": "",
+		"FAILED (Rate Limit Exceeded)":                                 "",
+		"ERROR! Download item 1 failed (Access Denied).":               "",
+		"ERROR! Failed to install app '1' (No subscription)":           "",
+		"Password check for AppId 1 : Invalid Password":                "", // of a beta branch
+	} {
+		assert.Equal(t, want, LoginRefusal(log), "%q", log)
+	}
+}

@@ -33,6 +33,7 @@ type Prompter interface {
 type Result struct {
 	Success bool
 	Reason  FailureReason // set only when !Success
+	Started time.Time     // when steamcmd was started; zero if unknown
 	Log     string        // scrubbed transcript (passwords/codes redacted), safe to store or print
 }
 
@@ -112,6 +113,7 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	// waitBounded below rely on to kill steamcmd's whole process tree, not
 	// just the direct child (see internal/hooks for why that distinction
 	// matters). No separate Setpgid is needed or wanted alongside Setsid.
+	started := time.Now()
 	ptmx, err := pty.Start(cmd)
 	if err != nil {
 		return Result{}, fmt.Errorf("steam: start %s: %w", command, err)
@@ -120,6 +122,7 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 
 	d := &driver{ptmx: ptmx, prompter: opts.Prompter, account: opts.Account, poll: pollInterval}
 	result, runErr := d.loop(ctx)
+	result.Started = started
 
 	waitErr := waitBounded(cmd)
 	if runErr != nil {

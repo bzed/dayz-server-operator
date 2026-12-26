@@ -268,6 +268,9 @@ dzo never retries a failed password or code automatically, so it cannot lock
 the account. The update check also tests the session when no mod has an update,
 so an expired login is noticed before an update needs it. It does this when the
 ``check_interval`` of a server is due and a server that is due has a workshop mod.
+It also tests the session when the lookup of the mod versions fails. If another
+steamcmd job runs, for example a long ``dzo product update``, the check does not
+wait to test the session: that job tests it at its start.
 
 Every command that runs steamcmd records the result of its login: the update
 check, ``dzo product install``, ``dzo product update``, ``dzo mod add``,
@@ -275,7 +278,8 @@ check, ``dzo product install``, ``dzo product update``, ``dzo mod add``,
 of them, the update check pauses too. If the login works in one of them, the
 pause ends. ``dzo steam status`` shows since when a login is required and why.
 The reason ``login_prompt`` means that steamcmd asked for the password: it has no
-valid session. A rate limit does not ask for a new login. If steamcmd fails to log
+valid session. Steam can also refuse the session in the download itself, after a
+first login that worked: dzo records this too. A rate limit does not ask for a new login. If steamcmd fails to log
 in for a download and dzo does not know the reason, the update check pauses to be
 safe.
 

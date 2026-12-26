@@ -193,6 +193,21 @@ func TestCopyGenerationMissingSource(t *testing.T) {
 	require.Error(t, err, "expected an error for a missing source directory")
 }
 
+func TestTryFlock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lock")
+	unlock, err := TryFlock(path)
+	require.NoError(t, err)
+	_, err = TryFlock(path)
+	require.ErrorIs(t, err, ErrLocked)
+	unlock()
+	unlock, err = TryFlock(path)
+	require.NoError(t, err)
+	unlock()
+	_, err = TryFlock(filepath.Join(t.TempDir(), "no", "such", "dir", "lock"))
+	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrLocked)
+}
+
 func TestFlock(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "lock")
 	unlock, err := Flock(path)
