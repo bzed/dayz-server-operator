@@ -906,7 +906,7 @@ func timesOf(view api.ConfigView, what map[string]api.ConfigSetting, ctl, site b
 			block.Own = block.Own || len(is.Own) > 0
 			if is.Field.Kind == configedit.KindMinutes {
 				if problem := problemOf(is); problem != "" && block.Problem == "" {
-					block.Problem = strings.TrimPrefix(problem, p+" ")
+					block.Problem = problem
 				}
 			}
 		}
@@ -988,9 +988,8 @@ func blockOf(was, is api.ConfigSetting, ctl, site bool) setBlock {
 	b.Rest = valueWords(is.Field, def, sourceOf(is.DefaultFrom))
 	if len(is.Own) > 0 {
 		b.Use, b.Own = "own", true
-		lines, problem := configedit.Texts(is.Field, is.Own)
-		// The label of the line is right there: the sentence needs no path.
-		b.Problem = strings.TrimPrefix(problem, is.Field.Path+" ")
+		lines, _ := configedit.Texts(is.Field, is.Own)
+		b.Problem = problemOf(is)
 		b.Val = valueWords(is.Field, lines, "own value")
 		b.Lines, b.Line = linesOfField(is.Field, lines, settingName(is.Field.Path))
 	} else {
@@ -1037,11 +1036,16 @@ func textsOf(s api.ConfigSetting) []string {
 
 // problemOf is why the value of a setting is no value of its kind.
 func problemOf(s api.ConfigSetting) string {
-	_, problem := configedit.Texts(s.Field, s.Own)
-	if problem == "" && len(s.Own) == 0 {
-		_, problem = configedit.Texts(s.Field, s.Default)
+	raw := s.Own
+	if len(raw) == 0 {
+		raw = s.Default
 	}
-	return problem
+	_, problem := configedit.Texts(s.Field, raw)
+	if problem == "" {
+		return ""
+	}
+	// The label of the line is right there: the sentence needs the value and no path.
+	return string(raw) + strings.TrimPrefix(problem, s.Field.Path)
 }
 
 // firstOf is the value of the one field of a setting.
@@ -1363,6 +1367,15 @@ func editOfSetting(form url.Values, f configedit.Field, was renderedSetting, now
 		// A list that a person emptied is "No quiet hours".
 		return quietOffOf(f, was, now, instance), nil
 	}
+	if !isList(f) && len(nonEmpty(texts)) == 0 {
+		// A radio and a number field show nothing for a value that is none of theirs: nobody changed it.
+		if _, problem := configedit.Texts(f, was.Own); problem != "" {
+			return nil, nil
+		}
+		if f.Kind == configedit.KindPolicy {
+			return nil, settingError(f.Path, "pick one of the rules")
+		}
+	}
 	value, err := configedit.FromTexts(f, texts)
 	if err != nil {
 		// A value that the file holds and that its kind does not take goes away as it came in.
@@ -1398,6 +1411,11 @@ func quietOffOf(f configedit.Field, was renderedSetting, now api.ConfigSetting, 
 		return &configedit.Edit{Instance: instance, Action: configedit.Set, Setting: f.Path, Value: json.RawMessage("[]")}
 	}
 	return nil
+}
+
+// isList says whether a setting has one field per entry.
+func isList(f configedit.Field) bool {
+	return f.Kind == configedit.KindTimes || f.Kind == configedit.KindRanges
 }
 
 // nonEmpty is the entries of a list field: the empty fields of a form are no entry.

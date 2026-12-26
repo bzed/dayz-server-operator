@@ -825,3 +825,12 @@ updates:
 	b.run(t, chromedp.Evaluate(`document.querySelector('`+box+`').click()`, nil))
 	assert.True(t, b.barHidden(), "the box is as the file says it")
 }
+
+// Neither does a page with values that dzo cannot read: a radio and a number field show nothing for them.
+func TestE2ESettingsAnUnreadableValueIsNoChange(t *testing.T) {
+	t.Parallel()
+	_, _, b := settingsE2E(t, timePage(map[string]string{"updates.policy": `"sometimes"`, "updates.restart_minute": `"soon"`}, nil))
+	assert.True(t, b.barHidden(), "nobody touched the page, and it says %q", b.textOf(".setcount"))
+	b.run(t, chromedp.Evaluate(`document.querySelector('input[name="set.updates.policy"][value=notify]').click()`, nil))
+	assert.Equal(t, "1 change, not saved", b.textOf(".setcount"))
+}

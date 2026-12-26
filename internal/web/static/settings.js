@@ -698,11 +698,20 @@
     return {use: unit.getAttribute('data-was-use') || '', values: vals.map(function (v) { return String(v).trim(); })};
   }
 
+  // showsNothing says whether the fields cannot show the value of the file: no radio stands for it, or it is no
+  // number. Nobody can have changed it then.
+  function showsNothing(unit) {
+    var fields = fieldsOf(unit);
+    return fields.length > 0 && fields.every(function (i) {
+      return i.type === 'radio' ? !i.checked : i.type === 'number' && i.value === '' && isNaN(i.defaultValue);
+    });
+  }
+
   // unitChanged says whether one unit differs from what the page showed: its way, or its value.
   function unitChanged(unit) {
     var was = wasOf(unit), use = useOf(unit);
     if (use !== was.use) { return true; }
-    if (use !== 'own') { return false; }
+    if (use !== 'own' || showsNothing(unit)) { return false; }
     return values(unit).join('\u0000') !== was.values.join('\u0000');
   }
 

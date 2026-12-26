@@ -868,11 +868,37 @@ func TestSettingsShowsAValueThatNoKindCanRead(t *testing.T) {
 	assert.Contains(t, body, `name="set.updates.check_interval" value="banana"`)
 	part := setIn(body, "updates.check_interval")
 	assert.Contains(t, part, `aria-invalid="true"`)
-	assert.Contains(t, strip(part), "is not a duration")
+	assert.Contains(t, html.UnescapeString(strip(part)), `"banana" is not a duration. It stays`)
 	assert.Contains(t, part, "aria-describedby=")
 	// The page is not refused over it, and the advanced settings are open for it.
 	require.Contains(t, body, `<details class="setgroup setmore" open>`)
 	assert.Contains(t, body, `data-path="updates.max_delay"`)
+}
+
+// A radio or a number field cannot hold a value of the file that is none of its kind: the form sends nothing
+// for it. The value of the file stays then, and a save of another setting does not write over it.
+func TestAnUnreadableValueOfTheFileStays(t *testing.T) {
+	view := timePage(map[string]string{
+		"updates.policy": `"sometimes"`, "updates.restart_minute": `99`, "updates.max_delay": `"12h"`,
+	}, nil)
+	form := url.Values{"settings": {stateOf(view)},
+		"use.updates.policy":         {"own"},
+		"use.updates.restart_minute": {"own"}, "set.updates.restart_minute": {""},
+		"use.updates.max_delay": {"own"}, "set.updates.max_delay": {"6h"}}
+	edits, err := settingEdits(form, view, "alpha")
+	require.NoError(t, err)
+	require.Len(t, edits, 1, "%+v", edits)
+	assert.Equal(t, "updates.max_delay", edits[0].Setting)
+
+	// A person who asks for a rule of their own and picks none is told so.
+	view = timePage(nil, nil)
+	_, err = settingEdits(url.Values{"settings": {stateOf(view)}, "use.updates.policy": {"own"}}, view, "alpha")
+	require.ErrorContains(t, err, "pick one of the rules")
+
+	e := newEnv(t, api.RoleAdmin)
+	e.settings(&papers{view: timePage(map[string]string{"updates.policy": `"sometimes"`}, nil)})
+	_, body, _ := e.get("/b/main/i/alpha/settings")
+	assert.Contains(t, html.UnescapeString(strip(setIn(body, "updates.policy"))), `"sometimes" is not a policy. It stays`)
 }
 
 // Every setting of configedit.Fields has its text, and the page has no text for another one.
