@@ -16,7 +16,7 @@
   <input type="hidden" name="commit" value="{{.Commit}}">
   <div class="shead">
     <h2>Mods</h2>
-    <div class="modtop"><span class="mute">{{.Count}}</span>
+    <div class="modtop">{{if .Rows}}<span class="mute modcount">{{.Count}}</span>{{else}}<span class="mute modcount"></span>{{end}}
       {{if .Ctl}}<button type="button" class="quiet" data-dialog="addmod"><i class="fa fa-plus" aria-hidden="true"></i>Add mod…</button>{{end}}</div>
   </div>
   {{if .OnlyAdmin}}<p class="mute">Only an admin of all servers can change this list.</p>{{end}}
@@ -35,9 +35,9 @@
 {{define "modrow"}}<li class="mod{{if .On}} on{{else}} off{{end}}" data-was="{{.Field}}" data-key="{{.Key}}">
   {{if .Ctl}}<span class="grip" aria-hidden="true"><i class="fa fa-bars"></i></span>{{end}}
   <span class="place">{{if .On}}{{.Place}}{{end}}</span>
-  <span class="mname"><span class="title">{{if .ShowName}}{{.Name}}{{end}}</span>{{with .Running}} <span class="run">{{.}}</span>{{end}}</span>
+  <span class="mname"><span class="title">{{.Name}}</span>{{with .Running}} <span class="run">{{.}}</span>{{end}}</span>
   <span class="cmds">
-    {{if .Link}}<a class="wid" href="{{.Link}}" target="_blank" rel="noopener noreferrer" aria-label="{{.Name}} in the workshop, opens in a new tab">{{.ID}}</a>
+    {{if .Link}}<a class="wid" href="{{.Link}}" target="_blank" rel="noopener noreferrer" aria-label="{{.Name}} in the workshop, opens in a new tab">{{if .ShowName}}{{.ID}}{{else}}workshop{{end}}</a>
     {{else}}<span class="widrepos mute">in the repository</span>{{end}}
     {{with .Words}}<span class="words mute">{{.}}</span>{{end}}
     {{if .Ctl}}{{template "rowctl" .}}{{end}}
@@ -61,7 +61,7 @@
     <p id="add-err" class="flash err" role="alert" hidden></p>
     <div class="btns"><button>Look up</button><button type="button" class="quiet" data-dialog-close>Cancel</button></div>
   </form>
-  <div class="found"></div>
+  <div class="found" aria-live="polite"></div>
   {{if .Locals}}<form class="localadd" data-local>
     <h3>Or from the repository</h3>
     <label>Mod<select name="local">{{range .Locals}}<option value="{{.}}">{{.}}</option>{{end}}</select></label>
@@ -74,9 +74,9 @@
 {{define "modpart"}}<div class="item" data-id="{{.ID}}" data-title="{{.Title}}">
   {{if .Title}}<p class="ititle">{{.Title}}</p>{{end}}
   <p class="mute">{{with .Size}}{{.}} {{end}}{{with .Updated}}updated {{.}}{{end}}</p>
-  {{if not .Listed}}<p class="flash open">Steam does not list this item. It can be hidden, or the ID is wrong. You can add it all the same.</p>
-  <label>Name<input name="title" autocomplete="off" maxlength="80"></label>{{end}}
+  {{if not .Listed}}<p class="flash open">Steam does not list this item. It can be hidden, or the ID is wrong. You can add it all the same.</p>{{end}}
   <form data-add>
+    {{if not .Listed}}<label>Name<input name="title" autocomplete="off" maxlength="80"></label>{{end}}
     <label class="check"><input type="radio" name="server" value="0" checked>Players need it too</label>
     <label class="check"><input type="radio" name="server" value="1">Server only</label>
     <p class="hint mute">Players do not download it. Only for mods that say so.</p>

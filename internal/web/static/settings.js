@@ -110,14 +110,15 @@
     return n + order.length - kept(order);
   }
 
-  // draw writes what follows from the form: the places in the load order count again, the switches show their
+  // draw writes what follows from the form: how many mods are on and off, the places in the load order count again, the switches show their
   // state, the ends of the list have their button disabled, and the bar says how many changes wait.
   function draw() {
-    var place = 0;
+    var place = 0, off = 0;
     rows().forEach(function (row) {
       var st = state(row), going = row.classList.contains('going'), before = was(row);
       var at = row.querySelector('.place');
       if (at) { at.textContent = st.on && !going ? String(++place) : ''; }
+      if (!st.on && !going) { off++; }
       row.classList.toggle('on', st.on && !going);
       row.classList.toggle('off', !st.on && !going);
       row.classList.toggle('changed', going || !before || before.on !== st.on);
@@ -131,6 +132,8 @@
       if (up) { up.disabled = i === 0; }
       if (down) { down.disabled = i === move.length - 1; }
     });
+    var total = form.querySelector('.modcount');
+    if (total && list) { total.textContent = place + ' on' + (off ? ', ' + off + ' off' : ''); }
     var n = changes();
     if (bar) { bar.hidden = n === 0; }
     if (count) { count.textContent = n === 1 ? '1 change, not saved' : n + ' changes, not saved'; }
@@ -247,16 +250,43 @@
     return window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   }
 
-  // over is the row under this height of the window, without the row that follows the pointer: that one lies over
-  // its neighbours while it is dragged.
-  function over(y) {
-    var out = null;
-    rows().forEach(function (r) {
-      if (drag && r === drag.row) { return; }
+  // place puts the row where the pointer is: before or after the row at this height, and at the end of the list
+  // when the pointer is above or below all of them. A row that is going to be removed is passed over.
+  function place(y) {
+    var row = drag.row, before = null, found = false;
+    var others = moving().filter(function (r) { return r !== row; });
+    others.some(function (r, i) {
       var b = r.getBoundingClientRect();
-      if (y >= b.top && y <= b.bottom) { out = r; }
+      if (y < b.top && i > 0) { return true; } // a row that is going, or the own place
+      if (y > b.bottom && i < others.length - 1) { return false; }
+      found = true;
+      before = y > b.top + b.height / 2 ? r.nextElementSibling : r;
+      return true;
     });
-    return out;
+    if (!found || before === row || before === row.nextElementSibling) { return; }
+    var top = row.getBoundingClientRect().top;
+    list.insertBefore(row, before);
+    // the row stays under the pointer: what the move did to it is no part of the way of the hand
+    drag.y += row.getBoundingClientRect().top - top;
+    draw();
+  }
+
+  // follow is one frame of a drag. It runs without a move of the pointer too: a hand that rests at the edge of the
+  // window goes on scrolling.
+  var edge = 40, step = 12;
+  function follow() {
+    if (!drag) { return; }
+    var bottom = bar && !bar.hidden ? bar.getBoundingClientRect().top : window.innerHeight;
+    var by = drag.now < edge ? -step : drag.now > bottom - edge ? step : 0;
+    if (by && Math.abs(drag.now - drag.from) > 8) {
+      var from = window.scrollY;
+      window.scrollBy(0, by);
+      drag.y -= window.scrollY - from;
+    }
+    place(drag.now);
+    var dy = drag.now - drag.y;
+    drag.row.style.transform = dy && !motionless() ? 'translateY(' + dy + 'px)' : '';
+    window.requestAnimationFrame(follow);
   }
 
   function putBack() {
@@ -279,37 +309,22 @@
     var row = grip.closest('.mod');
     if (!row || row.classList.contains('going')) { return; }
     e.preventDefault();
-    drag = {row: row, grip: grip, at: row.nextElementSibling, y: e.clientY, id: e.pointerId};
+    drag = {row: row, at: row.nextElementSibling, y: e.clientY, from: e.clientY, now: e.clientY, id: e.pointerId};
     row.classList.add('dragging');
-    if (grip.setPointerCapture) { grip.setPointerCapture(e.pointerId); }
+    // the list takes the pointer, not the row: a row that is moved in the page would lose it, and the end of a
+    // drag outside of the list would be missed
+    list.setPointerCapture(e.pointerId);
+    window.requestAnimationFrame(follow);
   });
 
   form.addEventListener('pointermove', function (e) {
-    if (!list) { return; }
-    if (!drag || e.pointerId !== drag.id) { return; }
-    var row = drag.row, dy = e.clientY - drag.y;
-    if (e.clientY < 40) { window.scrollBy(0, -12); }
-    else if (e.clientY > window.innerHeight - 40) { window.scrollBy(0, 12); }
-    var under = over(e.clientY);
-    if (under && under !== row && !under.classList.contains('going')) {
-      var b = under.getBoundingClientRect();
-      var before = e.clientY > b.top + b.height / 2 ? under.nextSibling : under;
-      if (before !== row && row.nextSibling !== before) {
-        var top = row.getBoundingClientRect().top;
-        list.insertBefore(row, before);
-        // the row stays under the pointer: what the move did to it is no part of the finger's way
-        drag.y += row.getBoundingClientRect().top - top;
-        draw();
-      }
-    }
-    if (motionless()) { return; }
-    dy = e.clientY - drag.y;
-    row.style.transform = dy ? 'translateY(' + dy + 'px)' : '';
+    if (drag && e.pointerId === drag.id) { drag.now = e.clientY; }
   });
 
   form.addEventListener('pointerup', function (e) {
     if (!drag || e.pointerId !== drag.id) { return; }
     var row = drag.row;
+    place(e.clientY);
     endDrag();
     said(row);
   });
@@ -377,23 +392,30 @@
   function lookUp(id) {
     var n = ++looking;
     window.fetch('/b/' + backend + '/config/mods/' + encodeURIComponent(id), {headers: {'Accept': 'text/html'}})
-      .then(function (r) { return r.text().then(function (text) { return {ok: r.ok, text: text}; }); })
+      .then(function (r) {
+        // a session that is over leads to the login page, which is no answer about a mod
+        if (r.redirected) { return {ok: false, text: 'You are logged out. Log in again in another tab, then look the mod up again.'}; }
+        return r.text().then(function (text) { return {ok: r.ok, text: text}; });
+      })
       .then(function (answer) {
         // an answer of a dialog that was closed, or of a lookup that another one replaced, is dropped
         if (n !== looking || !dialog.open) { return; }
         if (!answer.ok) {
-          reason(answer.text.replace(/^The item cannot be read:\s*/, '').trim() || 'The item cannot be read.');
+          found.textContent = '';
+          reason(answer.text.trim() || 'The item cannot be read.');
           return;
         }
         var doc = new window.DOMParser().parseFromString(answer.text, 'text/html');
-        while (found.firstChild) { found.removeChild(found.firstChild); }
+        found.textContent = '';
         Array.prototype.forEach.call(doc.body.childNodes, function (node) {
           found.appendChild(document.importNode(node, true));
         });
         reason('');
       })
       .catch(function () {
-        if (n === looking && dialog.open) { reason('There was no answer, so the item cannot be read.'); }
+        if (n !== looking || !dialog.open) { return; }
+        found.textContent = '';
+        reason('There was no answer, so the item cannot be read.');
       });
   }
 
@@ -402,7 +424,7 @@
     if (!tpl) { return; }
     var row = document.importNode(tpl.content.firstElementChild, true);
     var name = m.title || m.mod;
-    row.querySelector('input[name=mod]').value = JSON.stringify({action: 'mod_add', mod: m.mod, local: m.local,
+    row.querySelector('input[name=mod]').value = JSON.stringify({mod: m.mod, local: m.local,
       server: m.server, title: m.title, on: true});
     row.setAttribute('data-key', m.mod);
     row.querySelector('.title').textContent = name;
@@ -441,7 +463,7 @@
       var open = e.target.closest ? e.target.closest('[data-dialog=addmod]') : null;
       if (!open) { return; }
       reason('');
-      if (found) { while (found.firstChild) { found.removeChild(found.firstChild); } }
+      found.textContent = '';
       var field = dialog.querySelector('input[name=q]');
       if (field) { field.value = ''; }
     });
@@ -458,6 +480,7 @@
         var row = rowOf(id);
         if (row) { showRow(row); return; }
         reason('');
+        found.textContent = 'Asking Steam…';
         lookUp(id);
         return;
       }

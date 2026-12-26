@@ -630,7 +630,11 @@ a.account { margin-left: auto; text-decoration: none; }
 .mods .words, .mods .widrepos { white-space: nowrap; font-size: .9rem; }
 .mods .words { margin-left: .2rem; }
 .mods .mv { display: inline-flex; }
-.mods .cmds button { margin: 0; padding: .2rem .45rem; min-height: 2rem; }
+/* The controls of a row are quiet: the names and the places are what the list is read for. */
+.mods .cmds button { margin: 0; padding: .2rem .5rem; min-height: 2rem; border-color: transparent; color: var(--muted); }
+.mods .cmds button:hover:not(:disabled), .mods .cmds button:focus-visible { border-color: var(--line); color: var(--ink); }
+.mods .cmds button:disabled { opacity: .3; }
+.mods .mv .fa, .mods .rm .fa { margin: 0; }
 .mods .check { gap: .35rem; min-height: 2rem; }
 .mods .rmw { margin-left: .4em; }
 /* A row that somebody changed has the edge that a row of the dashboard gets when it is off. */
@@ -645,9 +649,9 @@ a.account { margin-left: auto; text-decoration: none; }
 /* The grip is for the pointer; the buttons are for the keyboard. */
 .mods .grip { display: inline-flex; align-items: center; justify-content: center; width: 1.5rem; color: var(--muted); cursor: grab; touch-action: none; }
 .mods .grip:active { cursor: grabbing; }
-.mods .mod.dragging { background: var(--surface); box-shadow: 0 1px 6px rgb(0 0 0 / .25); }
-/* Without the script the list is read: it is the page's own state that the script shows. */
-.setform:not(.live) .mods .grip, .setform:not(.live) .mods .mv, .setform:not(.live) .mods .check, .setform:not(.live) .mods .rm { display: none; }
+.mods .mod.dragging { background: var(--surface); position: relative; z-index: 1; outline: 1px solid var(--ink); }
+/* Without the script the list is read. */
+.setform:not(.live) [data-dialog], .setform:not(.live) .mods .grip, .setform:not(.live) .mods .mv, .setform:not(.live) .mods .check, .setform:not(.live) .mods .rm { display: none; }
 .modtop { display: flex; align-items: center; gap: .4rem 1rem; }
 .empty { margin: .4rem 0 .8rem; }
 /* The bar with the number of changes: it stays where the page is scrolled to, and the last row keeps clear of it. */
@@ -655,7 +659,7 @@ a.account { margin-left: auto; text-decoration: none; }
   padding: .5rem .9rem; margin-top: .5rem; background: var(--surface); border-top: 1px solid var(--ink); }
 .setbar[hidden] { display: none; }
 .setbar button { margin: 0; }
-body:has(.setbar) { scroll-padding-bottom: 4.5rem; }
+html:has(.setbar:not([hidden])) { scroll-padding-bottom: 4.5rem; }
 /* The dialog that adds a mod: what the server answered about an item, above the choice. */
 #addmod:modal { width: 30rem; }
 #addmod .lookup label { display: grid; gap: .2rem; }
@@ -676,7 +680,4 @@ body:has(.setbar) { scroll-padding-bottom: 4.5rem; }
   .mods .grip { min-height: 2.5rem; }
   .mods .rmw { display: none; }
   .modtop button { min-height: 2.5rem; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .mods .mod.dragging { transition: none; }
 }

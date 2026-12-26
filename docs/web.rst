@@ -486,7 +486,7 @@ The mods of a server
 The tab **Settings** of a server shows its mods. It needs the role ``operator`` and above. To change the list you
 also need ``config.edit``: that is an admin on every instance (``*``). Everyone else reads the list, and one line
 says who can change it. The tab is not there when ``dzo serve`` is older than this page: such a serve has no routes
-for the settings, so another serve must be installed.
+for the settings, so update it.
 
 The heading says how many mods are on and how many are off, for example ``29 on, 7 off``. The number before a mod is
 its place in the load order of the server. Only a mod that is on has a place, and the places count again as rows move
@@ -503,7 +503,7 @@ or switch. A row shows:
 
    A change on this page is not saved by itself. The bar at the bottom of the window says how many changes wait,
    for example ``3 changes, not saved``. It goes away when nothing differs from the configuration any more, also when
-   you move a row and move it back; removed rows do not count in it and moves pass over them.
+   you move a row and move it back.
    **Discard** loads the page again and throws the changes away, without asking.
 
 How to change the list
@@ -533,8 +533,8 @@ page shows that row. What is no ID and no link to the workshop is refused at the
 Why the list cannot be changed
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-A box above the list says why nobody can change the list here. It is text of ``dzo serve``: the reason is in
-backquotes, so are files, commands and values. Solve the reason on the host of ``dzo serve``:
+A box above the list says why nobody can change the list here. Its text comes from ``dzo serve``, and it names the
+files, commits and commands. Solve the reason on the host of ``dzo serve``:
 
 .. list-table::
    :header-rows: 1
@@ -543,10 +543,11 @@ backquotes, so are files, commands and values. Solve the reason on the host of `
    * - Title of the box
      - What to do
    * - ``Editing is switched off``
-     - ``site.auto_push`` is ``false`` in ``config.yaml``. Set it to ``true`` and reload ``dzo serve``
-       (see :doc:`configuration`)
+     - ``site.auto_push`` is ``false`` in ``config.yaml``. Set it to ``true``, and load the
+       page again (see :doc:`configuration`)
    * - ``This installation has no site repository to save to``
      - ``site.remote`` is not set. A save has to push the commit somewhere, so set the remote of the site repository
+       and restart ``dzo serve``
    * - ``The site on the host has changes that are not in git``
      - The reason names the files. Commit them on the host, with ``dzo site commit --push`` or with git
    * - ``The site on the host has commits that are not pushed``

@@ -7,6 +7,8 @@ package web
 
 import (
 	"encoding/json"
+	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -88,6 +90,53 @@ func TestE2ESettingsDragsARow(t *testing.T) {
 	assert.Equal(t, []string{"0:1", "1:0", "2:1", "3:1"}, b.fields(), "the form has the places of the page")
 }
 
+// A drag ends where the pointer is released, also when that is above the list, and the list goes on working.
+func TestE2ESettingsDragsBeyondTheList(t *testing.T) {
+	t.Parallel()
+	_, _, b := settingsE2E(t, api.ConfigView{Commit: "9f2c41d", Editable: true, Mods: modsOf()})
+	b.drag(t, ".mods .mod:nth-child(3) .grip", [][2]float64{{0, -40}, {-30, -190}}, 10)
+	b.wantOrder(t, []string{"LivoniaWinterOverhaul", "More DayZ", "Early Winter or Late Fall", "Spawner Bubaku 1.30 fix"}, "above the list is its top")
+	require.Eventually(t, func() bool { return b.count(".mods .dragging") == 0 }, 10*time.Second, 20*time.Millisecond, "the drag is over")
+	assert.True(t, b.truth(`document.querySelector('.mods .mod').style.transform === ''`))
+	b.drag(t, ".mods .mod:nth-child(1) .grip", [][2]float64{{0, 40}, {30, 400}}, 10)
+	b.wantOrder(t, []string{"More DayZ", "Early Winter or Late Fall", "Spawner Bubaku 1.30 fix", "LivoniaWinterOverhaul"}, "below the list is its end")
+
+	// Escape puts the row back.
+	b.press(t, ".mods .mod:nth-child(4) .grip")
+	b.moveBy(t, [][2]float64{{0, -100}}, 10)
+	require.Eventually(t, func() bool { return b.order()[3] != "LivoniaWinterOverhaul" }, 10*time.Second, 20*time.Millisecond)
+	b.key(t, kb.Escape)
+	b.wantOrder(t, []string{"More DayZ", "Early Winter or Late Fall", "Spawner Bubaku 1.30 fix", "LivoniaWinterOverhaul"}, "Escape")
+	b.release(t)
+}
+
+// A hand that rests at the edge of the window goes on scrolling, so that a long list can be crossed in one drag.
+func TestE2ESettingsDragScrolls(t *testing.T) {
+	t.Parallel()
+	view := api.ConfigView{Commit: "9f2c41d", Editable: true}
+	for i := range 40 {
+		view.Mods = append(view.Mods, api.ConfigEntry{Mod: strconv.Itoa(1000 + i), ID: uint64(1000 + i), Name: fmt.Sprintf("Mod %02d", i), On: true})
+	}
+	_, _, b := settingsE2E(t, view)
+	b.press(t, ".mods .mod:nth-child(2) .grip")
+	b.moveBy(t, [][2]float64{{0, 795 - b.pointer[1]}}, 10)
+	require.Eventually(t, func() bool { return b.order()[39] == "Mod 01" }, 20*time.Second, 50*time.Millisecond, "the row reaches the end while the pointer rests")
+	b.release(t)
+	assert.Equal(t, "1 change, not saved", b.textOf(".setcount"))
+}
+
+// A session that is over leads to the login page. That is no answer about a mod.
+func TestE2ESettingsLookupWithoutASession(t *testing.T) {
+	t.Parallel()
+	_, _, b := settingsE2E(t, api.ConfigView{Commit: "9f2c41d", Editable: true, Mods: modsOf()})
+	b.run(t, chromedp.Evaluate(`window.fetch = function () {
+		return Promise.resolve({ok: true, redirected: true, text: function () { return Promise.resolve('<h1>Log in to dzo</h1>'); }});
+	}`, nil))
+	b.lookUp(t, "3808737783")
+	b.shows(t, "#add-err", "You are logged out.", "the dialog says what to do")
+	assert.Empty(t, strings.TrimSpace(b.textOf("#addmod .found")))
+}
+
 // The buttons move a row without a pointer, and the focus stays where the hand left it.
 func TestE2ESettingsMovesARowByKeyboard(t *testing.T) {
 	t.Parallel()
@@ -124,6 +173,7 @@ func TestE2ESettingsSwitchesARow(t *testing.T) {
 	b.click(t, ".mods .mod:nth-child(1) input[role=switch]")
 	require.Eventually(t, func() bool { return b.fields()[0] == "0:0" }, 10*time.Second, 20*time.Millisecond, "the form says that the mod is off")
 	assert.Contains(t, b.textOf(".mods .mod:nth-child(1)"), "Off")
+	assert.Equal(t, "2 on, 2 off", b.textOf(".modcount"), "the heading counts along")
 	assert.Equal(t, []string{"", "", "1", "2"}, b.places(), "only the mods that are on have a place")
 	assert.Equal(t, "1 change, not saved", b.textOf(".setcount"))
 
@@ -151,6 +201,7 @@ func TestE2ESettingsRemovesARowAndUndoesIt(t *testing.T) {
 	assert.False(t, b.barHidden())
 	assert.Equal(t, "1 change, not saved", b.textOf(".setcount"))
 	assert.Equal(t, []string{"1", "", "2", "3"}, b.places(), "a row that goes does not count")
+	assert.Equal(t, "3 on", b.textOf(".modcount"))
 
 	b.key(t, kb.Enter)
 	b.focusOn(t, `.mods .mod:nth-child(2) .rm`, "the row is back, and its button has the focus")
