@@ -31,8 +31,9 @@ const (
 	maxFile = 1 << 20
 )
 
-// errBroken marks a file that was read but holds no usable record.
-var errBroken = errors.New("broken file")
+// ErrBroken marks a file that was read but holds no usable record: the file is there, and what it holds
+// cannot be used.
+var ErrBroken = errors.New("broken file")
 
 // Store reads and writes the files of a save below Dir, which is paths.db. It writes
 // nothing before the first write, and nothing outside Dir.
@@ -75,14 +76,14 @@ func (s Store) read(rel string) (data []byte, found bool, err error) {
 }
 
 // readJSON reads one file of the save into v. A file without a usable content is an error
-// wrapping errBroken.
+// wrapping ErrBroken.
 func (s Store) readJSON(rel string, v any) (found bool, err error) {
 	data, found, err := s.read(rel)
 	if err != nil || !found {
 		return false, err
 	}
 	if err := json.Unmarshal(data, v); err != nil {
-		return false, fmt.Errorf("savejob: %s: %w: %w", rel, errBroken, err)
+		return false, fmt.Errorf("savejob: %s: %w: %w", rel, ErrBroken, err)
 	}
 	return true, nil
 }

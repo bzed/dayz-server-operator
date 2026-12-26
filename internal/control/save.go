@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -22,7 +21,6 @@ import (
 	"github.com/bzed/dayz-server-operator/internal/configedit"
 	"github.com/bzed/dayz-server-operator/internal/configview"
 	"github.com/bzed/dayz-server-operator/internal/instance"
-	"github.com/bzed/dayz-server-operator/internal/jobs"
 	"github.com/bzed/dayz-server-operator/internal/savejob"
 	"github.com/bzed/dayz-server-operator/internal/site"
 )
@@ -37,6 +35,9 @@ const (
 	saveRecover = 60 * time.Second
 	// saveAgain is when the record is looked at again after the branch did not answer.
 	saveAgain = time.Minute
+	// saveEvery is how often a record that is not over yet is looked at again although its file does not
+	// change: a job writes its last record before its unit goes, and a job that a reboot killed writes nothing.
+	saveEvery = 2 * time.Second
 	// savePoll is how often a cancel looks at the record if Options.SavePoll is nil.
 	savePoll = 200 * time.Millisecond
 	// maxMessage bounds the message of a commit, in bytes.
@@ -67,11 +68,15 @@ func (e *SavingError) Error() string {
 	return "a save runs already, begun by " + rec.Actor + " at " + rec.Began.Format(time.RFC3339)
 }
 
+// Trees are the trees of the newest commit of the branch. A save forgets them when the servers' checkout has
+// its commit: the pages show the configuration of the servers then. *configview.Mirror implements it.
+type Trees interface{ Forget() }
+
 // EditOptions are what Watch looks after of a save: the clone that a save makes its commit in, the trees of
 // the newest commit of the branch, and the audit log. Without them, nothing happens beside the routes of the
 // API.
 type EditOptions struct {
-	Mirror *configview.Mirror
+	Mirror Trees
 	Clone  *site.Repo
 	Audit  *admin.Audit
 }
@@ -128,13 +133,13 @@ func (e *Editor) Preview(ctx context.Context, b api.SaveBody) (api.Preview, erro
 // Save starts a save: it reviews the body as the page does, takes the one save of the installation and starts
 // its service. The id names the save, whose record says how far it is.
 func (e *Editor) Save(ctx context.Context, b api.SaveBody, actor, author string) (string, error) {
+	message, err := saveMessage(b.Message) // before the look at the files: a refusal costs no fetch
+	if err != nil {
+		return "", err
+	}
 	preview, err := e.view.Preview(ctx, b)
 	if err != nil {
 		return "", e.ctl.editErr(err)
-	}
-	message, err := saveMessage(b.Message)
-	if err != nil {
-		return "", err
 	}
 	if message == "" {
 		message = preview.Message // the proposal of the review, for a client that wrote none
@@ -178,6 +183,7 @@ func (e *Editor) CancelSave(ctx context.Context, id string) error {
 	}
 	switch {
 	case rec.Phase == savejob.PhasePushing, rec.Phase == savejob.PhaseApplying, rec.Final():
+		rec = e.ctl.quiet(rec)
 		return &api.EditError{Status: http.StatusConflict, Text: "it is too late to cancel", Save: &rec}
 	}
 	if err := store.PutCancel(id); err != nil {
@@ -208,9 +214,14 @@ func (e *Editor) CancelSave(ctx context.Context, id string) error {
 
 // startSave takes the one save of the installation for this body, and starts its service.
 func (c *Control) startSave(ctx context.Context, b api.SaveBody, actor, author string) (string, error) {
+	unlock, err := c.lockSave(ctx)
+	if err != nil {
+		// The look at the record of the last save does not end in time: a second save on top of it could lose
+		// what it says.
+		return "", &api.EditError{Status: http.StatusServiceUnavailable, Text: "the last save is being settled"}
+	}
+	defer unlock()
 	store := c.saveStore()
-	c.saveMu.Lock()
-	defer c.saveMu.Unlock()
 	up, err := c.saveRuns(ctx)
 	if err != nil {
 		return "", &api.EditError{Status: http.StatusServiceUnavailable,
@@ -221,10 +232,15 @@ func (c *Control) startSave(ctx context.Context, b api.SaveBody, actor, author s
 		return "", c.editErr(&SavingError{Record: rec})
 	}
 	rec, found, err := store.Load()
-	if err != nil {
+	switch {
+	case errors.Is(err, savejob.ErrBroken):
+		// The record cannot be read and its unit is down: this save replaces it. The log says what was wrong
+		// with it, once.
+		c.problem("save", err)
+		rec = savejob.Record{}
+	case err != nil:
 		return "", c.editErr(err)
-	}
-	if found && !rec.Final() {
+	case found && !rec.Final():
 		// Its service is gone, and a new save on top of it would lose the question whether its commit is in
 		// git.
 		if _, err := c.settle(ctx); err != nil {
@@ -250,16 +266,31 @@ func (c *Control) startSave(ctx context.Context, b api.SaveBody, actor, author s
 	if err == nil {
 		return id, nil
 	}
-	if up, uerr := c.saveRuns(run); uerr == nil && up {
+	up, uerr := c.saveRuns(run)
+	if uerr != nil {
+		// Nobody knows whether it runs: its record stays as it is, and the look at the record settles it. A
+		// save that is declared dead while it runs would be the worse of the two.
+		return "", &api.EditError{Status: http.StatusServiceUnavailable,
+			Text: "it is not known whether the save runs: " + c.shown(uerr.Error())}
+	}
+	if up {
 		return id, nil // it began after all, as the apply of dzo serve does
 	}
-	// The job did not begin, and no phase of it says more: the record of this request says why, unless the
-	// service took the request over.
-	if got, found, lerr := store.Load(); lerr == nil && found && got.ID == id && !got.Final() && got.Updated.Equal(rec.Updated) {
-		got.Phase, got.Error = savejob.PhaseFailed, c.shown(err.Error())
-		got.Ended, got.Updated = c.now(), c.now()
-		c.problem("save", store.Save(got))
+	got, found, lerr := store.Load()
+	if lerr != nil {
+		c.problem("save", lerr)
+		return id, nil // nobody may say that the save did not begin
 	}
+	if !found || got.ID != id {
+		return id, nil // the record of this request is gone: nobody knows what became of it
+	}
+	if got.Final() || !got.Updated.Equal(rec.Updated) {
+		return id, nil // the service took the request over and wrote its own record
+	}
+	// The job did not begin, and no phase of it says more: the record of this request says why.
+	got.Phase, got.Error = savejob.PhaseFailed, c.shown(err.Error())
+	got.Ended, got.Updated = c.now(), c.now()
+	c.problem("save", store.Save(got))
 	return "", &api.EditError{Status: http.StatusServiceUnavailable, Text: "the save was not started: " + c.shown(err.Error())}
 }
 
@@ -322,77 +353,99 @@ func (c *Control) Next(name string) time.Time {
 	return next.Next
 }
 
-// watchSave settles a save that was killed, and notes one that ended for the audit log. It looks at the record
-// only when it changed, and only while no other look at a save is under way. running collects the look that
-// settles a record, which Watch waits for at its end.
-func (c *Control) watchSave(ctx context.Context, running *sync.WaitGroup) {
-	if c.o.Edit.Audit == nil && c.o.Edit.Mirror == nil && c.o.Edit.Clone == nil {
-		return // nothing here looks after the saves of this control
+// saveLookDue reports whether Watch looks at the record of a save now: its file changed, or the record that
+// was read last is not over and noted, and its rhythm has come.
+func (c *Control) saveLookDue() bool {
+	if !c.editing() {
+		return false // nothing here looks after the saves of this control
 	}
+	stamps := stampsOf([]string{c.saveStore().RecordPath()})
+	now := c.now()
+	c.lookMu.Lock()
+	defer c.lookMu.Unlock()
+	if !slices.Equal(stamps, c.lookStamps) {
+		return true
+	}
+	return c.lookAgain && !now.Before(c.lookNext)
+}
+
+// editing reports whether this control looks after the saves of the web interface.
+func (c *Control) editing() bool {
+	return c.o.Edit.Audit != nil || c.o.Edit.Mirror != nil || c.o.Edit.Clone != nil
+}
+
+// lookSave looks at the record of a save: it settles one whose service is gone, and notes one that ended. It
+// asks systemd and the branch, so it holds the save of the installation for all of its work.
+func (c *Control) lookSave(ctx context.Context) {
+	stamps := stampsOf([]string{c.saveStore().RecordPath()}) // before the record is read, so that a change is not lost
+	over, retry := c.settleSave(ctx)
+	c.lookMu.Lock()
+	c.lookStamps, c.lookAgain, c.lookNext = stamps, !over, c.now().Add(retry)
+	c.lookMu.Unlock()
+}
+
+// settleSave is one look at the record under the lock of the save. over says that the record is over and noted,
+// so that nothing has to happen until its file changes; retry is when to look at it again otherwise.
+func (c *Control) settleSave(ctx context.Context) (over bool, retry time.Duration) {
+	unlock, err := c.lockSave(ctx)
+	if err != nil {
+		return false, saveEvery // Watch is ending
+	}
+	defer unlock()
 	store := c.saveStore()
-	c.saveMu.Lock()
-	defer c.saveMu.Unlock()
-	if c.saveBusy {
-		return // the look that is under way says what came of it
-	}
-	if now := c.now(); !c.saveRetry.IsZero() && now.Before(c.saveRetry) {
-		return
-	}
-	stamps := stampsOf([]string{store.RecordPath()}) // before the record is read, so that a change is not lost
-	if slices.Equal(stamps, c.saveStamps) {
-		return
-	}
 	rec, found, err := store.Load()
 	if err != nil {
-		c.saveStamps, c.saveRetry = nil, c.now().Add(saveAgain)
 		c.problem("save", err)
-		return
+		return false, saveAgain
 	}
 	if !found {
-		c.saveStamps = stamps
-		return
+		return true, 0
 	}
 	up, err := c.saveRuns(ctx)
 	if err != nil {
 		c.problem("save", err) // nothing is declared dead while systemd does not answer
-		return
+		return false, saveEvery
 	}
 	switch {
 	case up:
-		c.saveStamps = stamps // it runs: nothing to do until its record changes
+		return false, saveEvery
 	case !rec.Final():
-		c.saveBusy = true
-		running.Go(func() { c.recoverInBackground(ctx) })
-	case rec.Audited:
-		c.saveStamps = stamps
-	default:
-		// The audit entry first, and Audited after it: twice is better than never.
-		if err := c.noteSave(rec); err != nil {
+		// Its service is gone: the branch says whether the change of the killed save is in git.
+		settled, err := c.settle(ctx)
+		if err != nil {
 			c.problem("save", err)
-			return
+			return false, saveAgain // the branch does not answer: not sooner than a minute
 		}
-		rec.Audited = true
-		if err := store.Save(rec); err != nil {
-			c.problem("save", err)
-			return
-		}
-		c.saveStamps = stamps
-		c.afterSave()
+		rec = settled
 	}
+	if !rec.Final() {
+		return false, saveEvery // a job took the record over while it was read
+	}
+	if rec.Audited {
+		return true, 0
+	}
+	// The audit entry first, and Audited after it: twice is better than never.
+	if err := c.noteSave(rec); err != nil {
+		c.problem("save", err)
+		return false, saveAgain
+	}
+	rec.Audited = true
+	if err := store.Save(rec); err != nil {
+		c.problem("save", err)
+		return false, saveAgain
+	}
+	c.afterSave()
+	return true, 0
 }
 
-// recoverInBackground settles the record of a save that was killed, and ends the look that Watch waits for.
-func (c *Control) recoverInBackground(ctx context.Context) {
-	defer func() {
-		c.saveMu.Lock()
-		defer c.saveMu.Unlock()
-		c.saveBusy = false
-	}()
-	if _, err := c.settle(ctx); err != nil {
-		c.problem("save", err)
-		c.saveMu.Lock()
-		c.saveRetry = c.now().Add(saveAgain)
-		c.saveMu.Unlock()
+// lockSave takes the one save of the installation, and gives it back. A caller waits for it as long as its
+// context allows.
+func (c *Control) lockSave(ctx context.Context) (func(), error) {
+	select {
+	case c.saveLock <- struct{}{}:
+		return func() { <-c.saveLock }, nil
+	case <-ctx.Done():
+		return nil, fmt.Errorf("control: %w", ctx.Err())
 	}
 }
 
@@ -402,7 +455,7 @@ func (c *Control) noteSave(rec savejob.Record) error {
 	if c.o.Edit.Audit == nil {
 		return nil
 	}
-	e := admin.AuditEntry{Actor: rec.Actor, Action: "config.saved", Instance: saveServers(rec.Edits), Target: rec.Commit}
+	e := admin.AuditEntry{Actor: rec.Actor, Action: "config.saved", Instance: api.ServersOf(rec.Edits), Target: rec.Commit}
 	e.OK = rec.Phase == savejob.PhaseDone
 	e.Result = string(rec.Phase)
 	if rec.Error != "" {
@@ -445,28 +498,17 @@ func (c *Control) quiet(rec savejob.Record) savejob.Record {
 // quietConflict hides the secrets in the lines of both sides of a conflict.
 func (c *Control) quietConflict(conflict *savejob.Conflict) {
 	conflict.By.Author, conflict.By.Subject = c.scrub(conflict.By.Author), c.scrub(conflict.By.Subject)
-	for _, lines := range [][]configedit.DiffLine{conflict.Theirs, conflict.Yours} {
-		for i := range lines {
-			lines[i].Text = c.scrub(lines[i].Text)
-		}
-	}
+	conflict.Theirs, conflict.Yours = c.quietLines(conflict.Theirs), c.quietLines(conflict.Yours)
 }
 
-// saveServers names the servers that the edits of a save are about, for the audit log: the site defaults have
-// a name of their own, and no edit at all is the whole site.
-func saveServers(edits []configedit.Edit) string {
-	var names []string
-	for _, e := range edits {
-		name := e.Instance
-		if name == "" {
-			name = "site defaults"
-		}
-		if !slices.Contains(names, name) {
-			names = append(names, name)
-		}
+// quietLines is a copy of the lines of one side of a conflict, without the secrets of the host: the record of
+// a save is written again after it was given out, so it stays as it is.
+func (c *Control) quietLines(lines []configedit.DiffLine) []configedit.DiffLine {
+	out := slices.Clone(lines)
+	for i := range out {
+		out[i].Text = c.scrub(out[i].Text)
 	}
-	slices.Sort(names)
-	return strings.Join(names, ", ")
+	return out
 }
 
 // saveMessage checks the message of a save: one text, at most 2000 bytes, without control characters but the
@@ -526,12 +568,10 @@ func (c *Control) editErr(err error) error {
 	case errors.As(err, &conflict):
 		return &api.EditError{Status: http.StatusConflict, Text: conflict.Error(), Conflicts: conflict.Conflicts}
 	case errors.As(err, &saving):
-		rec := saving.Record
+		rec := c.quiet(saving.Record)
 		return &api.EditError{Status: http.StatusConflict, Text: saving.Error(), Save: &rec}
 	case errors.Is(err, savejob.ErrRewritten):
 		return &api.EditError{Status: http.StatusConflict, Text: savejob.ErrRewritten.Error()}
-	case errors.Is(err, jobs.ErrTooLate):
-		return &api.EditError{Status: http.StatusConflict, Text: "it is too late to cancel"}
 	case errors.Is(err, configview.ErrNoAnswer), errors.Is(err, ErrSettling):
 		return &api.EditError{Status: http.StatusServiceUnavailable, Text: c.editText(err)}
 	}

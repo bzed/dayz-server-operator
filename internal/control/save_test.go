@@ -39,6 +39,14 @@ type viewer struct {
 	preview api.Preview
 	err     error
 	bodies  []api.SaveBody
+	looks   int
+}
+
+// previews is how often the pages were asked what a save would do.
+func (v *viewer) previews() int {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.looks
 }
 
 func (v *viewer) Instance(context.Context, string) (api.ConfigView, error) {
@@ -62,11 +70,31 @@ func (v *viewer) Workshop(context.Context, uint64) (api.WorkshopItem, error) {
 func (v *viewer) Preview(_ context.Context, b api.SaveBody) (api.Preview, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	v.looks++
 	v.bodies = append(v.bodies, b)
 	if v.err != nil {
 		return api.Preview{}, v.err
 	}
 	return v.preview, nil
+}
+
+// trees are the trees of the newest commit of the branch, which a save forgets when the servers have it.
+type trees struct {
+	mu   sync.Mutex
+	once int
+}
+
+func (t *trees) Forget() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.once++
+}
+
+// forgotten is how often a save forgot the trees.
+func (t *trees) forgotten() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.once
 }
 
 // editEnv is an installation whose site can be saved from the web interface.
@@ -76,15 +104,16 @@ type editEnv struct {
 	ed    *Editor
 	audit *admin.Audit
 	saves chan time.Time
+	trees *trees
 }
 
 func newEditEnv(t *testing.T) *editEnv {
 	t.Helper()
 	e := asked(t)
-	x := &editEnv{env: e, view: &viewer{}, saves: make(chan time.Time)}
+	x := &editEnv{env: e, view: &viewer{}, saves: make(chan time.Time), trees: &trees{}}
 	x.audit = admin.NewAudit(filepath.Join(e.dir, "audit.jsonl"))
 	require.NoError(t, os.MkdirAll(filepath.Join(e.dir, "unit"), 0o750))
-	e.c.o.Edit = EditOptions{Audit: x.audit}
+	e.c.o.Edit = EditOptions{Audit: x.audit, Mirror: x.trees}
 	e.c.o.SavePoll = x.saves
 	x.ed = NewEditor(e.c, x.view)
 	x.systemdRun(aRun)
@@ -120,11 +149,24 @@ func (x *editEnv) runs() []string {
 	return strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
 }
 
+// systemctl replaces systemctl of the test.
+func (x *editEnv) systemctl(body string) {
+	x.t.Helper()
+	x.write("systemctl", strings.ReplaceAll(body, "@DIR@", x.dir))
+	require.NoError(x.t, os.Chmod(filepath.Join(x.dir, "systemctl"), 0o755)) //nolint:gosec // fixture
+}
+
 // silentSystemd makes systemctl fail, as it does without a bus.
 func (x *editEnv) silentSystemd() {
 	x.t.Helper()
-	x.write("systemctl", "#!/bin/sh\necho 'Failed to connect to bus' >&2\nexit 1\n")
-	require.NoError(x.t, os.Chmod(filepath.Join(x.dir, "systemctl"), 0o755)) //nolint:gosec // fixture
+	x.systemctl("#!/bin/sh\necho 'Failed to connect to bus' >&2\nexit 1\n")
+}
+
+// putRaw writes a file of the save as it is, without a record in it.
+func (x *editEnv) putRaw(path, body string) {
+	x.t.Helper()
+	require.NoError(x.t, os.MkdirAll(filepath.Dir(path), 0o750))
+	require.NoError(x.t, os.WriteFile(path, []byte(body), 0o600))
 }
 
 func (x *editEnv) store() savejob.Store { return savejob.Store{Dir: x.cfg.Paths.DB} }
@@ -505,11 +547,16 @@ func TestWatchLeavesASaveAloneWhileSystemdIsSilent(t *testing.T) {
 	rec.Began, rec.Updated = x.now().Add(-time.Hour), x.now().Add(-time.Hour)
 	x.putRecord(rec)
 	x.watch()
+	require.Eventually(t, func() bool {
+		x.forward(saveEvery)
+		x.round()
+		return strings.Contains(x.logged(), "Failed to connect to bus")
+	}, patience, 5*time.Millisecond, "nobody says what became of the save")
 	for range 3 {
+		x.forward(saveEvery)
 		x.round()
 	}
 	assert.False(t, x.record().Final())
-	assert.Contains(t, x.logged(), "Failed to connect to bus")
 }
 
 // The end of a save goes to the audit log once, with the commit and the result, also when dzo serve was down
@@ -629,4 +676,259 @@ func TestNextRestart(t *testing.T) {
 	require.Eventually(t, func() bool { x.round(); return x.c.Next("x").Equal(at) }, patience, 5*time.Millisecond,
 		"next = %v", x.c.Next("x"))
 	assert.True(t, x.c.Next("y").IsZero(), "nothing is known about y")
+}
+
+// aAnswerUnits is the shell of systemctl that answers for each unit that it is asked about, as systemctl
+// show does for the units of a site.
+const aAnswerUnits = `for u do
+	case $u in
+	dzo-apply@save.service) printf 'Id=%s\nLoadState=not-found\nActiveState=inactive\n\n' "$u" ;;
+	dzo-*) sed -n "/^Id=$u\$/,/^\$/p" @DIR@/units ;;
+	esac
+done
+`
+
+// aSaveHangs is systemctl while the unit of a save does not answer: the other units do.
+const aSaveHangs = `#!/bin/sh
+echo "$@" >> @DIR@/calls
+for u do
+	if [ "$u" = dzo-apply@save.service ]; then
+		while [ -e @DIR@/hang ]; do sleep 0.05; done
+	fi
+done
+` + aAnswerUnits
+
+// aSecondQuestionFails is systemctl that answers once and then says nothing, as one without a bus does.
+const aSecondQuestionFails = `#!/bin/sh
+n=0
+[ -f @DIR@/n ] && n=$(cat @DIR@/n)
+n=$((n + 1))
+echo "$n" > @DIR@/n
+if [ "$n" -ge 2 ]; then echo 'Failed to connect to bus' >&2; exit 1; fi
+` + aAnswerUnits
+
+// aKilledRecord is a record of a save whose unit is not there.
+func killedRecord(now time.Time) savejob.Record {
+	rec := savejob.Record{Request: savejob.Request{ID: "0123456789abcdef", Actor: "web:1"}, Phase: savejob.PhaseDownloading}
+	rec.Began, rec.Updated = now.Add(-time.Hour), now.Add(-time.Hour)
+	return rec
+}
+
+// A record of a save that ended is looked at again although its file does not change: the unit of a job says
+// nothing of a job that a reboot killed, and a job writes its last record before its unit goes.
+func TestWatchNotesASaveWhoseUnitGoesLate(t *testing.T) {
+	x := newEditEnv(t)
+	x.saveUnit("active")
+	rec := killedRecord(x.now())
+	rec.Phase, rec.Commit, rec.Error = savejob.PhaseFailed, "1a2b3c4", "the servers did not get it"
+	x.putRecord(rec)
+	x.watch()
+	for range 3 {
+		x.forward(saveEvery)
+		x.round()
+	}
+	assert.Empty(t, x.audited(), "the record is not over while its unit runs")
+
+	x.saveUnit("")
+	require.Eventually(t, func() bool {
+		x.forward(saveEvery)
+		x.round()
+		return len(x.audited()) == 1
+	}, patience, 5*time.Millisecond, "the record is never noted")
+
+	for range 3 {
+		x.forward(saveEvery)
+		x.round()
+	}
+	assert.Len(t, x.audited(), 1, "it is noted once")
+	assert.Equal(t, 1, x.trees.forgotten(), "the trees of the branch are forgotten")
+	assert.True(t, x.record().Audited)
+}
+
+// A save whose unit goes without a last record is settled although its file does not change.
+func TestWatchSettlesASaveWhoseUnitGoesLate(t *testing.T) {
+	x := newEditEnv(t)
+	x.saveUnit("active")
+	x.putRecord(killedRecord(x.now()))
+	x.watch()
+	for range 3 {
+		x.forward(saveEvery)
+		x.round()
+	}
+	assert.False(t, x.record().Final(), "it runs")
+
+	x.saveUnit("")
+	require.Eventually(t, func() bool {
+		x.forward(saveEvery)
+		x.round()
+		return x.record().Final()
+	}, patience, 5*time.Millisecond, "the record is not settled")
+	got := x.record()
+	assert.Equal(t, savejob.PhaseFailed, got.Phase)
+	assert.Contains(t, got.Error, "before the change was in git", "the branch says whether the commit is there")
+}
+
+// A systemd that does not answer for the unit of a save holds up nothing: the states of the servers keep
+// coming, and nothing is decided about the save.
+func TestWatchKeepsTheStatesWhileSystemdHangs(t *testing.T) {
+	x := newEditEnv(t)
+	x.systemctl(aSaveHangs)
+	x.write("hang", "")
+	x.saveUnit("")
+	x.putRecord(killedRecord(x.now()))
+	x.watch()
+	x.until("x", known, "the states are updated while the question about the save waits")
+	for range 2 {
+		x.forward(saveEvery)
+		x.round()
+	}
+	assert.False(t, x.record().Final(), "nothing is decided while systemd does not answer")
+
+	require.NoError(t, os.Remove(filepath.Join(x.dir, "hang")))
+	require.Eventually(t, func() bool {
+		x.forward(saveEvery)
+		x.round()
+		return x.record().Final()
+	}, patience, 5*time.Millisecond, "the record is not settled once systemd answers")
+}
+
+// A save that would begin waits for the look at the record, and says so when its wait ends: nobody starts a
+// second one on top of the branch or of a record that is not settled.
+func TestASaveWaitsForTheLook(t *testing.T) {
+	x := newEditEnv(t)
+	x.systemctl(aSaveHangs)
+	x.write("hang", "")
+	x.saveUnit("")
+	x.putRecord(killedRecord(x.now()))
+	x.watch()
+	require.Eventually(t, func() bool {
+		b, err := os.ReadFile(filepath.Join(x.dir, "calls"))
+		return err == nil && strings.Contains(string(b), SaveUnit)
+	}, patience, 5*time.Millisecond, "the look at the record did not ask systemd")
+
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := x.ed.Save(ctx, api.SaveBody{Edits: editsOf()}, "web:1", "P1")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		e := asEdit(t, err)
+		assert.Equal(t, 503, e.Status)
+		assert.Contains(t, e.Text, "being settled")
+		assert.Empty(t, x.runs(), "nothing is started")
+	case <-time.After(patience):
+		require.FailNow(t, "a save does not wait for its own context")
+	}
+}
+
+// A save that systemd-run did not start is not declared dead while systemd does not say whether it runs.
+func TestASaveThatIsNotKnown(t *testing.T) {
+	x := newEditEnv(t)
+	x.systemctl(aSecondQuestionFails)
+	x.systemdRun("#!/bin/sh\nexit 1\n")
+	_, err := x.ed.Save(t.Context(), api.SaveBody{Edits: editsOf()}, "web:1", "P1")
+	e := asEdit(t, err)
+	assert.Equal(t, 503, e.Status)
+	assert.Contains(t, e.Text, "not known")
+
+	rec := x.record()
+	assert.Equal(t, savejob.PhaseFetching, rec.Phase, "the record is left as it is")
+	assert.Equal(t, 0, x.trees.forgotten())
+}
+
+// A record that the service of the save wrote after a systemd-run that failed is its own: the save did begin.
+func TestASaveWhoseServiceWroteItsRecord(t *testing.T) {
+	x := newEditEnv(t)
+	request, record := x.store().RecordPath(), x.store().RecordPath()
+	request = filepath.Join(filepath.Dir(request), "request.json")
+	x.systemdRun("#!/bin/sh\nid=$(sed -n 's/.*\"id\": *\"\\([^\"]*\\)\".*/\\1/p' " + request + ")\n" +
+		"printf '{\"id\":\"%s\",\"phase\":\"downloading\"}\\n' \"$id\" > " + record + "\nexit 1\n")
+	id, err := x.ed.Save(t.Context(), api.SaveBody{Edits: editsOf()}, "web:1", "P1")
+	require.NoError(t, err, "the service took the request over")
+	require.NotEmpty(t, id)
+	assert.Equal(t, id, x.record().ID)
+	assert.Equal(t, savejob.PhaseDownloading, x.record().Phase)
+}
+
+// A record that cannot be read is said once, and the next save replaces it. A file that is not a record is no
+// reason to declare anything dead either.
+func TestABrokenRecordIsReplaced(t *testing.T) {
+	x := newEditEnv(t)
+	x.saveUnit("")
+	x.putRaw(x.store().RecordPath(), "{")
+	id, err := x.ed.Save(t.Context(), api.SaveBody{Edits: editsOf()}, "web:1", "P1")
+	require.NoError(t, err, "a record that cannot be read does not keep the next save away")
+	assert.Equal(t, id, x.record().ID)
+	assert.Equal(t, 1, strings.Count(x.logged(), "record.json"), "one line about the record")
+
+	x.saveUnit("")
+	_, err = x.ed.Save(t.Context(), api.SaveBody{Edits: editsOf()}, "web:2", "P2")
+	require.NoError(t, err)
+	assert.Equal(t, 1, strings.Count(x.logged(), "record.json"), "the same line is not written again")
+
+	// An error that is not a broken record stays an error.
+	y := newEditEnv(t)
+	y.saveUnit("")
+	require.NoError(t, os.MkdirAll(y.store().RecordPath(), 0o750))
+	_, err = y.ed.Save(t.Context(), api.SaveBody{Edits: editsOf()}, "web:1", "P1")
+	require.Error(t, err, "a record that cannot be read at all is no record that can be replaced")
+	assert.Empty(t, y.runs())
+}
+
+// A save that is refused carries the record of the save that refuses it, with the secrets of the host taken
+// out of its texts.
+func TestNoSecretsWhenACancelIsRefused(t *testing.T) {
+	x := newEditEnv(t)
+	x.c.o.Scrub = func(s string) string { return strings.ReplaceAll(s, "hunter2", "***") }
+	x.putRecord(savejob.Record{
+		Request:  savejob.Request{ID: "0123456789abcdef", Message: "x hunter2"},
+		Phase:    savejob.PhaseApplying,
+		Error:    "it stopped at hunter2",
+		Warnings: []string{"a warning about hunter2"},
+		Began:    x.now(),
+		Updated:  x.now(),
+	})
+	err := x.ed.CancelSave(t.Context(), "0123456789abcdef")
+	e := asEdit(t, err)
+	assert.Equal(t, 409, e.Status)
+	require.NotNil(t, e.Save)
+	assert.Equal(t, "x ***", e.Save.Message)
+	assert.Equal(t, "it stopped at ***", e.Save.Error)
+	assert.Equal(t, []string{"a warning about ***"}, e.Save.Warnings)
+}
+
+// The record that the routes give out is quiet, and the record they were given stays as it is: what is read
+// from the store again says what the store holds.
+func TestQuietLeavesTheRecordAsItIs(t *testing.T) {
+	x := newEditEnv(t)
+	x.c.o.Scrub = func(s string) string { return strings.ReplaceAll(s, "hunter2", "***") }
+	rec := savejob.Record{
+		Request: savejob.Request{ID: "0123456789abcdef"},
+		Conflict: []savejob.Conflict{{
+			By:     site.Commit{Author: "hunter2", Subject: "and hunter2"},
+			Theirs: []configedit.DiffLine{{Op: "+", Text: "  - {id: 1}  # hunter2"}},
+			Yours:  []configedit.DiffLine{{Op: "-", Text: "  - {id: 2}  # hunter2"}},
+		}},
+	}
+	quiet := x.c.quiet(rec)
+	assert.Equal(t, "***", quiet.Conflict[0].By.Author)
+	assert.Equal(t, "  - {id: 1}  # ***", quiet.Conflict[0].Theirs[0].Text)
+	assert.Equal(t, "  - {id: 2}  # ***", quiet.Conflict[0].Yours[0].Text)
+	assert.Equal(t, "hunter2", rec.Conflict[0].By.Author, "the record that was given stays as it is")
+	assert.Equal(t, "  - {id: 1}  # hunter2", rec.Conflict[0].Theirs[0].Text)
+	assert.Equal(t, "  - {id: 2}  # hunter2", rec.Conflict[0].Yours[0].Text)
+}
+
+// A message that cannot be a commit is refused before the files are looked at: the refusal costs no fetch.
+func TestASaveChecksTheMessageFirst(t *testing.T) {
+	x := newEditEnv(t)
+	_, err := x.ed.Save(t.Context(), api.SaveBody{Edits: editsOf(), Message: "a\x00b"}, "web:1", "P1")
+	e := asEdit(t, err)
+	assert.Equal(t, 400, e.Status)
+	assert.Equal(t, "message", e.Field)
+	assert.Equal(t, 0, x.view.previews(), "no look at the files for a message that is refused")
+	assert.Empty(t, x.runs())
 }

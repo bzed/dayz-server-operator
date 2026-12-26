@@ -34,12 +34,20 @@ func (c *Control) Watch(ctx context.Context) {
 	var asking sync.WaitGroup
 	defer asking.Wait() // ctx ends it too
 	var saving sync.WaitGroup
-	defer saving.Wait() // a record that is being settled is not left half done
+	defer saving.Wait() // the look at a record is not left half done
 	answers := make(chan answer, 1)
 	busy := false
 	var asked time.Time
+	var saveDone chan struct{} // the look at the record of a save that is under way; nil for none
 	for {
-		c.watchSave(ctx, &saving) // before the states: it is not one of them
+		if saveDone == nil && c.saveLookDue() { // beside the states: it asks systemd and the branch
+			done := make(chan struct{})
+			saveDone = done
+			saving.Go(func() {
+				defer close(done)
+				c.lookSave(ctx)
+			})
+		}
 		c.mu.Lock()
 		c.look()
 		if now := c.now(); !busy && (c.due || now.Sub(asked) >= c.answer.lasts()) {
@@ -66,6 +74,8 @@ func (c *Control) Watch(ctx context.Context) {
 				}
 			}
 			c.mu.Unlock()
+		case <-saveDone:
+			saveDone = nil // its end says whether it has to be looked at again
 		}
 	}
 }

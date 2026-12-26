@@ -66,12 +66,14 @@ type Control struct {
 	// wake makes Watch look at once.
 	wake chan struct{}
 
-	// saveMu guards the save of the web interface: one at a time, and the record that Watch reads. What Watch
-	// remembers of that record is under it as well.
-	saveMu     sync.Mutex
-	saveStamps []stamp   // of the record file when it was read last
-	saveRetry  time.Time // when the record may be read again after the branch did not answer
-	saveBusy   bool      // a look at a record that has to be settled is under way
+	// saveLock is the one save of the web interface: a channel of one place, so that a caller can wait for it
+	// with its context. The look at the record of a save holds it for all of its work.
+	saveLock chan struct{}
+	// lookMu guards when Watch looks at the record of a save next, and what it saw there.
+	lookMu     sync.Mutex
+	lookStamps []stamp   // of the record file when it was looked at last
+	lookAgain  bool      // the record that was read last is not over and noted
+	lookNext   time.Time // when it may be looked at again although its file does not change
 
 	// mu guards what the states are made of. It is held while they go to the hubs, so that an older state
 	// never replaces a newer one.
@@ -130,7 +132,8 @@ func New(o Options) *Control {
 	store := jobs.Store{Dir: o.Cfg.Paths.DB}
 	o.Launcher.Store = store
 	return &Control{o: o, store: store, launcher: o.Launcher, mods: modCache{cfg: o.Cfg},
-		config: applied{looking: make(chan struct{}, 1)}, wake: make(chan struct{}, 1), logged: map[string]string{}}
+		config: applied{looking: make(chan struct{}, 1)}, wake: make(chan struct{}, 1), logged: map[string]string{},
+		saveLock: make(chan struct{}, 1)}
 }
 
 // Reloaded gives the site that dzo serve works with now, whose servers have their hubs already. Each gets a

@@ -328,7 +328,7 @@ func (s *Server) cancelSave(w http.ResponseWriter, r *http.Request, c *call, ed 
 		if errors.As(err, &e) {
 			entry.Result = e.Text
 			if e.Save != nil {
-				entry.Instance = serversOf(e.Save.Edits)
+				entry.Instance = ServersOf(e.Save.Edits)
 			}
 		} else {
 			entry.Result = editErrorText
@@ -338,7 +338,7 @@ func (s *Server) cancelSave(w http.ResponseWriter, r *http.Request, c *call, ed 
 		return
 	}
 	st, serr := ed.SaveState(ctx)
-	entry.Instance = serversOf(st.Edits)
+	entry.Instance = ServersOf(st.Edits)
 	entry.OK, entry.Result = true, string(st.Phase)
 	_ = s.Audit.Log(entry)
 	if serr != nil {
@@ -352,7 +352,7 @@ func (s *Server) cancelSave(w http.ResponseWriter, r *http.Request, c *call, ed 
 
 // editEntry is the audit entry of a route of the configuration, with the servers that the edits are about.
 func (s *Server) editEntry(c *call, action string, edits []configedit.Edit) admin.AuditEntry {
-	return admin.AuditEntry{Actor: c.actor, Source: c.src, Client: c.client, Action: action, Instance: serversOf(edits)}
+	return admin.AuditEntry{Actor: c.actor, Source: c.src, Client: c.client, Action: action, Instance: ServersOf(edits)}
 }
 
 // editFail answers a route of the configuration with the error of its editor. An error that the editor did not
@@ -426,9 +426,9 @@ func configViewAs(view ConfigView, who Principal) ConfigView {
 	return view
 }
 
-// serversOf names the servers that edits are about, for the audit log: "" for the site defaults, and no edit
-// at all is the whole site.
-func serversOf(edits []configedit.Edit) string {
+// ServersOf names the servers that edits are about, for the audit log: the site defaults have a name of their
+// own, and a save without edits is about the whole site.
+func ServersOf(edits []configedit.Edit) string {
 	var names []string
 	for _, e := range edits {
 		name := e.Instance
