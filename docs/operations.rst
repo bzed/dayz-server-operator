@@ -433,6 +433,50 @@ when no file changed. A restart job prints a warning for a failed ``enable`` or 
 
 ``dzo serve`` can do the same for an admin, and it tells which changes are not applied yet: see :ref:`config-routes`.
 
+Saving from the web interface
+-----------------------------
+
+An admin of the whole installation changes the mods and the update times in the web interface
+(:ref:`mods-and-times`). One save makes one commit on the branch and puts it on the servers. It needs
+``site.remote`` and ``site.auto_push: true`` (:doc:`configuration`).
+
+A save runs as the transient user service ``dzo-apply@save.service``, which runs ``dzo site save --id <id>``. It
+outlives the browser and a restart of ``dzo serve``, and its name is fixed: two saves never run at once, a second
+one is refused with the person who began the first. The service may run four hours, because a download of a mod can
+take that long, and systemd gives it 90 seconds at the end to write its result.
+
+While a save runs, a save that was killed is looked at: if its commit is on the branch, the save counts as pushed,
+and the record says that the servers do not have it yet. ``dzo serve`` does this for a save that ended while it was
+down as well. A save whose service is gone but whose record has no answer yet is settled the same way; nothing is
+declared dead while systemd does not answer.
+
+.. code-block:: sh
+
+   journalctl --user -u dzo-apply@save          # what the last saves did
+   journalctl --user -u dzo-serve               # what dzo serve said about them
+
+The files of a save are below ``<paths.db>``:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 70
+
+   * - File
+     - Content
+   * - ``save/request.json``
+     - what to do: the edits, the message, the person. The service reads it and removes it
+   * - ``save/record.json``
+     - the phase, the progress of the downloads, the commit, the error. The web interface shows it, and it is what
+       a killed save is settled from
+   * - ``save/cancel.json``
+     - the id of the save that the person asked to cancel. The service looks for it until its push begins
+
+The web interface keeps a clone of the site of its own below ``<paths.cache>/web``: ``view.git`` is the newest commit
+of the branch, which the pages show, and ``save`` is the clone that a save commits in. Nothing reads a configuration
+from there, and every save begins by setting its clone to the state of the branch. You can delete
+``<paths.cache>/web`` while no save runs: dzo makes the clones anew. A save that runs keeps waiting for its own
+clone, so wait for its end.
+
 HTTPS for the web interface and the API, certificate renewal and port 443 are in :ref:`web-https`.
 
 Health checks and crash loops

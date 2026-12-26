@@ -90,6 +90,12 @@ Routes without an instance in the path check the permission like this:
        each instance by name is not enough
    * - ``POST /config/apply``
      - ``config.apply`` is installation-wide, in the same way
+   * - ``GET /config/defaults``, ``GET /config/mods/<id>``, ``POST /config/preview``, ``POST /config/save``,
+       ``GET /config/save``, ``POST /config/save/cancel``
+     - ``config.edit`` is installation-wide, in the same way: admin on ``*`` (and a token for every instance)
+   * - ``GET /instances/<i>/config``
+     - ``view`` on that instance and the role operator or admin there; what the answer has depends on the role,
+       see :ref:`mods-and-times`
    * - ``GET /config/state``
      - ``view`` on at least one instance; what the answer has depends on the role, see :ref:`config-routes`
    * - ``GET /instances``, ``GET /``, ``GET /tiles/...``
@@ -284,7 +290,7 @@ The rule also holds if a lower role ever gets ``users.manage``.
 "installation":["audit.view",…]}``. ``roles`` is the effective role on each existing instance the person has
 one on. The web interface shows controls from it; the API checks every action regardless.
 ``installation`` is the installation-wide permissions they hold: ``audit.view``, ``ban.global``, ``ban.revoke_any``,
-``users.manage``, ``server.control_all`` and ``config.apply``. ``role`` stays the highest role anywhere.
+``users.manage``, ``server.control_all``, ``config.apply`` and ``config.edit``. ``role`` stays the highest role anywhere.
 
 dzo re-checks the streams (``/stream``) of a person every 60 seconds. When the
 session ended, the person was disabled or lost the right to view the instance,
@@ -692,6 +698,257 @@ file that ``last`` comes from.
 
 dzo hides the passwords of the RCon, the URLs of the webhooks and the user in a URL in ``error`` and ``output``. The full log
 is in ``journalctl --user -u dzo-apply@site``.
+
+
+.. _mods-and-times:
+
+The mods and the update times
+-----------------------------
+
+These routes show the mods of a server and its update times, review a change of them, and save it. A save makes one
+commit on the branch of the site repository and applies it on the servers afterwards. The site repository stays the
+only truth: a save needs ``site.remote`` and ``site.auto_push: true`` (:doc:`configuration`). Without them the
+pages are read-only, and a save answers ``409``.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 38 22 40
+
+   * - Request and JSON body
+     - Needs
+     - Does
+   * - ``GET /instances/<i>/config``
+     - ``view`` and the rank of an operator or admin on ``<i>``
+     - the mods and the times of a server, the commit that they come from, and whether and why not they can be
+       changed here
+   * - ``GET /config/defaults``
+     - ``config.edit``
+     - the same for the site defaults
+   * - ``GET /config/mods/<id>``
+     - ``config.edit``
+     - title, size and last update of a workshop item, before it is added
+   * - ``POST /config/preview`` ``{"base", "edits", "message"}``
+     - ``config.edit``
+     - what a save would do, before anything is written: the changed lines, the effects, the warnings, the same
+       change on other servers and the commits that come along; at most 256 KiB of body
+   * - ``POST /config/save`` the same body
+     - ``config.edit``
+     - answers ``202`` with ``{"id": "..."}``, and starts the save
+   * - ``GET /config/save``
+     - ``config.edit``
+     - the record of the current or the last save, and whether its service runs
+   * - ``POST /config/save/cancel`` ``{"id"}``
+     - ``config.edit``
+     - asks the save with this id to end, and answers its state
+
+``config.edit`` is installation-wide: an admin on ``*`` and a token for every instance. A save checks, pushes and
+applies the whole site, and a wrong mod list can keep a server from starting.
+
+The page of a server
+~~~~~~~~~~~~~~~~~~~~
+
+.. code-block:: json
+
+   {
+     "commit": "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d",
+     "editable": false,
+     "why": ["the checkout of the servers has changed files: instances/alpha/instance.yaml; commit them with ..."],
+     "blocked": "dirty",
+     "mods": [{"mod": "3808737783", "id": 3808737783, "on": true, "n": 0, "name": "HASHIMA AGG Halloween"},
+              {"mod": "dzo-admin", "id": 0, "server": true, "on": true, "n": 0, "name": "dzo-admin"}],
+     "mods_why": "",
+     "settings": [{"field": {"path": "updates.policy", "kind": "policy"}, "own": "notify", "default": "auto",
+                   "default_from": "dzo"}],
+     "ways": ["rcon", "chat"],
+     "locals": ["dzo-admin"],
+     "behind": [{"id": "ffeeddccbbaa99887766554433221100ffeeddcc", "author": "Ann", "subject": "fix"}]
+   }
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 80
+
+   * - Field
+     - Content
+   * - ``commit``
+     - the commit that the page shows: the newest one of the branch, or the one of the servers' checkout when the
+       branch cannot be read
+   * - ``editable``
+     - ``true`` when a save can run now: ``blocked`` is empty
+   * - ``why``
+     - why not, in full: the files or commits in the way, and the command that solves it. A caller without
+       ``config.edit`` gets one general sentence here instead, because files and commits can be about other servers
+   * - ``blocked``
+     - ``auto_push`` (``site.auto_push`` is false), ``remote`` (``site.remote`` is not set, or there is no checkout
+       of the servers), ``unreachable`` (the remote did not answer), ``dirty`` (the checkout has changed files),
+       ``ahead`` (the checkout has commits that the branch does not have), ``split`` (the two have parted). The
+       field is left out when nothing stands in the way
+   * - ``mods``
+     - every entry of the mods list of the file, switched on and off, in the order of the file: ``mod`` is the
+       workshop id or the name of a local mod, ``id`` is ``0`` for a local mod, ``n`` says which entry of the same
+       mod it is, ``on`` says whether it counts, and ``name`` is the note of the line, else the title from Steam,
+       else the key. ``running`` says what the server itself runs: ``starts`` (in the list, not running yet),
+       ``stops`` (still loaded until the next start), or nothing
+   * - ``mods_why``
+     - why the list cannot be changed here, for example a list in one line or a file that is a symbolic link. Then
+       the change has to be made in git
+   * - ``settings``
+     - one entry per setting: ``own`` is the value of the file, ``off`` the value of a switched-off line of it, and
+       ``default`` the value that counts when the file says nothing, from ``site`` (the defaults of ``site.yaml``)
+       or ``dzo`` (what the code uses). The field is left out when there is none
+   * - ``ways``
+     - how the two restart countdowns reach the players: shown, not edited
+   * - ``locals``
+     - the local mods of the repository that the server does not list
+   * - ``behind``
+     - at most 50 commits that are in git and not on the servers yet, with author and subject
+   * - ``servers``
+     - the servers of the site, on the page of the site defaults
+
+The body of a review and of a save
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``edits`` is a list of changes, each for one server (``instance``) or for the site defaults (no ``instance``).
+``action`` names what it does:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 80
+
+   * - Action and fields
+     - Does
+   * - ``mod_add`` ``{"mod", "title", "server", "local"}``
+     - adds ``- {id: 123}  # Title`` at the end of the active entries
+   * - ``mod_remove`` ``{"mod", "n"}``
+     - deletes the entry, switched on or off
+   * - ``mod_off``, ``mod_on`` ``{"mod", "n"}``
+     - switches the entry off (a ``#`` in front of the line) or on again
+   * - ``mod_move`` ``{"mod", "n", "to"}``
+     - moves the entry to its new place among all entries
+   * - ``set`` ``{"setting", "value"}``
+     - writes the value of the setting on its line, or into its block
+   * - ``reset`` ``{"setting"}``
+     - goes back to the default: the line goes
+   * - ``quiet_off``, ``quiet_on`` ``{"setting"}``
+     - comments the line out, or takes it back in
+
+``base`` is the commit that the page was made from. dzo compares only what the edits change: if that is the same in
+the newest commit, they go on top of it, whatever else changed. ``message`` is the commit message: valid UTF-8, at
+most 2000 bytes, no control characters but the ends of its lines. Without one dzo proposes it from the changes. The
+author is the name of the person in dzo, else the name of the token: never the Steam ID.
+
+The review
+~~~~~~~~~~
+
+.. code-block:: json
+
+   {
+     "files": [{"path": "instances/alpha/instance.yaml", "instance": "alpha",
+                "lines": [{"op": "-", "text": "  - {id: 3808737783}  # HASHIMA"}, {"op": "+", "text": "#  - {id: 3808737783}  # HASHIMA"}]}],
+     "effects": [{"instance": "alpha", "text": "at the next start, scheduled 03:00"}, {"text": "downloads 1.2 GB first (3 mods)"}],
+     "warnings": [{"instance": "alpha", "text": "the items of a mod that goes disappear at the next start"}],
+     "also_in": [{"instance": "beta", "title": "HASHIMA", "edit": {"instance": "beta", "action": "mod_off", "mod": "3808737783"}}],
+     "along": [{"id": "ffeeddccbbaa99887766554433221100ffeeddcc", "author": "Ann", "subject": "fix"}],
+     "message": "alpha: switch off HASHIMA"
+   }
+
+The lines are only the changed ones of each file: never other lines of a file, and never a secret of the site.
+``effects`` say what happens and when, ``warnings`` what a person should know, ``also_in`` the same change on another
+server, ready to add to the same save, and ``along`` the commits of others that come to the servers with this save.
+
+The save and its phases
+~~~~~~~~~~~~~~~~~~~~~~~
+
+``POST /config/save`` answers ``202 {"id": "..."}`` when the service of the save has started. The save runs as the
+systemd unit ``dzo-apply@save.service`` and outlives the request and a restart of ``dzo serve``. One save runs at a
+time: while its unit runs, a second one answers ``409`` with the record of the first, who began it and when.
+
+``GET /config/save`` answers the record:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 80
+
+   * - Field
+     - Content
+   * - ``id``, ``actor``, ``author``, ``message``, ``base``, ``edits``
+     - the request of the save, as it was given
+   * - ``phase``
+     - ``fetching`` (fetch the branch, make the edits, check that the files load), ``downloading`` (the mods that are
+       new or switched on, and the ones that the host lacks), ``checking`` (the whole site resolves, the unit sync
+       and the render pass as a dry run), ``pushing`` (the commit on the branch, then the push), ``applying`` (the
+       servers' checkout, then the units), and the end: ``done``, ``failed``, ``cancelled``
+   * - ``began``, ``updated``, ``ended``
+     - when the save began, when the record changed last, and when it ended
+   * - ``download``
+     - the mod that is being downloaded: ``mod``, ``title``, ``done``, ``total``, and ``waiting`` while it waits for
+       another download of Steam
+   * - ``round``
+     - the second or third try, when the branch got a commit while the save worked on it
+   * - ``commit``, ``pushed``
+     - the commit of the save, and whether it is on the branch. A save that failed after its push says so: the
+       change is in git, and not on the servers yet
+   * - ``conflict``
+     - the edits that somebody else changed in the meantime: ``edit``, ``by`` (the commit of the other), ``theirs``
+       and ``yours`` (the lines of both sides)
+   * - ``warnings``, ``error``
+     - what the save kept going with, and why it failed. No secret is in them
+   * - ``audited``
+     - ``true`` when the audit log has the end of this save
+   * - ``running``
+     - ``true`` while the service of the save runs. It is ``true`` as well while systemd does not answer: nobody may
+       be told that a save ended while it may run. An ended save is not asked about: ``running`` is ``false``
+
+``POST /config/save/cancel`` answers when the record says how the save ended, and after ten seconds at the latest: a
+save that has not ended then is no error, and ``GET /config/save`` says how far it is. Until ``pushing`` a cancel
+works, also while the save waits for Steam. From ``pushing`` on, and for an ended save, the answer is ``409``.
+
+The errors
+~~~~~~~~~~
+
+The errors of these routes have ``{"error"}`` and, when it is known, the field of the body that is wrong:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 10 25 65
+
+   * - Status
+     - Fields
+     - Why
+   * - ``400``
+     - ``field``, ``index``
+     - a value or an edit that cannot be made, with the name of the field and which edit it is
+   * - ``404``
+     - none
+     - a server that is not in the site, or a save id that no record has
+   * - ``409``
+     - ``blocked``, ``why``
+     - the site cannot be saved from here: the values of ``blocked`` are those of the page
+   * - ``409``
+     - ``conflicts``
+     - somebody else changed the same lines: the page shows both sides, and the person makes the change again
+   * - ``409``
+     - ``save``
+     - another save runs, or this one is beyond its push: the record says which, and who began it
+   * - ``502``, ``503``
+     - none
+     - the remote, Steam or systemd did not answer. Nothing was started
+   * - ``500``
+     - none
+     - anything else. The text is general, and the error is in ``journalctl --user -u dzo-serve``
+
+``403`` answers a caller without ``config.edit``, and one below the rank of an operator on the server of the page.
+``429`` answers a client that asks without end: the review and the workshop item share the general limit of 120
+requests a minute, the save, its cancel and the workshop item also the one of 30 a minute. ``503`` answers when this
+``dzo serve`` has no pages of the site to offer.
+
+The audit log has one entry for each save (``config.save``), each cancel (``config.save_cancel``) and each review
+that was refused (``config.preview``), with the servers of the edits, the name of the person and the result. The
+entry ``config.saved`` comes when the save ends, with its commit: also when it ends while ``dzo serve`` is down. A
+review that works is not noted. Neither are the texts of the edits nor the values of the site.
+
+An existing token with the role admin and no list of instances has ``config.edit`` after the upgrade. A ``dzo web``
+of an older version does not use these routes, and shows no page for them.
 
 .. _acting:
 

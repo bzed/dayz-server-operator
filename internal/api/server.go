@@ -49,6 +49,8 @@ type Server struct {
 	Moderation Moderation
 	// Control restarts, stops and starts the servers; nil answers these routes 503.
 	Control Control
+	// Editor reads, reviews and saves the site from the web interface; nil answers these routes 503.
+	Editor Editor
 	// Vehicles holds the last driver of each vehicle (the vehicle records); nil lists the vehicles as the mod reports them.
 	Vehicles VehicleRecords
 	// Structures holds the builder and the last worker of each base object (the structure records); nil
@@ -388,6 +390,13 @@ func (s *Server) Handler() http.Handler {
 	route("POST "+base+"/instances/start", PermServerControlAll, false, s.controlled(s.startAll))
 	route("GET "+base+"/config/state", PermView, false, s.controlled(s.configState))
 	route("POST "+base+"/config/apply", PermConfigApply, false, s.controlled(s.applyConfig))
+	route("GET "+base+"/instances/{instance}/config", PermView, true, s.edited(s.instanceConfig))
+	route("GET "+base+"/config/defaults", PermConfigEdit, false, s.edited(s.defaultsConfig))
+	route("GET "+base+"/config/mods/{id}", PermConfigEdit, false, s.edited(s.workshopItem))
+	route("POST "+base+"/config/preview", PermConfigEdit, false, s.edited(s.reviewConfig))
+	route("POST "+base+"/config/save", PermConfigEdit, false, s.edited(s.saveConfig))
+	route("GET "+base+"/config/save", PermConfigEdit, false, s.edited(s.saveStateRoute))
+	route("POST "+base+"/config/save/cancel", PermConfigEdit, false, s.edited(s.cancelSave))
 	route("GET "+base+"/bans", PermBanView, false, s.listBans)
 	route("POST "+base+"/bans", PermBanInstance, false, s.createBan)
 	route("GET "+base+"/bans/{id}", PermBanView, false, s.getBan)

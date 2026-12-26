@@ -44,7 +44,7 @@ built-in ones. An entry of the same name replaces the built-in entry as a whole.
      remote: ssh://git@<git host>/<you>/dayz-site.git   # default: empty (not configured)
      branch: main                                 # default: empty, required with remote
      deploy_key_path: /var/lib/dzo/secrets/site_ed25519   # default: empty (ssh's own keys)
-     auto_push: false                             # default
+     auto_push: false                             # default: the web interface cannot save
 
    steam:
      account: <steam account name>   # default: empty
@@ -164,8 +164,18 @@ the file and print what is wrong. A key dzo does not know is ignored.
       An SSH private key (normally below ``paths.secrets``) used to fetch and push the
       site repository. Empty uses ssh's own keys and agent.
    ``auto_push``
-      ``true`` pushes the commits dzo makes itself (``dzo mod add``, edits in the web
-      interface) to ``remote`` at once; ``false`` only commits them in the checkout.
+      ``true`` pushes the commits that dzo makes itself to ``remote`` at once: those of ``dzo mod add`` and the
+      other commands that edit the site, and those of the saves of the web interface. ``false`` only commits them
+      in the checkout.
+
+      ``auto_push`` also switches the saves of the web interface on. With ``false`` the pages of the mods and the
+      update times are read-only, and a save is refused with the reason and the key to set
+      (:ref:`mods-and-times`). The deploy key of ``deploy_key_path`` must be allowed to push to ``branch``, and
+      the remote must answer: a save fetches the branch, makes the edited lines, downloads the mods that the
+      change needs, checks the whole site, commits the edited files, pushes them and applies them on the servers.
+      It writes one commit, with the name of the person who saved. A change of ``auto_push`` counts at the next
+      look at the pages, without a restart. ``remote``, ``branch`` and ``deploy_key_path`` are read when
+      ``dzo serve`` starts: a changed key or URL counts after a restart of ``dzo serve``.
 
 ``steam.account``
    The Steam account steamcmd logs in with for downloads. ``dzo steam login`` creates the

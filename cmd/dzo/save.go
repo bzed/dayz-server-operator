@@ -360,7 +360,7 @@ func applier(cmd *cobra.Command, configPath string) func(context.Context) error 
 			return err
 		}
 		file := control.ApplyPath(cfg.Paths.DB)
-		if err := control.BeginApply(file, time.Now(), saveActor(cfg)); err != nil {
+		if err := control.BeginApply(file, control.SaveUnit, time.Now(), saveActor(cfg)); err != nil {
 			return err
 		}
 		return withResult(cmd, configPath, file, func() error {
