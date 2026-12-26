@@ -96,6 +96,8 @@ Main metrics
    * - ``dzo_disk_free_bytes``, ``dzo_cache_bytes``
      - disk usage
 
+.. _icinga:
+
 Icinga
 ------
 
@@ -108,7 +110,8 @@ monitoring plugins that follow the usual OK/WARNING/CRITICAL/UNKNOWN rules:
    # players, uptime, restarts and mission drift as perfdata
    dzo check remote --url https://<game host>:9464/status/deerisle --instance deerisle
 
-   # the host: Steam login and session; pending updates, failed jobs and free disk as perfdata
+   # the host: Steam login and the age of the last update check;
+   # pending updates, failed jobs and free disk as perfdata
    dzo check remote --url https://<game host>:9464/status
 
    # the game server itself, independent of dzo
@@ -117,6 +120,59 @@ monitoring plugins that follow the usual OK/WARNING/CRITICAL/UNKNOWN rules:
 With ``--instance``, ``--url`` must name the instance's own ``/status/<instance>``: dzo fetches the URL as
 it is. ``--timeout`` (default 10 s) limits the request. ``dzo check remote`` sends no bearer token and no
 client certificate. Give the Icinga host access through ``exporter.allow``.
+
+The check of the host is WARNING in these cases:
+
+* ``Steam login required``: Steam refused the session. The message says since when (in UTC) and why.
+  Run ``dzo steam login``.
+* ``Steam session invalid``: no login is recorded. Run ``dzo steam login``.
+* ``no update check since ...``: the last update check is more than 3 hours old, or none has run yet.
+  The update check tests the Steam login, so the state of the login is not known without it. Look at
+  ``systemctl --user status dzo-update-check.timer dzo-update-check.service``. After a long pause this
+  warning can stay after ``dzo steam login`` until the next hourly check.
+
+If the exporter listens only on ``127.0.0.1``, run the check on the game host through its Icinga agent.
+This example checks one host. Put the ``CheckCommand`` in a global zone, for example
+``zones.d/global-templates/``, because the agent needs it too. Put the rest in the zone of the parent, for
+example ``zones.d/master/``. The endpoint of the agent must have the name of the host. Set ``vars.dzo_url``
+on each game host, and change the port to the one of ``exporter.listen``:
+
+.. code-block:: none
+
+   object CheckCommand "dzo-remote" {
+     command = [ "/usr/bin/dzo", "check", "remote" ]
+     arguments = {
+       "--url" = { value = "$dzo_url$", required = true }
+       "--instance" = "$dzo_instance$"
+       "--timeout" = "$dzo_timeout$"
+     }
+     vars.dzo_timeout = "10s"
+   }
+
+   object Host "gamehost" {
+     check_command = "cluster-zone"
+     vars.dzo_url = "http://127.0.0.1:9464/status"
+     vars.dzo_instances = [ "deerisle" ]
+   }
+
+   // Steam login and update checks
+   apply Service "dzo" {
+     check_command = "dzo-remote"
+     command_endpoint = host.name
+     check_interval = 5m
+     retry_interval = 1m
+     assign where host.vars.dzo_url
+   }
+
+   // one service per game server
+   apply Service "dzo-" for (instance in host.vars.dzo_instances) {
+     check_command = "dzo-remote"
+     command_endpoint = host.name
+     check_interval = 1m
+     retry_interval = 30s
+     vars.dzo_url = host.vars.dzo_url + "/" + instance
+     vars.dzo_instance = instance
+   }
 
 Discord
 -------

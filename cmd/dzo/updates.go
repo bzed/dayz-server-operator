@@ -39,7 +39,11 @@ func updateInfo(cfg *config.Config) func() exporter.Updates {
 		if err != nil {
 			return exporter.Updates{}
 		}
-		return exporter.Updates{PendingByInstance: st.Pending(), LastCheck: st.LastCheck.Unix()}
+		up := exporter.Updates{PendingByInstance: st.Pending()}
+		if !st.LastCheck.IsZero() {
+			up.LastCheck = st.LastCheck.Unix()
+		}
+		return up
 	}
 }
 
@@ -223,9 +227,10 @@ func newUpdateCheckCmd() *cobra.Command {
 					return err == nil && st.AuthRequired
 				},
 				MarkAuthRequired: func() {
-					if st, err := steam.LoadStatus(steamStatusPath(cfg)); err == nil {
-						st.AuthRequired = true
-						_ = st.Save(steamStatusPath(cfg))
+					// Usually recorded already, with the reason; this covers a failure steamcmd did not explain.
+					err := editSteamStatus(cfg, func(s *steam.Status) { s.RequireLogin(steam.FailureUnknown, time.Now()) })
+					if err != nil {
+						_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: the expired Steam login is not recorded: %v\n", err)
 					}
 				},
 				NextScheduledRestart: func(ctx context.Context, inst *resolve.Instance) (instance.Schedule, error) {
@@ -250,7 +255,17 @@ func newUpdateCheckCmd() *cobra.Command {
 					}
 					set = mergeSets(set, s)
 				}
-				return installMods(cmd, &f, cfg, tree, set, false)
+				f.loginTested = false
+				if err := installMods(cmd, &f, cfg, tree, set, false); err != nil || f.loginTested || len(set.workshop) == 0 {
+					return err
+				}
+				// Nothing was to download, so steamcmd did not run. Test the login anyway: an expired one
+				// shall show before an update needs it.
+				in, err := f.installer(cmd, cfg)
+				if err != nil {
+					return err
+				}
+				return in.CheckLogin(ctx)
 			}
 			e.Launch = func(ctx context.Context, inst *resolve.Instance, mods []string, t jobs.Timeline) error {
 				t.Text = jobs.OneLine(t.Text, jobs.MaxText)

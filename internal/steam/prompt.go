@@ -76,9 +76,11 @@ const (
 	FailureAccountLogonDenied FailureReason = "account_logon_denied"
 	//nolint:gosec // G101: this is a FailureReason label describing an absent cached session, not a credential value
 	FailureCachedCredentialsGone FailureReason = "cached_credentials_not_found"
-	FailureRateLimited           FailureReason = "rate_limited"
-	FailureNoSubscription        FailureReason = "no_subscription"
-	FailureUnknown               FailureReason = "unknown"
+	// FailureLoginPrompt: steamcmd asked an unattended caller for a password or a code.
+	FailureLoginPrompt    FailureReason = "login_prompt"
+	FailureRateLimited    FailureReason = "rate_limited"
+	FailureNoSubscription FailureReason = "no_subscription"
+	FailureUnknown        FailureReason = "unknown"
 )
 
 // ansiRe matches the colour codes steamcmd prints on a terminal, which sit

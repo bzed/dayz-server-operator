@@ -26,6 +26,7 @@ type AppUpdateOptions struct {
 	BetaBranch   string // optional
 	BetaPassword string // optional, only meaningful with BetaBranch
 	Validate     bool
+	OnLogin      func(steam.Result) // optional; see Installer.OnLogin
 }
 
 // WorkshopDownloadOptions configures a `+workshop_download_item` job.
@@ -36,6 +37,7 @@ type WorkshopDownloadOptions struct {
 	ItemIDs       []uint64
 	InstallDir    string // +force_install_dir: items land in <dir>/steamapps/workshop/content/<app>/<id>
 	Validate      bool
+	OnLogin       func(steam.Result) // optional; see Installer.OnLogin
 }
 
 // JobResult is the outcome of one non-interactive steamcmd job.
@@ -63,16 +65,39 @@ const jobKillGraceDelay = 5 * time.Second
 // Run returns a non-nil error), or it may reject the cached credentials
 // outright with no prompt at all (Run returns a classified failure
 // Result with a nil error) - both must map to ErrAuthRequired here, or
-// the caller would treat the second case as a successful login.
-func ensureLoggedIn(ctx context.Context, command, account string) error {
-	result, err := steam.Run(ctx, steam.Options{Command: command, Account: account, Prompter: steam.NonInteractivePrompter{}})
+// the caller would treat the second case as a successful login. A rate
+// limit is an ordinary error: it passes on its own and needs no new login.
+func ensureLoggedIn(ctx context.Context, command, account string, onLogin func(steam.Result)) error {
+	result, err := login(ctx, command, account, onLogin)
 	if err != nil {
 		return err
 	}
-	if !result.Success {
-		return fmt.Errorf("%w: %s", steam.ErrAuthRequired, result.Reason)
+	switch {
+	case result.Success:
+		return nil
+	case result.Reason == steam.FailureRateLimited:
+		return fmt.Errorf("product: the Steam login failed: %s (try again later)", result.Reason)
 	}
-	return nil
+	return fmt.Errorf("%w: %s", steam.ErrAuthRequired, result.Reason)
+}
+
+// login tries the cached session and reports how that went to onLogin. An error that is not
+// steam.ErrAuthRequired (no steamcmd, cancelled) says nothing about the session and is not reported.
+func login(ctx context.Context, command, account string, onLogin func(steam.Result)) (steam.Result, error) {
+	result, err := steam.Run(ctx, steam.Options{Command: command, Account: account, Prompter: steam.NonInteractivePrompter{}})
+	if errors.Is(err, steam.ErrAuthRequired) {
+		result.Success, result.Reason = false, steam.FailureLoginPrompt
+	} else if err != nil {
+		return result, err
+	}
+	report(onLogin, result)
+	return result, err
+}
+
+func report(onLogin func(steam.Result), r steam.Result) {
+	if onLogin != nil {
+		onLogin(r)
+	}
 }
 
 // RunAppUpdate downloads/updates a product build. The login phase is
@@ -87,7 +112,7 @@ func RunAppUpdate(ctx context.Context, opts AppUpdateOptions) (JobResult, error)
 	if command == "" {
 		command = "steamcmd"
 	}
-	if err := ensureLoggedIn(ctx, command, opts.Account); err != nil {
+	if err := ensureLoggedIn(ctx, command, opts.Account, opts.OnLogin); err != nil {
 		if errors.Is(err, steam.ErrAuthRequired) {
 			return JobResult{AuthRequired: true}, nil
 		}
@@ -120,6 +145,7 @@ func RunAppUpdate(ctx context.Context, opts AppUpdateOptions) (JobResult, error)
 		return result, nil
 	}
 	if containsFold(log, appAuthFailureMarker) {
+		report(opts.OnLogin, steam.Result{Reason: steam.FailureInvalidPassword})
 		result.AuthRequired = true
 		return result, nil
 	}
@@ -138,7 +164,7 @@ func RunWorkshopDownload(ctx context.Context, opts WorkshopDownloadOptions) (Job
 	if command == "" {
 		command = "steamcmd"
 	}
-	if err := ensureLoggedIn(ctx, command, opts.Account); err != nil {
+	if err := ensureLoggedIn(ctx, command, opts.Account, opts.OnLogin); err != nil {
 		if errors.Is(err, steam.ErrAuthRequired) {
 			return JobResult{AuthRequired: true}, nil
 		}
@@ -164,6 +190,7 @@ func RunWorkshopDownload(ctx context.Context, opts WorkshopDownloadOptions) (Job
 		return result, err
 	}
 	if containsFold(log, appAuthFailureMarker) {
+		report(opts.OnLogin, steam.Result{Reason: steam.FailureInvalidPassword})
 		result.AuthRequired = true
 		return result, nil
 	}

@@ -42,19 +42,44 @@ func TestEvaluateInstanceOK(t *testing.T) {
 	assert.Contains(t, r.Output(), "3/60")
 }
 
-func TestEvaluateGlobalSteamAuthRequired(t *testing.T) {
-	r := EvaluateGlobal(GlobalStatus{SteamAuthRequired: true})
-	assert.Equal(t, StatusWarning, r.Status)
-}
-
-func TestEvaluateGlobalSteamSessionInvalid(t *testing.T) {
-	r := EvaluateGlobal(GlobalStatus{SteamSessionValid: false})
-	assert.Equal(t, StatusWarning, r.Status)
-}
-
-func TestEvaluateGlobalOK(t *testing.T) {
-	r := EvaluateGlobal(GlobalStatus{SteamSessionValid: true})
-	assert.Equal(t, StatusOK, r.Status)
+func TestEvaluateGlobal(t *testing.T) {
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	fresh := now.Add(-time.Hour).Unix()
+	cases := map[string]struct {
+		g    GlobalStatus
+		want Status
+		says []string
+	}{
+		"all is well": {GlobalStatus{SteamSessionValid: true, UpdateLastCheckUnix: fresh}, StatusOK, []string{"operator healthy"}},
+		"login required": {
+			GlobalStatus{
+				SteamAuthRequired: true, SteamAuthRequiredReason: "login_prompt", UpdateLastCheckUnix: fresh,
+				SteamAuthRequiredSinceUnix: now.Add(-49 * time.Hour).Unix(),
+			},
+			StatusWarning,
+			[]string{"Steam login required", "since 2026-12-23 11:00 UTC", "login_prompt", "dzo steam login"},
+		},
+		"login required, reported by an older dzo": {GlobalStatus{SteamAuthRequired: true}, StatusWarning, []string{"Steam login required"}},
+		"never logged in":                          {GlobalStatus{UpdateLastCheckUnix: fresh}, StatusWarning, []string{"Steam session invalid"}},
+		"the check is late": {
+			GlobalStatus{SteamSessionValid: true, UpdateLastCheckUnix: now.Add(-4 * time.Hour).Unix()}, StatusWarning,
+			[]string{"no update check since 2026-12-25 08:00 UTC", "dzo-update-check.timer"},
+		},
+		"just in time":       {GlobalStatus{SteamSessionValid: true, UpdateLastCheckUnix: now.Add(-3 * time.Hour).Unix()}, StatusOK, nil},
+		"no check so far":    {GlobalStatus{SteamSessionValid: true}, StatusWarning, []string{"no update check has run yet"}},
+		"the zero Go time":   {GlobalStatus{SteamSessionValid: true, UpdateLastCheckUnix: time.Time{}.Unix()}, StatusWarning, []string{"no update check has run yet"}},
+		"the login is first": {GlobalStatus{SteamAuthRequired: true, UpdateLastCheckUnix: 1}, StatusWarning, []string{"Steam login required"}},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := EvaluateGlobal(c.g, now)
+			assert.Equal(t, c.want, r.Status, r.Message)
+			for _, s := range c.says {
+				assert.Contains(t, r.Message, s)
+			}
+			assert.NotContains(t, r.Message, "1970")
+		})
+	}
 }
 
 func TestCheckResultOutputFormat(t *testing.T) {
@@ -96,7 +121,7 @@ func TestCheckRemoteInstance(t *testing.T) {
 
 func TestCheckRemoteGlobal(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(Snapshot{Global: GlobalStatus{SteamSessionValid: true}})
+		_ = json.NewEncoder(w).Encode(Snapshot{Global: GlobalStatus{SteamSessionValid: true, UpdateLastCheckUnix: time.Now().Unix()}})
 	}))
 	defer server.Close()
 

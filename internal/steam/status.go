@@ -16,8 +16,13 @@ import (
 // wired to a real backend by internal/instance) the source of
 // dzo_steam_session_valid/dzo_steam_auth_required.
 type Status struct {
-	Account           string        `json:"account"`
-	AuthRequired      bool          `json:"auth_required"`
+	Account      string `json:"account"`
+	AuthRequired bool   `json:"auth_required"`
+	// AuthRequiredSince and AuthRequiredReason tell when and why Steam first refused the session;
+	// later failures do not change them. A status written before dzo 0.14 has neither.
+	AuthRequiredSince  *time.Time    `json:"auth_required_since,omitempty"`
+	AuthRequiredReason FailureReason `json:"auth_required_reason,omitempty"`
+
 	LastLoginAt       *time.Time    `json:"last_login_at,omitempty"`
 	LastSuccessAt     *time.Time    `json:"last_success_at,omitempty"`
 	LastFailureAt     *time.Time    `json:"last_failure_at,omitempty"`
@@ -77,7 +82,7 @@ func (s *Status) Record(account string, result Result, now time.Time) {
 	s.Account = account
 	s.LastLoginAt = &now
 	if result.Success {
-		s.AuthRequired = false
+		s.AuthRequired, s.AuthRequiredSince, s.AuthRequiredReason = false, nil, ""
 		s.LastSuccessAt = &now
 		s.LastFailureReason = ""
 		return
@@ -85,8 +90,17 @@ func (s *Status) Record(account string, result Result, now time.Time) {
 	s.LastFailureAt = &now
 	s.LastFailureReason = result.Reason
 	if IsAuthFailure(result.Reason) {
-		s.AuthRequired = true
+		s.RequireLogin(result.Reason, now)
 	}
+}
+
+// RequireLogin notes that a person must log in again. It keeps the time and the reason of the first call
+// until a login succeeds.
+func (s *Status) RequireLogin(reason FailureReason, now time.Time) {
+	if s.AuthRequired {
+		return
+	}
+	s.AuthRequired, s.AuthRequiredSince, s.AuthRequiredReason = true, &now, reason
 }
 
 // IsAuthFailure reports whether reason means a human needs to
@@ -97,7 +111,7 @@ func (s *Status) Record(account string, result Result, now time.Time) {
 // (§C7) from a non-interactive steamcmd failure.
 func IsAuthFailure(reason FailureReason) bool {
 	switch reason {
-	case FailureInvalidPassword, FailureGuardCodeMismatch, FailureAccountLogonDenied, FailureCachedCredentialsGone:
+	case FailureInvalidPassword, FailureGuardCodeMismatch, FailureAccountLogonDenied, FailureCachedCredentialsGone, FailureLoginPrompt:
 		return true
 	default:
 		return false

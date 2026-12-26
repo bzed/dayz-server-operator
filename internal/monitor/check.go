@@ -118,18 +118,38 @@ func EvaluateInstance(inst InstanceStatus) CheckResult {
 	}
 }
 
-// EvaluateGlobal turns host-wide status into a check result.
-func EvaluateGlobal(g GlobalStatus) CheckResult {
+// maxUpdateCheckAge is how old the last update check may be. dzo-update-check.timer runs at least hourly.
+const maxUpdateCheckAge = 3 * time.Hour
+
+func utc(unix int64) string { return time.Unix(unix, 0).UTC().Format("2006-01-02 15:04 UTC") }
+
+// EvaluateGlobal turns host-wide status into a check result. The update check is what tests the Steam
+// login, so without a recent one the state of the login is not known.
+func EvaluateGlobal(g GlobalStatus, now time.Time) CheckResult {
 	perf := []PerfDatum{
 		{Label: "updates_pending", Value: float64(g.UpdatesPending)},
 		{Label: "jobs_failed", Value: float64(sumInts(g.JobsFailedTotal))},
 		{Label: "disk_free", Value: float64(g.DiskFreeBytes), UOM: "B"},
 	}
 	if g.SteamAuthRequired {
-		return CheckResult{Status: StatusWarning, Message: "Steam login required", Perf: perf}
+		msg := "Steam login required"
+		if g.SteamAuthRequiredSinceUnix > 0 {
+			msg += " since " + utc(g.SteamAuthRequiredSinceUnix)
+		}
+		if g.SteamAuthRequiredReason != "" {
+			msg += " (" + g.SteamAuthRequiredReason + ")"
+		}
+		return CheckResult{Status: StatusWarning, Message: msg + ", run dzo steam login; updates are paused", Perf: perf}
 	}
 	if !g.SteamSessionValid {
 		return CheckResult{Status: StatusWarning, Message: "Steam session invalid", Perf: perf}
+	}
+	if g.UpdateLastCheckUnix <= 0 {
+		return CheckResult{Status: StatusWarning, Message: "no update check has run yet, look at dzo-update-check.timer", Perf: perf}
+	}
+	if now.Sub(time.Unix(g.UpdateLastCheckUnix, 0)) > maxUpdateCheckAge {
+		msg := "no update check since " + utc(g.UpdateLastCheckUnix) + ", look at dzo-update-check.timer"
+		return CheckResult{Status: StatusWarning, Message: msg, Perf: perf}
 	}
 	return CheckResult{Status: StatusOK, Message: "operator healthy", Perf: perf}
 }
@@ -154,7 +174,7 @@ func CheckRemoteGlobal(ctx context.Context, url string, timeout time.Duration) (
 	if err := fetchJSON(ctx, url, timeout, &snap); err != nil {
 		return CheckResult{}, err
 	}
-	return EvaluateGlobal(snap.Global), nil
+	return EvaluateGlobal(snap.Global, time.Now()), nil
 }
 
 func fetchJSON(ctx context.Context, url string, timeout time.Duration, v any) error {

@@ -133,16 +133,16 @@ func (c *Collector) Refresh(ctx context.Context) {
 
 func (c *Collector) collect(ctx context.Context) monitor.Snapshot {
 	snap := monitor.Snapshot{Global: c.global()}
-	tree, err := c.Load()
-	if err != nil {
-		snap.Global.JobsFailedTotal = map[string]int{"site_load": 1}
-		return snap
-	}
 	var up Updates
 	if c.Updates != nil {
 		up = c.Updates()
 	}
 	snap.Global.UpdateLastCheckUnix = up.LastCheck
+	tree, err := c.Load()
+	if err != nil {
+		snap.Global.JobsFailedTotal = map[string]int{"site_load": 1}
+		return snap
+	}
 	slow := c.slowData(tree)
 
 	names := tree.InstanceNames()
@@ -179,6 +179,10 @@ func (c *Collector) global() monitor.GlobalStatus {
 	}
 	if st, err := steam.LoadStatus(filepath.Join(c.Cfg.Paths.Secrets, "steam-status.json")); err == nil {
 		g.SteamAuthRequired = st.AuthRequired
+		if st.AuthRequired && st.AuthRequiredSince != nil {
+			g.SteamAuthRequiredSinceUnix = st.AuthRequiredSince.Unix()
+		}
+		g.SteamAuthRequiredReason = string(st.AuthRequiredReason)
 		g.SteamSessionValid = st.LastSuccessAt != nil && !st.AuthRequired
 	}
 	var fsst unix.Statfs_t

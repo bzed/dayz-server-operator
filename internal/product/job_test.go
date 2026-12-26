@@ -10,6 +10,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/bzed/dayz-server-operator/internal/steam"
 )
 
 // writeFakeSteamcmd writes a shell script that scripts steamcmd for a job
@@ -207,4 +209,62 @@ func TestExtractItemID(t *testing.T) {
 	assert.False(t, ok, "expected ok=false when marker is absent")
 	_, ok = extractItemID("downloaded item notanumber", "downloaded item")
 	assert.False(t, ok, "expected ok=false when what follows isn't numeric")
+}
+
+func TestEveryLoginIsReported(t *testing.T) {
+	check := func(script string) (steam.Result, error) {
+		var seen []steam.Result
+		in := &Installer{CacheRoot: t.TempDir(), Command: script, Account: "bob", OnLogin: func(r steam.Result) { seen = append(seen, r) }}
+		err := in.CheckLogin(t.Context())
+		require.Len(t, seen, 1)
+		return seen[0], err
+	}
+
+	r, err := check(writeFakeSteamcmd(t, ""))
+	require.NoError(t, err)
+	assert.True(t, r.Success)
+
+	r, err = check(writeFakeSteamcmdNoLogin(t, "echo 'FAILED (Invalid Password)'\n"))
+	require.ErrorIs(t, err, steam.ErrAuthRequired)
+	assert.Equal(t, steam.FailureInvalidPassword, r.Reason)
+
+	// steamcmd asks for the password: there is no session
+	r, err = check(writeFakeSteamcmdNoLogin(t, "printf 'password: '\nsleep 0.3\n"))
+	require.ErrorIs(t, err, steam.ErrAuthRequired)
+	assert.Equal(t, steam.FailureLoginPrompt, r.Reason)
+
+	// neither says anything about the session
+	for _, line := range []string{"FAILED (Rate Limit Exceeded)", "no connection"} {
+		_, err = check(writeFakeSteamcmdNoLogin(t, "echo '"+line+"'\n"))
+		require.Error(t, err, line)
+		require.NotErrorIs(t, err, steam.ErrAuthRequired, line)
+	}
+}
+
+func TestARateLimitNeedsNoNewLogin(t *testing.T) {
+	script := writeFakeSteamcmdNoLogin(t, "echo 'FAILED (Rate Limit Exceeded)'\n")
+	res, err := RunAppUpdate(t.Context(), AppUpdateOptions{Command: script, Account: "bob", AppID: 1, InstallDir: t.TempDir()})
+	require.ErrorContains(t, err, "rate_limited")
+	require.NotErrorIs(t, err, steam.ErrAuthRequired)
+	assert.False(t, res.AuthRequired)
+}
+
+func TestALoginThatExpiresDuringTheJobIsReported(t *testing.T) {
+	script := writeFakeSteamcmdNoLogin(t, `
+case "$*" in
+  *app_update*|*workshop_download_item*) echo "FAILED (Invalid Password)" ;;
+  *) echo "Waiting for user info...OK" ;;
+esac
+`)
+	var seen []steam.Result
+	see := func(r steam.Result) { seen = append(seen, r) }
+	_, err := RunAppUpdate(t.Context(), AppUpdateOptions{Command: script, Account: "bob", AppID: 1, InstallDir: t.TempDir(), OnLogin: see})
+	require.NoError(t, err)
+	_, err = RunWorkshopDownload(t.Context(), WorkshopDownloadOptions{Command: script, Account: "bob", WorkshopAppID: 1, ItemIDs: []uint64{1}, OnLogin: see})
+	require.NoError(t, err)
+	require.Len(t, seen, 4)
+	for _, i := range []int{1, 3} {
+		assert.False(t, seen[i].Success)
+		assert.Equal(t, steam.FailureInvalidPassword, seen[i].Reason)
+	}
 }
