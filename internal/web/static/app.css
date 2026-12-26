@@ -681,3 +681,39 @@ html:has(.setbar:not([hidden])) { scroll-padding-bottom: 4.5rem; }
   .mods .rmw { display: none; }
   .modtop button { min-height: 2.5rem; }
 }
+
+/* ---- the review of the changes ---- */
+/* The dialog is wide enough for the changed lines of two files, and no wider than the window. */
+#review:modal { width: min(52rem, calc(100vw - 2rem)); max-height: 90dvh; overscroll-behavior: contain; }
+#review h2 { margin-top: .9rem; }
+.rvform .rvmsg { display: grid !important; grid-template-columns: minmax(0, 1fr); gap: .15rem; margin: .8rem 0 .2rem; color: var(--muted) !important; font-size: .9rem !important; }
+.rvform .rvmsg input { width: 100%; margin: 0; color: var(--ink); font-size: 1rem; }
+.rvnotes { list-style: none; margin: .5rem 0; padding: 0; display: grid; gap: .3rem; }
+.rvnotes li { margin: 0; }
+.rveffects li { color: var(--muted); }
+.rvfile { margin: .9rem 0 .3rem; font: 600 1.05rem/1.25 var(--display); overflow-wrap: anywhere; }
+.rvgo { margin: .3rem 0; }
+.rvwho { margin: .7rem 0 .2rem; font-weight: 600; }
+.rvcommits { list-style: none; margin: .2rem 0; padding: 0; display: grid; gap: .2rem; overflow-wrap: anywhere; }
+.rvnote { color: var(--muted); }
+.rvform .btns { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-top: .9rem; }
+.rvform .btns button, .rvform .btns .btn { margin: 0; }
+.rvform .btns [data-dialog-close] { margin-left: auto; }
+.rvwait { display: none; color: var(--muted); font-size: .9rem; }
+.rvform.htmx-request .rvwait, .setbar .review.htmx-request .rvwait { display: inline; }
+.setbar .review .rvwait { display: none; }
+.setbar .review.htmx-request .rvw { display: none; }
+.rvalso { border: 0; margin: .9rem 0 0; padding: 0; }
+.rvalso legend { padding: 0 0 .3rem; font: 600 1.05rem/1.2 var(--display); }
+.rvalso .check { display: inline-flex; margin-right: 1.2rem; }
+/* The changed lines of a file: the sign before a line is text, so that it reads without a colour. */
+.dl { width: 100%; border-collapse: collapse; margin: 0 0 .4rem; font: .88rem/1.4 ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; }
+.dl td { padding: .05rem .3rem; text-align: left; vertical-align: top; border: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.dl .sign { width: 1.4rem; text-align: center; user-select: none; }
+.dl .del .txt { color: var(--muted); text-decoration: line-through; }
+.dl .add .txt { color: var(--ink); font-weight: 600; }
+@media (max-width: 700px) {
+  #review:modal { width: calc(100vw - 1rem); max-height: 96dvh; }
+  .dl .sign { width: 1.1rem; }
+  .rvalso .check { display: flex; margin-right: 0; }
+}

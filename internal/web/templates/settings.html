@@ -24,9 +24,10 @@
   {{if .Rows}}<ol class="mods{{if .Ctl}} edit{{end}}" role="list">{{range .Rows}}{{template "modrow" .}}{{end}}</ol>
   {{else}}<p class="empty">No mods yet.{{if .Ctl}} <button type="button" class="quiet" data-dialog="addmod">Add the first one.</button>{{end}}</p>{{end}}
   {{if .Ctl}}<p class="sr" role="status"></p>
-  <div class="setbar" hidden><span class="setcount"></span><button type="button" class="quiet discard">Discard</button></div>{{end}}
+  <div class="setbar" hidden><span class="setcount"></span><button type="button" class="quiet discard">Discard</button><button type="button" class="review" hx-post="/b/{{.Backend}}/i/{{.Instance}}/settings/review" hx-target="#review" hx-swap="innerHTML" hx-disabled-elt="this"><i class="fa fa-search" aria-hidden="true"></i><span class="rvw">Review…</span><span class="rvwait">Comparing with the repository…</span></button></div>{{end}}
 </form>
 {{if .Ctl}}{{template "adddialog" .}}{{template "newmod" .}}
+{{template "reviewdialog" .}}
 <script src="/static/settings.js" defer></script>{{end}}
 {{end}}
 {{template "foot" .}}{{end}}

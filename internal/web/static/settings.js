@@ -342,6 +342,76 @@
     e.preventDefault();
   });
 
+  // ---- the review of the changes ----
+
+  // The dialog of a review is filled by htmx, as the form of a restart is: the page behind it keeps the edits,
+  // so closing it is no loss. Every text of an answer comes from dzo serve, from git or from Steam, so it is
+  // text in the page too.
+  var review = document.getElementById('review');
+  var ask = bar && bar.querySelector('.review');
+  var asked = null; // what opened the dialog, for the focus when it closes
+
+  function nowhere() { return !document.activeElement || document.activeElement === document.body; }
+
+  if (review) {
+    document.addEventListener('htmx:afterSettle', function (e) {
+      if (e.detail.target !== review) { return; }
+      if (!review.open) {
+        asked = e.detail.requestConfig.elt;
+        review.showModal();
+      }
+      var field = review.querySelector('.rvform input[name=message]');
+      var to = field || review.querySelector('[data-dialog-close]') || review;
+      to.focus({preventScroll: true});
+    });
+
+    review.addEventListener('close', function () {
+      review.textContent = '';
+      var back = asked && asked.isConnected && !asked.disabled ? asked : ask;
+      if (back && back.isConnected && !back.disabled) { back.focus({preventScroll: true}); }
+    });
+
+    // The name of a row in an answer leads to it: the dialog closes and the row has the focus.
+    review.addEventListener('click', function (e) {
+      var go = e.target.closest ? e.target.closest('[data-goto]') : null;
+      if (!go) { return; }
+      var row = rowOf(go.getAttribute('data-goto'));
+      review.close();
+      if (row) { showRow(row); }
+    });
+  }
+
+  // The button that asks for the review is disabled until the answer: it says what it does meanwhile, and the
+  // focus goes back to it, because a disabled button has none.
+  if (ask) {
+    document.addEventListener('htmx:afterRequest', function (e) {
+      if (e.detail.elt === ask && nowhere() && !(review && review.open)) { ask.focus({preventScroll: true}); }
+    });
+  }
+
+  // A save that began loads the page that the form came from, which says what came of it. Nothing is lost
+  // there, so nothing asks before the page goes.
+  document.addEventListener('htmx:afterRequest', function (e) {
+    var xhr = e.detail.xhr;
+    if (xhr && xhr.getResponseHeader && xhr.getResponseHeader('HX-Redirect')) { discarding = true; }
+  });
+
+  // An answer that is an error reaches neither the dialog nor the page: say it where the person looks.
+  document.addEventListener('htmx:responseError', function (e) {
+    var el = e.detail.elt;
+    if (el !== ask && !(review && review.contains(el))) { return; }
+    var status = e.detail.xhr.status;
+    var text = status >= 400 && status < 500 ? 'It was refused. Load the page again.' : 'The configuration cannot be read.';
+    var box = review && review.open ? review.querySelector('#re-err') : document.getElementById('flash');
+    if (!box) { return; }
+    box.textContent = '';
+    var p = document.createElement('p');
+    p.className = 'flash err';
+    p.setAttribute('role', 'alert');
+    p.textContent = text;
+    box.appendChild(p);
+  });
+
   // ---- the dialog that adds a mod ----
 
   function reason(text) {

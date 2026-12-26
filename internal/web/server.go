@@ -179,6 +179,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET "+inst+"/settings", s.settingsPage)
 	mux.HandleFunc("GET /b/{backend}/config/mods/{id}", s.modLookup)
 	s.controlRoutes(mux)
+	s.reviewRoutes(mux)
 	mux.HandleFunc("POST "+inst+"/message", s.act(actMessage))
 	mux.HandleFunc("POST "+inst+"/players/{steamid}/message", s.act(actMessage))
 	mux.HandleFunc("POST "+inst+"/players/{steamid}/teleport", s.act(actTeleport))

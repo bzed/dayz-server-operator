@@ -1,0 +1,61 @@
+{{/* SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de> */}}
+{{/* SPDX-License-Identifier: AGPL-3.0-or-later */}}
+
+{{/* The dialog of a review: what a save would do, and what came of a save that did not go through. Every
+   text of it comes from the API, from git or from Steam, so all of it is printed as text. */}}
+{{define "review"}}{{with .}}
+{{if .Title}}<h2 id="re-h">{{.Title}}</h2>{{end}}
+<form class="rvform" method="post" action="{{.SaveURL}}" hx-post="{{.SaveURL}}" hx-target="#review" hx-swap="innerHTML" hx-disabled-elt="find button"{{if .CanSave}} aria-labelledby="re-h"{{else}} aria-label="{{.Title}}"{{end}}>
+  <input type="hidden" name="body" value="{{.Body}}">
+  <input type="hidden" name="from" value="{{.From}}">
+  <input type="hidden" name="proposed" value="{{.Proposed}}">
+  {{range .Offers}}<input type="hidden" name="offer" value="{{.JSON}}">{{end}}
+  <div id="re-err" role="alert">{{with .Err}}<p class="flash err">{{.}}</p>{{end}}</div>
+  {{with .Goto}}<p class="rvgo"><button type="button" class="quiet" data-goto="{{.Key}}"><i class="fa fa-arrow-down" aria-hidden="true"></i>Go to {{.Name}}</button></p>{{end}}
+  {{with .Saved}}<p class="flash open">{{.Name}} is saving since {{.Since}}. You can go on editing and save after that.</p>{{end}}
+  {{with .Blocked}}<section class="cfg" aria-label="{{.Title}}">
+    <p class="cfghead"><i class="fa fa-exclamation-triangle" aria-hidden="true"></i>{{.Title}}</p>
+    {{range .Text}}<p>{{.}}</p>{{end}}
+  </section>{{end}}
+  {{range .Conflicts}}<div class="rvconflict">
+    <p class="rvwho">{{.By}}</p>
+    <h3 class="rvfile">In the repository now</h3>
+    {{template "difflines" .Theirs}}
+    <h3 class="rvfile">Your change</h3>
+    {{template "difflines" .Yours}}
+  </div>{{end}}
+  {{if .Warnings}}<ul class="rvnotes">{{range .Warnings}}<li class="flash open">{{.}}</li>{{end}}</ul>{{end}}
+  {{if .Effects}}<ul class="rvnotes rveffects" aria-label="What it does">{{range .Effects}}<li>{{.}}</li>{{end}}</ul>{{end}}
+  {{range .Files}}<h3 class="rvfile">{{.Title}}</h3>
+  {{template "difflines" .Lines}}{{end}}
+  {{with .Offers}}<fieldset class="rvalso">
+    <legend>The same mod is also on:</legend>
+    {{range .}}<label class="check"><input type="checkbox" name="also" value="{{.Index}}"{{if .Ticked}} checked{{end}} hx-post="{{$.ReviewURL}}" hx-target="#review" hx-swap="innerHTML" hx-trigger="change"> {{.Instance}}</label>
+    {{end}}
+  </fieldset>{{end}}
+  {{with .Along}}<div class="rvalong">
+    <h3 class="rvfile">These commits come along:</h3>
+    <ul class="rvcommits">{{range .}}<li><strong>{{.Author}}</strong>, {{.When}}: {{.Subject}}{{if .Files}} <span class="mute">{{join .Files ", "}}</span>{{end}}</li>{{end}}</ul>
+  </div>{{end}}
+  {{if .Conflicts}}<p class="rvnote">Loading the page again shows the list as it is now. The changes here are lost.</p>
+  <div class="btns"><a class="btn quiet" href="{{.SettingsURL}}">Load the current state</a><button type="button" class="quiet" data-dialog-close>Back</button></div>
+  {{else if .CanSave}}<label class="rvmsg">Message<input name="message" value="{{.Message}}" maxlength="2000" autocomplete="off" spellcheck="true" aria-describedby="re-hint"></label>
+  <p id="re-hint" class="hint mute">One line for the commit, at most 2000 bytes. A second paragraph says that it came from the web interface.</p>
+  <div class="btns">
+    <button type="submit"><i class="fa fa-save" aria-hidden="true"></i>Save</button>
+    <span class="rvwait" role="status">Saving. This takes as long as the downloads.</span>
+    <button type="button" class="quiet" data-dialog-close>Back</button>
+  </div>
+  {{else}}<div class="btns">
+    {{if .Retry}}<button type="submit" hx-post="{{.ReviewURL}}"><i class="fa fa-refresh" aria-hidden="true"></i>Try again</button>{{end}}
+    <button type="button" class="quiet" data-dialog-close autofocus>Back</button>
+  </div>{{end}}
+</form>
+{{end}}{{end}}
+
+{{/* The dialog that the review opens in. It stands outside of the form of the page, so that nothing of the
+   page is replaced while somebody edits. */}}
+{{define "reviewdialog"}}<dialog id="review" aria-labelledby="re-h"></dialog>{{end}}
+
+{{/* The lines that a change takes away and the ones that it writes: the sign is text, not a colour. */}}
+{{define "difflines"}}<table class="dl"><tbody>{{range .}}<tr class="{{if .Add}}add{{else}}del{{end}}"><td class="sign">{{.Sign}}</td><td class="txt">{{.Text}}</td></tr>{{end}}</tbody></table>{{end}}

@@ -29,6 +29,17 @@ type papers struct {
 	err  error
 
 	items []uint64
+
+	// The answers of the review and of a save, and what they were asked for.
+	preview    api.Preview
+	previewErr error
+	previews   []api.SaveBody
+	saveErr    error
+	saves      []api.SaveBody
+	saveID     string
+	state      api.SaveState
+	stateErr   error
+	cancels    []string
 }
 
 func (p *papers) InstanceConfig(context.Context, string) (api.ConfigView, error) {
@@ -48,17 +59,46 @@ func (p *papers) WorkshopItem(_ context.Context, id uint64) (api.WorkshopItem, e
 	return p.item, p.err
 }
 
-func (p *papers) Preview(context.Context, api.SaveBody) (api.Preview, error) {
-	return api.Preview{}, p.err
+func (p *papers) Preview(_ context.Context, b api.SaveBody) (api.Preview, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.previews = append(p.previews, b)
+	return p.preview, p.previewErr
 }
 
-func (p *papers) Save(context.Context, api.SaveBody, string, string) (string, error) {
-	return "", p.err
+func (p *papers) Save(_ context.Context, b api.SaveBody, _, _ string) (string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.saves = append(p.saves, b)
+	return p.saveID, p.saveErr
 }
 
-func (p *papers) SaveState(context.Context) (api.SaveState, error) { return api.SaveState{}, p.err }
+func (p *papers) SaveState(context.Context) (api.SaveState, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.state, p.stateErr
+}
 
-func (p *papers) CancelSave(context.Context, string) error { return p.err }
+func (p *papers) CancelSave(_ context.Context, id string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.cancels = append(p.cancels, id)
+	return p.saveErr
+}
+
+// asked is what the reviews and the saves asked the API for, in order.
+func (p *papers) asked() (previews, saves []api.SaveBody) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]api.SaveBody(nil), p.previews...), append([]api.SaveBody(nil), p.saves...)
+}
+
+// with sets fields of the fake editor under its lock, for a test that runs beside others.
+func (p *papers) with(set func(*papers)) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	set(p)
+}
 
 // (e *env) settings puts an editor behind the API of the fixture, so that dzo serve offers the settings.
 func (e *env) settings(p *papers) *papers {
