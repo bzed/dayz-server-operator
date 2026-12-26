@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/bzed/dayz-server-operator/internal/cache"
 )
 
 // Status is the persisted state of the Steam account's login session:
@@ -75,6 +77,22 @@ func (s Status) Save(path string) error {
 		return fmt.Errorf("steam: activate status: %w", err)
 	}
 	return nil
+}
+
+// UpdateStatus changes the Status in path. A lock covers the read and the write, so that a process that read
+// an older state cannot undo what another one saved.
+func UpdateStatus(path string, edit func(*Status)) error {
+	unlock, err := cache.Flock(path + ".lock")
+	if err != nil {
+		return fmt.Errorf("steam: lock status: %w", err)
+	}
+	defer unlock()
+	s, err := LoadStatus(path)
+	if err != nil {
+		return err
+	}
+	edit(&s)
+	return s.Save(path)
 }
 
 // Record updates s in place from a completed Run result, observed at now.

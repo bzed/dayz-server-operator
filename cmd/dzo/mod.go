@@ -68,12 +68,7 @@ func editSteamStatus(cfg *config.Config, edit func(*steam.Status)) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	st, err := steam.LoadStatus(path)
-	if err != nil {
-		return err
-	}
-	edit(&st)
-	return st.Save(path)
+	return steam.UpdateStatus(path, edit)
 }
 
 // modSet is the mods to act on: workshop ids per workshop app, and local mods.

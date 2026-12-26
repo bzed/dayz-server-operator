@@ -115,3 +115,38 @@ func TestStatusKeepsWhenTheLoginWasFirstRefused(t *testing.T) {
 	assert.True(t, s.AuthRequiredSince.Equal(first.Add(4*time.Hour)))
 	assert.Equal(t, FailureUnknown, s.AuthRequiredReason)
 }
+
+func TestUpdateStatusLosesNoChange(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "steam-status.json")
+	now := time.Now()
+	require.NoError(t, UpdateStatus(path, func(s *Status) { s.RequireLogin(FailureLoginPrompt, now) }))
+
+	// A login succeeds while another process is between its read and its write.
+	second := make(chan error, 1)
+	require.NoError(t, UpdateStatus(path, func(s *Status) {
+		go func() {
+			second <- UpdateStatus(path, func(s *Status) { s.Record("bob", Result{Success: true}, now) })
+		}()
+		select {
+		case err := <-second: // not locked: this change is overwritten below
+			second <- err
+		case <-time.After(200 * time.Millisecond):
+		}
+		s.Record("bob", Result{Reason: FailureRateLimited}, now)
+	}))
+	require.NoError(t, <-second)
+	s, err := LoadStatus(path)
+	require.NoError(t, err)
+	assert.False(t, s.AuthRequired, "the old state came back")
+}
+
+func TestUpdateStatusErrors(t *testing.T) {
+	keep := func(*Status) {}
+	require.Error(t, UpdateStatus(filepath.Join(t.TempDir(), "no", "such", "dir", "s.json"), keep))
+	path := filepath.Join(t.TempDir(), "s.json")
+	require.NoError(t, os.WriteFile(path, []byte("{"), 0o600))
+	require.Error(t, UpdateStatus(path, keep))
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "{", string(data), "a file that cannot be read is left alone")
+}
