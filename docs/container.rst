@@ -202,7 +202,9 @@ hand. The supervisor
 ``dzo units sync`` **enables** the units; it does not start them. A change of
 ``podman.mode`` never stops a running server: the new kind of unit takes effect
 at its next restart. The same holds for a pending update - a running server
-keeps its unit, and with it its generations, until it restarts.
+keeps the generations of its unit until it restarts. A changed mod list is no
+update: ``dzo units sync`` writes it into the unit, and the mods that the server
+runs keep their generation.
 
 The health check of a game container runs a copy of the dzo binary. The host's
 podman cannot see the appliance's ``/usr/bin/dzo``. Therefore ``dzo units sync``

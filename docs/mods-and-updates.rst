@@ -312,12 +312,16 @@ the server as ``failed``, exits with an error and tries again on the next run. T
 an alert, so the check sends the Discord alert that a job failed. It sends it once, and again only if the
 error changes.
 
-A running instance keeps its unit until it is restarted, so ``dzo units sync``
-never changes a server under players; ``--deploy <name>`` writes the new
-generations at once. The update stays pending until the server starts with it. The
-restart that brings it takes the snapshot and runs the update hooks. A new server
-build is only reported, never applied automatically. While Steam wants a login
-nothing is downloaded or restarted.
+A running instance keeps the generations of its unit until it is restarted, so
+``dzo units sync`` never installs an update under players; ``--deploy <name>``
+writes the new generations at once. The mod list is no update: when you change
+it, ``dzo units sync`` writes the unit with the new list, and every mod that the
+server runs keeps its generation. A new mod gets the generation that is current.
+So a start after a crash loads the same mods that the unit names. The update
+stays pending until the server starts with it. The restart that brings it takes
+the snapshot and runs the update hooks. A new server build is only reported,
+never applied automatically. While Steam wants a login nothing is downloaded or
+restarted.
 
 A mod can be in the mod list of a server before it is downloaded, for example after you edited
 ``instance.yaml`` by hand. Then ``dzo units sync`` and **Apply** in the web interface keep the unit that the

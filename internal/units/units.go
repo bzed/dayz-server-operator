@@ -59,6 +59,10 @@ type File struct {
 	Enable  string // unit to enable and start with it ("" for none)
 	Install bool   // also enable this unit, without starting it (a supervised instance unit)
 	Hold    bool   // keep the file that is there: an update is pending (see Options.Deploy), or a mod is missing
+	// Waits tells that the server waits for a restart: Sync keeps the record of the generations that its unit
+	// names, so that the update goes on to be announced. Its file may still be written, with the mod list of
+	// the site (see heldFile).
+	Waits bool
 
 	instance string // whose unit it is, "" for the other files, also those of a server (see Options.owners)
 }
@@ -201,6 +205,19 @@ func changedMods(old, now Gens) (out []string) {
 	return out
 }
 
+// kept returns the generations of a unit that waits for a restart: the build of the unit, and for each mod of
+// now the generation that the unit runs, or that of now for a mod that it does not have yet.
+func kept(unit, now Gens) Gens {
+	out := Gens{Build: unit.Build, Mods: make(map[string]string, len(now.Mods))}
+	for name, gen := range now.Mods {
+		if g, ok := unit.Mods[name]; ok {
+			gen = g
+		}
+		out.Mods[name] = gen
+	}
+	return out
+}
+
 // Record writes the generations of the instance's current unit.
 func Record(inst *resolve.Instance) error {
 	if err := ensureRuntime(inst.Paths.Root, inst.Paths.Runtime); err != nil {
@@ -309,6 +326,22 @@ func keptUnit(o Options, name string) (File, bool) {
 	return File{}, false
 }
 
+// heldFile returns the unit of a server that waits for a restart: the mod list of the site, with the generations
+// that its unit runs. ok is false when the unit that is there has to stay: it names no generations (an older dzo),
+// or one of them is not installed any more, which err says.
+func heldFile(o Options, inst *resolve.Instance) (f File, ok bool, err error) {
+	g, ok := unitGens(o, inst.Name)
+	if !ok {
+		return File{}, false, nil
+	}
+	held, err := inst.At(o.Cfg, kept(g, GensOf(inst)))
+	if err != nil {
+		return File{}, false, err
+	}
+	f, err = instanceFile(o, held)
+	return f, err == nil, err
+}
+
 // about says in an error of the units which instance it is about, "" for none or several: the job of another
 // server must not name that instance.
 func about(instance string, err error) error {
@@ -337,7 +370,17 @@ func desiredOf(o Options, tree *site.Tree, name string) (inst *resolve.Instance,
 			// restarted. After a mode switch the unit of the other mode is what
 			// is there, which is nothing to hold: then the new one is written.
 			if _, err := os.Stat(filepath.Join(o.dir(f.Dir), f.Name)); err == nil {
-				f.Hold = true
+				// The update waits, but the list of the site may have changed since the unit was written: the
+				// render of the start that systemd does after a crash is for the list that the unit names.
+				if h, ok, err := heldFile(o, inst); ok {
+					f = h
+				} else {
+					f.Hold = true
+					if err != nil {
+						warnings = append(warnings, fmt.Sprintf("instance %s keeps the mod list its unit has: %v", name, err))
+					}
+				}
+				f.Waits = true
 				warnings = append(warnings, fmt.Sprintf("instance %s: %s pending, its unit keeps the generations it runs until it is restarted", name, strings.Join(p, ", ")))
 			}
 		}
@@ -553,7 +596,7 @@ func Sync(ctx context.Context, o Options, tree *site.Tree, lc instance.Lifecycle
 	}
 	enabled := map[string]string{} // the file of a unit to enable
 	var enable, install []string
-	held := map[string]bool{}
+	held := map[string]bool{} // waits for a restart: its record is that of its unit
 	var write []File
 	for _, f := range files {
 		path := filepath.Join(o.dir(f.Dir), f.Name)
@@ -561,9 +604,11 @@ func Sync(ctx context.Context, o Options, tree *site.Tree, lc instance.Lifecycle
 			install = append(install, f.Name)
 			enabled[f.Name] = path
 		}
+		if f.Hold || f.Waits {
+			held[f.instance] = true
+		}
 		if f.Hold {
 			res.Unchanged++
-			held[f.instance] = true
 			continue
 		}
 		if f.Enable != "" {
