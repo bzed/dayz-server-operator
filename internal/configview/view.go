@@ -64,7 +64,8 @@ type Viewer struct {
 
 // Instance is the settings page of one server. An error is a *configedit.MissingError for
 // a server that the site does not have, or a configuration that cannot be read at all.
-func (v *Viewer) Instance(ctx context.Context, name string) (api.ConfigView, error) {
+func (v *Viewer) Instance(ctx context.Context, name string) (view api.ConfigView, err error) {
+	defer func() { err = v.hide(err) }()
 	cfg, err := v.config()
 	if err != nil {
 		return api.ConfigView{}, err
@@ -74,31 +75,45 @@ func (v *Viewer) Instance(ctx context.Context, name string) (api.ConfigView, err
 		return api.ConfigView{}, err
 	}
 	defer o.release()
-	view := o.view
+	view = o.view
 	view.Mods, view.Settings = []api.ConfigEntry{}, []api.ConfigSetting{}
-	if o.files == nil {
+	if o.read == nil {
 		return view, nil // there is no file to show, and Why says why
 	}
 	if !v.known(o, name) {
 		return api.ConfigView{}, &configedit.MissingError{Name: name}
 	}
-	file, err := o.file(ctx, instancePath(name))
+	file, err := o.file(instancePath(name))
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return api.ConfigView{}, &configedit.MissingError{Name: name}
 	case err != nil:
-		return api.ConfigView{}, err
+		// A file that this page may not read: the list of the tree is all there is, and the
+		// reason names what stands in the way of an edit here.
+		file = nil
+		why := unreadable(instancePath(name), err)
+		view.ModsWhy = v.scrub(why + ", so this change has to be made in git")
+		view.Why = append(view.Why, v.scrub(why))
 	}
 
-	entries, modsWhy := modsOf(file)
-	view.ModsWhy = v.scrub(modsWhy)
-	defs, err := v.siteValues(ctx, o)
+	var entries []configedit.Entry
+	var modsWhy string
+	if file == nil {
+		entries = treeEntries(o.tree, name)
+	} else {
+		entries, modsWhy = modsOf(file)
+		view.ModsWhy = v.scrub(modsWhy)
+	}
+	defs, err := v.siteValues(o)
 	if err != nil {
 		view.Why = append(view.Why, v.scrub(err.Error()))
 	}
-	own, err := configedit.Values(file, true)
-	if err != nil {
-		view.Why = append(view.Why, v.scrub(err.Error()))
+	var own map[string]configedit.Value
+	if file != nil {
+		if own, err = configedit.Values(file, true); err != nil {
+			view.Why = append(view.Why, v.scrub(err.Error()))
+			own = nil
+		}
 	}
 	view.Settings = settingsOf(own, defs, true)
 
@@ -123,30 +138,36 @@ func (v *Viewer) Instance(ctx context.Context, name string) (api.ConfigView, err
 }
 
 // Defaults is the settings page of the site defaults.
-func (v *Viewer) Defaults(ctx context.Context) (api.ConfigView, error) {
+func (v *Viewer) Defaults(ctx context.Context) (view api.ConfigView, err error) {
+	defer func() { err = v.hide(err) }()
 	o, err := v.open(ctx)
 	if err != nil {
 		return api.ConfigView{}, err
 	}
 	defer o.release()
-	view := o.view
+	view = o.view
 	view.Mods, view.Settings = []api.ConfigEntry{}, []api.ConfigSetting{}
 	if o.tree != nil {
 		view.Servers = o.tree.InstanceNames()
 	}
-	if o.files == nil {
+	if o.read == nil {
 		return view, nil
 	}
-	file, err := o.file(ctx, sitePath)
+	file, err := o.file(sitePath)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		file = nil // a site without defaults: every server says its own
 	case err != nil:
-		return api.ConfigView{}, err
+		// A file that this page may not read: it shows what dzo uses instead.
+		file = nil
+		view.Why = append(view.Why, v.scrub(unreadable(sitePath, err)))
 	}
-	own, err := configedit.Values(file, false)
-	if err != nil {
-		view.Why = append(view.Why, v.scrub(err.Error()))
+	var own map[string]configedit.Value
+	if file != nil {
+		if own, err = configedit.Values(file, false); err != nil {
+			view.Why = append(view.Why, v.scrub(err.Error()))
+			own = nil
+		}
 	}
 	view.Settings = settingsOf(own, nil, false)
 	if o.tree != nil {
@@ -181,7 +202,7 @@ func instancePath(name string) string { return filepath.Join("instances", name, 
 
 // opened is the site as one page shows it.
 type opened struct {
-	files   *site.Repo // the clone that holds commit
+	read    func(path string) ([]byte, error) // the file of the site as the page shows it
 	commit  string
 	served  string     // the commit of the servers' checkout
 	tree    *site.Tree // nil when the site does not load
@@ -192,9 +213,7 @@ type opened struct {
 }
 
 // file is the content of one file of the site as the page shows it.
-func (o *opened) file(ctx context.Context, path string) ([]byte, error) {
-	return o.files.File(ctx, o.commit, path)
-}
+func (o *opened) file(path string) ([]byte, error) { return o.read(path) }
 
 // known says whether the page may read the file of this name: it is one of the servers of
 // the tree, or, for a tree that does not load, a name that is a server below instances/.
@@ -216,17 +235,16 @@ func (v *Viewer) open(ctx context.Context) (*opened, error) {
 		return nil, err
 	}
 	o := &opened{view: api.ConfigView{}, release: func() {}}
-	// The checkout of the servers, read-only: the newest commit is not to be had.
+	// The checkout of the servers, read from the disk and read-only: it is the site that the
+	// servers run, also in a directory that is no clone of the branch.
 	checkout := func() (*opened, error) {
-		if !v.Servers.Cloned() {
+		if _, err := os.Stat(v.Servers.Dir); err != nil {
 			return o, nil // there is no file to show
 		}
-		head, err := v.Servers.HeadCommit(ctx)
-		if err != nil {
-			return o, nil // nothing committed yet: no file to show
-		}
-		o.files, o.commit, o.served = v.Servers, head, head
-		o.view.Commit = head
+		o.read = func(path string) ([]byte, error) { return site.ReadFile(v.Servers.Dir, path) }
+		o.commit = v.headOf(ctx)
+		o.served = o.commit
+		o.view.Commit = o.commit
 		o.tree, o.loadErr = site.LoadTree(v.Servers.Dir)
 		return o, nil
 	}
@@ -251,70 +269,79 @@ func (v *Viewer) open(ctx context.Context) (*opened, error) {
 		o.view.Why = []string{v.scrub(err.Error()), "the servers' checkout is shown instead: `dzo site pull` fetches the branch by hand"}
 		return checkout()
 	}
-	o.release, o.files, o.commit, o.fresh = release, v.Mirror.Repo, commit, true
+	o.release, o.fresh, o.commit = release, true, commit
+	o.read = func(path string) ([]byte, error) { return v.Mirror.Repo.File(ctx, commit, path) }
 	o.view.Commit = commit
 	if dir != "" {
 		o.tree, o.loadErr = site.LoadTree(dir)
 	}
-	head, err := v.Servers.HeadCommit(ctx)
-	if err != nil {
-		return nil, err
-	}
+	head := v.headOf(ctx)
 	o.served = head
 	dirty, err := v.Servers.Dirty(ctx)
 	if err != nil {
 		return nil, err
 	}
-	// aheadOfBranch says whether the checkout is at or behind the newest commit of the
-	// branch, so that its commits are what the next save brings.
-	aheadOfBranch := head == commit
 	if head != commit {
-		// The checkout has the newest commit in its history, or commits of its own on top
-		// of the branch, or the two have parted.
-		headHere, err := v.Mirror.Repo.Contains(ctx, head, commit)
-		if err != nil {
+		if err := v.look(ctx, o, head, commit); err != nil {
 			return nil, err
 		}
-		aheadOfBranch = headHere
 	}
-	switch {
-	case len(dirty) > 0:
+	if len(dirty) > 0 {
+		// What the job says first: a change in the checkout is what a save may not touch.
 		o.view.Blocked = api.BlockedDirty
 		o.view.Why = []string{v.scrub(savejob.DirtyText(dirty))}
-	case head != commit && !aheadOfBranch:
-		upstream, err := v.Servers.Upstream(ctx)
-		if err != nil {
-			return nil, err
-		}
-		onBranch := false
-		if upstream != "" {
-			if onBranch, err = v.Mirror.Repo.Contains(ctx, upstream, commit); err != nil {
-				return nil, err
-			}
-		}
-		switch {
-		case !onBranch:
-			o.view.Blocked = api.BlockedSplit
-			o.view.Why = []string{savejob.SplitText()}
-		case upstream != head:
-			ahead, err := v.Servers.Ahead(ctx, upstream)
-			if err != nil {
-				return nil, err
-			}
-			o.view.Blocked = api.BlockedAhead
-			o.view.Why = []string{v.scrub(savejob.AheadText(ahead))}
-		}
 	}
 	o.view.Editable = o.view.Blocked == ""
-	if aheadOfBranch && head != commit {
-		// The commits that come to the servers with the next save.
-		behind, err := v.Mirror.Repo.Log(ctx, head, commit, behindLimit)
-		if err != nil {
-			return nil, err
-		}
-		o.view.Behind = v.commitsOf(behind)
-	}
 	return o, nil
+}
+
+// look says where the checkout of the servers stands against the newest commit of the
+// branch: behind it, with commits of its own on top of it, or parted from it.
+func (v *Viewer) look(ctx context.Context, o *opened, head, commit string) error {
+	in, err := v.Mirror.Repo.Contains(ctx, head, commit)
+	if err != nil {
+		return err
+	}
+	if in {
+		// The commits that come to the servers with the next save.
+		commits, err := v.Mirror.Repo.Log(ctx, head, commit, behindLimit)
+		if err != nil {
+			return err
+		}
+		o.view.Behind = v.commitsOf(commits)
+		return nil
+	}
+	// The newest commit is in the history of the checkout, or the two have parted. A commit
+	// that the checkout never fetched is in none of its histories, and a save fetches first.
+	newest, err := v.Servers.Contains(ctx, commit, head)
+	if err != nil {
+		return err
+	}
+	if !newest {
+		o.view.Blocked = api.BlockedSplit
+		o.view.Why = []string{savejob.SplitText()}
+		return nil
+	}
+	ahead, err := v.Servers.Ahead(ctx, commit)
+	if err != nil {
+		return err
+	}
+	o.view.Blocked = api.BlockedAhead
+	o.view.Why = []string{v.scrub(savejob.AheadText(ahead))}
+	return nil
+}
+
+// headOf is the commit of the servers' checkout, "" for one that has none: no git there, or
+// nothing committed yet.
+func (v *Viewer) headOf(ctx context.Context) string {
+	if !v.Servers.Cloned() {
+		return ""
+	}
+	head, err := v.Servers.HeadCommit(ctx)
+	if err != nil {
+		return ""
+	}
+	return head
 }
 
 // commitsOf is commits with the texts that a page shows, and the secrets removed.
@@ -345,9 +372,43 @@ func (v *Viewer) config() (*config.Config, error) {
 	return o.Cfg, nil
 }
 
+// unreadable is why the file of a page cannot be read here, in the words that a person
+// needs: a link of the site, or a file that no page reads.
+func unreadable(path string, err error) string {
+	if errors.Is(err, site.ErrLink) {
+		return path + " is a symbolic link"
+	}
+	return path + " cannot be read here: " + err.Error()
+}
+
+// treeEntries is the mod list of a server as the tree has it: every entry is on.
+func treeEntries(tree *site.Tree, name string) []configedit.Entry {
+	if tree == nil {
+		return nil
+	}
+	inst, ok := tree.Instances[name]
+	if !ok {
+		return nil
+	}
+	return entriesOfRefs(inst.Mods)
+}
+
+// entriesOfRefs is a mod list as the editor sees one: each entry is on, and the entries of
+// one key are numbered in their order.
+func entriesOfRefs(refs []site.ModRef) []configedit.Entry {
+	seen := map[string]int{}
+	out := make([]configedit.Entry, 0, len(refs))
+	for _, ref := range refs {
+		key := ref.Key()
+		out = append(out, configedit.Entry{Ref: ref, On: true, N: seen[key]})
+		seen[key]++
+	}
+	return out
+}
+
 // siteValues is what site.yaml of the shown commit says about the settings.
-func (v *Viewer) siteValues(ctx context.Context, o *opened) (map[string]configedit.Value, error) {
-	file, err := o.file(ctx, sitePath)
+func (v *Viewer) siteValues(o *opened) (map[string]configedit.Value, error) {
+	file, err := o.file(sitePath)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return nil, nil
@@ -374,14 +435,7 @@ func modsOf(file []byte) ([]configedit.Entry, string) {
 	if uerr := yaml.Unmarshal(file, &inst); uerr != nil {
 		return nil, why
 	}
-	var out []configedit.Entry
-	seen := map[string]int{}
-	for _, ref := range inst.Mods {
-		key := ref.Key()
-		out = append(out, configedit.Entry{Ref: ref, On: true, N: seen[key]})
-		seen[key]++
-	}
-	return out, why
+	return entriesOfRefs(inst.Mods), why
 }
 
 // settingsOf is the settings of a page. own are the values of the file that the page edits,
@@ -530,7 +584,7 @@ func (v *Viewer) addRunning(ctx context.Context, cfg *config.Config, o *opened, 
 	// What the servers' checkout lists: the page may show the newest commit instead.
 	served := entries
 	if o.fresh {
-		file, err := v.Servers.File(ctx, o.served, instancePath(name))
+		file, err := site.ReadFile(v.Servers.Dir, instancePath(name))
 		if err != nil {
 			return
 		}
@@ -590,6 +644,57 @@ func (v *Viewer) nameOf(e configedit.Entry, titles map[uint64]product.FileDetail
 	return v.scrub(oneLine(name))
 }
 
+// hidden is an error with the secrets of the site removed from its text. The error itself
+// stays in the chain, so that a caller can still tell what happened.
+type hidden struct {
+	err  error
+	text string
+}
+
+func (h *hidden) Error() string { return h.text }
+func (h *hidden) Unwrap() error { return h.err }
+
+// hide removes the secrets of the site from an error that a page shows. An error that names
+// a line of a file or a value -- of a parser, of the editor -- says nothing that a page may
+// not say otherwise.
+func (v *Viewer) hide(err error) error {
+	if err == nil || v.Scrub == nil {
+		return err
+	}
+	var field *configedit.FieldError
+	if errors.As(err, &field) {
+		hidden := *field
+		hidden.Text = v.scrub(hidden.Text)
+		return &hidden
+	}
+	var unsafe *configedit.UnsafeError
+	if errors.As(err, &unsafe) {
+		hidden := *unsafe
+		hidden.Why = v.scrub(hidden.Why)
+		return &hidden
+	}
+	var conflict *ConflictError
+	if errors.As(err, &conflict) {
+		return &ConflictError{Conflicts: v.conflicts(conflict.Conflicts)}
+	}
+	text := v.scrub(err.Error())
+	if text == err.Error() {
+		return err
+	}
+	return &hidden{err: err, text: text}
+}
+
+// conflicts are conflicts with the texts that a page shows, and the secrets removed.
+func (v *Viewer) conflicts(conflicts []savejob.Conflict) []savejob.Conflict {
+	out := make([]savejob.Conflict, 0, len(conflicts))
+	for _, c := range conflicts {
+		c.Theirs, c.Yours = v.lines(c.Theirs), v.lines(c.Yours)
+		c.By.Author, c.By.Subject = v.scrub(c.By.Author), v.scrub(c.By.Subject)
+		out = append(out, c)
+	}
+	return out
+}
+
 // scrub is a text of a page: no secret of the site reaches it.
 func (v *Viewer) scrub(s string) string {
 	if v.Scrub == nil {
@@ -623,8 +728,9 @@ type details struct {
 }
 
 // all is what Steam says about these items: from the store, or asked for all of them in one
-// call. An item that Steam does not name is remembered as not listed.
-func (d *details) all(ctx context.Context, ids []uint64) (map[uint64]product.FileDetails, error) {
+// call. An item that Steam does not name is remembered as not listed, and a failure for five
+// minutes -- unless the caller went away: that says nothing about Steam.
+func (d *details) all(caller context.Context, ids []uint64) (map[uint64]product.FileDetails, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	now := d.now()
@@ -646,12 +752,14 @@ func (d *details) all(ctx context.Context, ids []uint64) (map[uint64]product.Fil
 	if d.ask == nil {
 		return out, errors.New("no titles: Steam cannot be asked here")
 	}
-	ctx, cancel := context.WithTimeout(ctx, titleWait)
+	ctx, cancel := context.WithTimeout(caller, titleWait)
 	defer cancel()
 	for start := 0; start < len(missing); start += steamBatch {
 		got, err := d.ask(ctx, missing[start:min(start+steamBatch, len(missing))])
 		if err != nil {
-			d.failed = now
+			if caller.Err() == nil {
+				d.failed = now
+			}
 			return out, err
 		}
 		d.failed = time.Time{}

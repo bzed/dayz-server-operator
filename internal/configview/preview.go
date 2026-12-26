@@ -50,7 +50,8 @@ func (e *ConflictError) Error() string {
 // Preview says what a save would do, before anything is written. It applies the edits in
 // memory and resolves the site as it would be; it downloads nothing and runs no hook, and
 // the whole check of a save is not its business.
-func (v *Viewer) Preview(ctx context.Context, b api.SaveBody) (api.Preview, error) {
+func (v *Viewer) Preview(ctx context.Context, b api.SaveBody) (out api.Preview, err error) {
+	defer func() { err = v.hide(err) }()
 	if err := configedit.Validate(b.Edits); err != nil {
 		return api.Preview{}, err
 	}
@@ -68,15 +69,14 @@ func (v *Viewer) Preview(ctx context.Context, b api.SaveBody) (api.Preview, erro
 	}
 	newest := o.commit
 	read := func(commit string) func(string) ([]byte, error) {
-		return func(path string) ([]byte, error) { return o.files.File(ctx, commit, path) }
+		return func(path string) ([]byte, error) { return v.Mirror.Repo.File(ctx, commit, path) }
 	}
 
-	out := api.Preview{}
 	if len(b.Edits) > 0 {
 		if b.Base == "" {
 			return api.Preview{}, errors.New("the save does not say which commit the page was made from")
 		}
-		in, err := o.files.Contains(ctx, b.Base, newest)
+		in, err := v.Mirror.Repo.Contains(ctx, b.Base, newest)
 		if err != nil {
 			return api.Preview{}, err
 		}
@@ -89,12 +89,12 @@ func (v *Viewer) Preview(ctx context.Context, b api.SaveBody) (api.Preview, erro
 		}
 		if len(changed) > 0 {
 			conflicts, err := savejob.Explain(
-				func(commit, path string) ([]byte, error) { return o.files.File(ctx, commit, path) },
-				b.Base, newest, v.along(ctx, o), b.Edits, changed)
+				func(commit, path string) ([]byte, error) { return v.Mirror.Repo.File(ctx, commit, path) },
+				b.Base, newest, v.since(ctx, b.Base, newest), b.Edits, changed)
 			if err != nil {
 				return api.Preview{}, err
 			}
-			return api.Preview{}, &ConflictError{Conflicts: conflicts}
+			return api.Preview{}, &ConflictError{Conflicts: v.conflicts(conflicts)}
 		}
 	}
 
@@ -113,11 +113,10 @@ func (v *Viewer) Preview(ctx context.Context, b api.SaveBody) (api.Preview, erro
 		})
 	}
 	out.Along = v.along(ctx, o)
+	names := v.names(ctx, o, b.Edits)
 	out.Message = v.scrub(b.Message)
 	if out.Message == "" {
-		out.Message = v.scrub(configedit.Message(b.Edits, func(instance, mod string) string {
-			return v.modName(ctx, o, instance, mod)
-		}))
+		out.Message = v.scrub(configedit.Message(b.Edits, names.of))
 	}
 
 	if o.tree == nil {
@@ -132,9 +131,6 @@ func (v *Viewer) Preview(ctx context.Context, b api.SaveBody) (api.Preview, erro
 		out.Warnings = []api.Scoped{{Instance: scopeOf(err), Text: v.scrub("the save would fail: " + err.Error())}}
 		return out, nil
 	}
-	if err := v.winnable(cfg, after, b.Edits); err != nil {
-		return api.Preview{}, err
-	}
 	if _, err := resolve.ResolveAll(cfg, after); err != nil {
 		out.Warnings = []api.Scoped{{Instance: scopeOf(err), Text: v.scrub("the save would fail: " + err.Error())}}
 		return out, nil
@@ -144,9 +140,19 @@ func (v *Viewer) Preview(ctx context.Context, b api.SaveBody) (api.Preview, erro
 		out.Effects = append(out.Effects, api.Scoped{Text: v.scrub(text)})
 		sortEffects(out.Effects)
 	}
-	out.Warnings = append(out.Warnings, v.warnings(ctx, cfg, o, after, b.Edits)...)
-	out.AlsoIn = v.alsoIn(ctx, o, b.Edits)
+	out.Warnings = append(out.Warnings, v.warnings(ctx, cfg, o, after, b.Edits, names)...)
+	out.AlsoIn = v.alsoIn(ctx, o, b.Edits, names)
 	return out, nil
+}
+
+// since are the commits from base up to the newest commit, which explain a conflict: the
+// servers' checkout may hold them already, and the job looks at them all the same.
+func (v *Viewer) since(ctx context.Context, base, newest string) []site.Commit {
+	commits, err := v.Mirror.Repo.Log(ctx, base, newest, behindLimit)
+	if err != nil {
+		return nil
+	}
+	return v.commitsOf(commits)
 }
 
 // along are the commits that come to the servers with this save.
@@ -154,7 +160,7 @@ func (v *Viewer) along(ctx context.Context, o *opened) []site.Commit {
 	if o.served == "" || o.served == o.commit {
 		return nil
 	}
-	commits, err := o.files.Log(ctx, o.served, o.commit, behindLimit)
+	commits, err := v.Mirror.Repo.Log(ctx, o.served, o.commit, behindLimit)
 	if err != nil {
 		return nil
 	}
@@ -200,46 +206,83 @@ func scopeOf(err error) string {
 	return ""
 }
 
-// modName is how a text of a review names a mod: the note of its line, else its key.
-func (v *Viewer) modName(ctx context.Context, o *opened, instance, mod string) string {
-	if instance != "" && o.tree != nil {
-		file, err := o.file(ctx, instancePath(instance))
-		if err == nil {
-			if entries, err := configedit.Entries(file); err == nil {
-				for _, e := range entries {
-					if e.Ref.Key() == mod && e.Note != "" {
-						return v.scrub(oneLine(e.Note))
-					}
+// namer names the mods of a review: the note of its line, else the title of an edit that
+// adds it, else the title from Steam, else its key. It reads the files once, and asks Steam
+// for the items without a note in one call.
+type namer struct {
+	v      *Viewer
+	notes  map[string]string // note of the line of a server
+	added  map[string]string // title of an edit that adds a mod
+	ids    map[string]uint64 // workshop id of a key
+	titles map[uint64]product.FileDetails
+}
+
+// namesOf is the key of a server and a mod in the maps of a namer.
+func namesOf(instance, mod string) string { return instance + "\x00" + mod }
+
+// names is the namer of the mods that a review names.
+func (v *Viewer) names(ctx context.Context, o *opened, edits []configedit.Edit) *namer {
+	n := &namer{v: v, notes: map[string]string{}, added: map[string]string{}, ids: map[string]uint64{}}
+	if o.tree != nil {
+		for _, name := range o.tree.InstanceNames() {
+			file, err := o.file(instancePath(name))
+			if err != nil {
+				continue
+			}
+			entries, err := configedit.Entries(file)
+			if err != nil {
+				continue
+			}
+			for _, e := range entries {
+				key := namesOf(name, e.Ref.Key())
+				if e.Note != "" {
+					n.notes[key] = e.Note
+				}
+				if e.Ref.ID != 0 {
+					n.ids[key] = e.Ref.ID
 				}
 			}
 		}
 	}
-	return v.scrub(oneLine(mod))
+	for _, e := range edits {
+		if isSetting(e) {
+			continue
+		}
+		key := namesOf(e.Instance, e.Mod)
+		if e.Title != "" {
+			n.added[key] = e.Title
+		}
+		if id, err := strconv.ParseUint(e.Mod, 10, 64); err == nil && id != 0 {
+			n.ids[key] = id
+		}
+	}
+	var ids []uint64
+	for key, id := range n.ids {
+		if n.notes[key] == "" && n.added[key] == "" {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	n.titles, _ = v.steam().all(ctx, dedupe(ids))
+	return n
 }
 
-// winnable refuses a value that site would read as "not set" while the value that counts for
-// the server is not that: the person would save a change that does nothing.
-func (v *Viewer) winnable(cfg *config.Config, after *site.Tree, edits []configedit.Edit) error {
-	for i, e := range edits {
-		if e.Instance == "" || !isSetting(e) || e.Action != configedit.Set {
-			continue
-		}
-		f, ok := fieldOf(e.Setting)
-		if !ok || !isZeroValue(f, e.Value) {
-			continue
-		}
-		inst, err := resolve.Resolve(cfg, after, e.Instance)
-		if err != nil {
-			continue
-		}
-		now, ok := resolvedValue(inst, e.Setting)
-		if !ok || sameValue(now, e.Value) {
-			continue
-		}
-		return &configedit.FieldError{Index: i, Field: e.Setting, Text: fmt.Sprintf(
-			"a server cannot set %s against the site default %s", wordOf(f.Kind, e.Value), wordOf(f.Kind, jsonOf(now)))}
+// of is the name of a mod of a server, as a text of a review says it.
+func (n *namer) of(instance, mod string) string {
+	key := namesOf(instance, mod)
+	name := n.notes[key]
+	if name == "" {
+		name = n.added[key]
 	}
-	return nil
+	if name == "" {
+		if fd, ok := n.titles[n.ids[key]]; ok && fd.Result == 1 {
+			name = fd.Title
+		}
+	}
+	if name == "" {
+		name = mod
+	}
+	return n.v.scrub(oneLine(name))
 }
 
 // effects is what the edits do and when, in the order of the servers, the whole site first.
@@ -295,7 +338,7 @@ func sortEffects(effects []api.Scoped) {
 }
 
 // warnings are what the person has to know before saving.
-func (v *Viewer) warnings(ctx context.Context, cfg *config.Config, o *opened, after *site.Tree, edits []configedit.Edit) []api.Scoped {
+func (v *Viewer) warnings(ctx context.Context, cfg *config.Config, o *opened, after *site.Tree, edits []configedit.Edit, names *namer) []api.Scoped {
 	var out []api.Scoped
 	add := func(instance, text string) {
 		out = append(out, api.Scoped{Instance: instance, Text: v.scrub(text)})
@@ -316,7 +359,7 @@ func (v *Viewer) warnings(ctx context.Context, cfg *config.Config, o *opened, af
 			if key == resolve.AdminName || onAfter(after, name, key) {
 				continue
 			}
-			gone = append(gone, v.modName(ctx, o, name, key))
+			gone = append(gone, names.of(name, key))
 		}
 		if len(gone) == 0 {
 			continue
@@ -330,12 +373,12 @@ func (v *Viewer) warnings(ctx context.Context, cfg *config.Config, o *opened, af
 	}
 	// Without dzo-admin the map and the player actions of a server stop working.
 	for _, name := range changedLists(edits) {
-		if hasAdmin(o.tree, name) && !hasAdmin(after, name) {
+		if usesAdmin(cfg, o.tree, name) && !usesAdmin(cfg, after, name) {
 			add(name, "without dzo-admin the map and the player actions of this server stop working")
 		}
 	}
-	// The last dzo-admin needs serve.enabled, or a sync stops dzo serve.
-	if adminBefore(o.tree) && !anyAdmin(after) && !serveEnabled(cfg) {
+	// The last dzo-admin loses dzo serve its unit, unless config.yaml asks for it in any case.
+	if anyAdmin(cfg, o.tree) && !anyAdmin(cfg, after) && cfg.Serve.Enabled == nil {
 		add("", "the save will fail: no server would use dzo-admin any more, and dzo serve would lose its unit; "+
 			"set serve.enabled: true in config.yaml")
 	}
@@ -366,7 +409,7 @@ func (v *Viewer) warnings(ctx context.Context, cfg *config.Config, o *opened, af
 			continue
 		}
 		for _, name := range after.InstanceNames() {
-			file, err := o.file(ctx, instancePath(name))
+			file, err := o.file(instancePath(name))
 			if err != nil {
 				continue
 			}
@@ -386,18 +429,20 @@ func (v *Viewer) warnings(ctx context.Context, cfg *config.Config, o *opened, af
 }
 
 // alsoIn is the same change on the other servers that list the mod, ready to add to the save.
-func (v *Viewer) alsoIn(ctx context.Context, o *opened, edits []configedit.Edit) []api.AlsoIn {
+// Each server that the request does not change already is offered once.
+func (v *Viewer) alsoIn(ctx context.Context, o *opened, edits []configedit.Edit, names *namer) []api.AlsoIn {
 	var out []api.AlsoIn
-	names := o.tree.InstanceNames()
+	offered := map[string]bool{} // the servers that an earlier edit offers this change to
+	servers := o.tree.InstanceNames()
 	for _, e := range edits {
 		if e.Action != configedit.ModOff && e.Action != configedit.ModOn {
 			continue
 		}
-		for _, other := range names {
-			if other == e.Instance || changes(other, e.Mod, edits) {
+		for _, other := range servers {
+			if other == e.Instance || changes(other, e.Mod, edits) || offered[namesOf(other, string(e.Action)+e.Mod)] {
 				continue
 			}
-			file, err := o.file(ctx, instancePath(other))
+			file, err := o.file(instancePath(other))
 			if err != nil {
 				continue
 			}
@@ -410,16 +455,17 @@ func (v *Viewer) alsoIn(ctx context.Context, o *opened, edits []configedit.Edit)
 					continue
 				}
 				// Switching off: the other server has it on. Switching on: it has it off,
-				// and not on as well.
+				// and no entry of the mod on.
 				if e.Action == configedit.ModOff && !entry.On {
 					continue
 				}
-				if e.Action == configedit.ModOn && (!entry.On && !onIn(entries, e.Mod)) {
+				if e.Action == configedit.ModOn && (entry.On || onIn(entries, e.Mod)) {
 					continue
 				}
+				offered[namesOf(other, string(e.Action)+e.Mod)] = true
 				out = append(out, api.AlsoIn{
 					Instance: other,
-					Title:    v.modName(ctx, o, other, e.Mod),
+					Title:    names.of(other, e.Mod),
 					Edit:     configedit.Edit{Instance: other, Action: e.Action, Mod: e.Mod, N: entry.N},
 				})
 				break
@@ -490,31 +536,6 @@ func fieldOf(path string) (configedit.Field, bool) {
 	return configedit.Field{}, false
 }
 
-// isZeroValue says whether a value counts as "not set": site fills such a value from the
-// defaults, so a server that sets it changes nothing.
-func isZeroValue(f configedit.Field, raw json.RawMessage) bool {
-	var v any
-	if err := json.Unmarshal(raw, &v); err != nil {
-		return false
-	}
-	switch f.Kind {
-	case configedit.KindBool:
-		b, _ := v.(bool)
-		return !b
-	case configedit.KindMinutes:
-		n, _ := v.(float64)
-		return n == 0
-	case configedit.KindDuration:
-		s, _ := v.(string)
-		d, err := time.ParseDuration(s)
-		return err == nil && d == 0
-	case configedit.KindText, configedit.KindPolicy:
-		s, _ := v.(string)
-		return s == ""
-	}
-	return false
-}
-
 // wordOf is a value as a page says it: a duration as 1h30m, a number as it is, a text in
 // quotes.
 func wordOf(kind configedit.Kind, raw json.RawMessage) string {
@@ -531,60 +552,6 @@ func wordOf(kind configedit.Kind, raw json.RawMessage) string {
 	return strings.TrimSpace(string(raw))
 }
 
-// jsonOf is a value of a resolved instance as the JSON of its setting.
-func jsonOf(v any) json.RawMessage {
-	if d, ok := v.(time.Duration); ok {
-		v = durationText(d)
-	}
-	raw, err := json.Marshal(v)
-	if err != nil {
-		return json.RawMessage("null")
-	}
-	return raw
-}
-
-// durationText writes a duration the way the files write it.
-func durationText(d time.Duration) string {
-	if d == 0 {
-		return "0s"
-	}
-	return d.String()
-}
-
-// sameValue says whether a value of a resolved instance is the one of the edit.
-func sameValue(have any, raw json.RawMessage) bool {
-	return strings.TrimSpace(string(jsonOf(have))) == strings.TrimSpace(string(raw))
-}
-
-// resolvedValue is the value that a resolved server has for a setting.
-func resolvedValue(inst *resolve.Instance, path string) (any, bool) {
-	get, ok := resolvedFields[path]
-	if !ok {
-		return nil, false
-	}
-	return get(inst), true
-}
-
-// resolvedFields is where the value of a resolved server is for each setting that a server
-// cannot set against a site default. A list and restart_minute are not in it: their zero
-// value counts as a value.
-var resolvedFields = map[string]func(*resolve.Instance) any{
-	"restarts.announce.minutes":            func(i *resolve.Instance) any { return i.Restarts.Announce.Minutes },
-	"restarts.announce.lock":               func(i *resolve.Instance) any { return i.Restarts.Announce.Lock },
-	"restarts.announce.kick":               func(i *resolve.Instance) any { return i.Restarts.Announce.Kick },
-	"restarts.announce.text":               func(i *resolve.Instance) any { return i.Restarts.Announce.Text },
-	"updates.policy":                       func(i *resolve.Instance) any { return string(i.Updates.Policy) },
-	"updates.check_interval":               func(i *resolve.Instance) any { return i.Updates.CheckInterval.Std() },
-	"updates.min_restart_interval":         func(i *resolve.Instance) any { return i.Updates.MinRestartInterval.Std() },
-	"updates.batch_delay":                  func(i *resolve.Instance) any { return i.Updates.BatchDelay.Std() },
-	"updates.max_delay":                    func(i *resolve.Instance) any { return i.Updates.MaxDelay.Std() },
-	"updates.apply_with_scheduled_restart": func(i *resolve.Instance) any { return i.Updates.ApplyWithScheduledRestart },
-	"updates.restart_announce.minutes":     func(i *resolve.Instance) any { return i.Updates.RestartAnnounce.Minutes },
-	"updates.restart_announce.lock":        func(i *resolve.Instance) any { return i.Updates.RestartAnnounce.Lock },
-	"updates.restart_announce.kick":        func(i *resolve.Instance) any { return i.Updates.RestartAnnounce.Kick },
-	"updates.restart_announce.text":        func(i *resolve.Instance) any { return i.Updates.RestartAnnounce.Text },
-}
-
 // onAfter says whether a server lists a mod that is on after the save.
 func onAfter(tree *site.Tree, name, mod string) bool {
 	for _, ref := range tree.Instances[name].Mods {
@@ -595,37 +562,28 @@ func onAfter(tree *site.Tree, name, mod string) bool {
 	return false
 }
 
-// hasAdmin says whether a server runs dzo-admin.
-func hasAdmin(tree *site.Tree, name string) bool {
+// usesAdmin says whether a server runs dzo-admin: it has the mod, and admin is not turned
+// off in its file.
+func usesAdmin(cfg *config.Config, tree *site.Tree, name string) bool {
 	if tree == nil {
 		return false
 	}
-	for _, ref := range tree.Instances[name].Mods {
-		if ref.Local == resolve.AdminName {
-			return true
-		}
-	}
-	return false
+	inst, err := resolve.Resolve(cfg, tree, name)
+	return err == nil && inst.AdminEnabled()
 }
 
-// adminBefore says whether any server ran dzo-admin before the save.
-func adminBefore(tree *site.Tree) bool {
+// anyAdmin says whether any server of the tree runs dzo-admin.
+func anyAdmin(cfg *config.Config, tree *site.Tree) bool {
 	if tree == nil {
 		return false
 	}
 	for _, name := range tree.InstanceNames() {
-		if hasAdmin(tree, name) {
+		if usesAdmin(cfg, tree, name) {
 			return true
 		}
 	}
 	return false
 }
-
-// anyAdmin says whether any server runs dzo-admin after the save.
-func anyAdmin(tree *site.Tree) bool { return adminBefore(tree) }
-
-// serveEnabled says whether config.yaml makes dzo serve run in any case.
-func serveEnabled(cfg *config.Config) bool { return cfg.Serve.Enabled != nil && *cfg.Serve.Enabled }
 
 // installed says whether this host has a version of a workshop mod that a server lists.
 func installed(cfg *config.Config, tree *site.Tree, instance string, id uint64) bool {
@@ -758,9 +716,17 @@ func (v *Viewer) downloads(ctx context.Context, cfg *config.Config, after *site.
 		return ""
 	}
 	if !known || total == 0 {
-		return fmt.Sprintf("downloads %d mods first", len(missing))
+		return "downloads " + modsCount(len(missing)) + " first"
 	}
-	return fmt.Sprintf("downloads %s first (%d mods)", sizeText(total), len(missing))
+	return fmt.Sprintf("downloads %s first (%s)", sizeText(total), modsCount(len(missing)))
+}
+
+// modsCount counts mods as a page says it: one mod, or two mods.
+func modsCount(n int) string {
+	if n == 1 {
+		return "1 mod"
+	}
+	return fmt.Sprintf("%d mods", n)
 }
 
 // stale says whether the version that the host has of a mod is older than the one Steam lists.

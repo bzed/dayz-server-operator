@@ -1003,3 +1003,46 @@ func TestTwoExportsAtOnce(t *testing.T) {
 	assert.Equal(t, "a: 1\n", readFile(t, filepath.Join(dir, "a.yaml")))
 	onlyEntries(t, filepath.Dir(dir), "tree-"+tip)
 }
+
+// TestReadFileReadsTheSiteOnDisk requires the files of a site directory as the servers have
+// them: no link, no directory, no file that is larger than a page reads, and nothing outside
+// of the directory.
+func TestReadFileReadsTheSiteOnDisk(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, content string) {
+		t.Helper()
+		full := filepath.Join(dir, filepath.FromSlash(name))
+		require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o750))
+		require.NoError(t, os.WriteFile(full, []byte(content), 0o600))
+	}
+	write("instances/alpha/instance.yaml", "name: alpha\n")
+	write("site.yaml", "image: img\n")
+	write("big.bin", strings.Repeat("x", 4<<20+1))
+	require.NoError(t, os.Symlink("site.yaml", filepath.Join(dir, "link.yaml")))
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "data"), 0o750))
+	require.NoError(t, os.Symlink("../data", filepath.Join(dir, "instances/linked")))
+	// A link that leaves the directory.
+	outside := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(outside, "secret.yaml"), []byte("secret\n"), 0o600))
+	require.NoError(t, os.Symlink(filepath.Join(outside, "secret.yaml"), filepath.Join(dir, "away.yaml")))
+
+	got, err := ReadFile(dir, "instances/alpha/instance.yaml")
+	require.NoError(t, err)
+	assert.Equal(t, "name: alpha\n", string(got))
+
+	_, err = ReadFile(dir, "link.yaml")
+	require.ErrorIs(t, err, ErrLink, "a file that is a symbolic link")
+	_, err = ReadFile(dir, "away.yaml")
+	require.ErrorIs(t, err, ErrLink, "a link that leaves the directory")
+	_, err = ReadFile(dir, "instances/linked/instance.yaml")
+	require.ErrorIs(t, err, ErrLink, "a directory on the way that is a symbolic link")
+	_, err = ReadFile(dir, "gone.yaml")
+	require.ErrorIs(t, err, fs.ErrNotExist, "a file that is not there")
+	_, err = ReadFile(dir, "instances")
+	require.Error(t, err, "a directory")
+	_, err = ReadFile(dir, "big.bin")
+	require.Error(t, err, "a file of more than 4 MiB")
+	require.NotErrorIs(t, err, ErrLink)
+	_, err = ReadFile(dir, "../outside.yaml")
+	require.Error(t, err, "a path above the directory")
+}

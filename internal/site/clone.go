@@ -326,6 +326,51 @@ func (r *Repo) SetTo(ctx context.Context, commit string) error {
 	return err
 }
 
+// ReadFile is path below dir as the files of a site on disk have them: what the servers
+// run, also in a directory that is no clone of the branch. It reads through an os.Root, so
+// that no name and no link reaches out of dir, and it hands out only a regular file of the
+// size that File does. A symbolic link is ErrLink, as it is in a commit, and a file that
+// the directory does not have is fs.ErrNotExist.
+func ReadFile(dir, path string) ([]byte, error) {
+	if err := checkPath(path); err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, fmt.Errorf("site: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	parts := strings.Split(path, "/")
+	for i := range parts {
+		at := strings.Join(parts[:i+1], "/")
+		info, err := root.Lstat(at)
+		if err != nil {
+			return nil, fmt.Errorf("site: %s: %w", at, err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("site: %s: %w", at, ErrLink)
+		}
+		if i < len(parts)-1 {
+			if !info.IsDir() {
+				return nil, fmt.Errorf("site: %s is not a directory", at)
+			}
+			continue
+		}
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("site: %s is not a file", at)
+		}
+		if info.Size() > maxFile {
+			return nil, fmt.Errorf("site: %s is %d bytes, more than the %d bytes that dzo reads", at, info.Size(), maxFile)
+		}
+		b, err := root.ReadFile(at)
+		if err != nil {
+			return nil, fmt.Errorf("site: %s: %w", at, err)
+		}
+		return b, nil
+	}
+	return nil, fmt.Errorf("site: %s: %w", path, fs.ErrNotExist)
+}
+
 // File is the content of path in commit, as git has it. It is fs.ErrNotExist for a
 // file that the commit does not have, and ErrLink for a symbolic link anywhere on the
 // path: an edit in the web interface writes the file itself, never what a link points

@@ -5,6 +5,7 @@ package configview
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -118,13 +119,13 @@ func TestPreview(t *testing.T) {
 	h.steam.items[7] = product.FileDetails{PublishedFileID: 7, Result: 1, Title: "New mod", FileSize: 400_000_000}
 	p = h.preview(configedit.Edit{Instance: "alpha", Action: configedit.ModAdd, Mod: "7"})
 	require.Len(t, p.Files, 1)
-	assert.Equal(t, "downloads 400 MB first (1 mods)", siteEffect(t, p))
+	assert.Equal(t, "downloads 400 MB first (1 mod)", siteEffect(t, p))
 
 	// Sizes that Steam does not say.
 	h.steam.named(map[uint64]string{8: "Another mod"})
 	h.steam.items[8] = product.FileDetails{PublishedFileID: 8, Result: 1, Title: "Another mod"}
 	p = h.preview(configedit.Edit{Instance: "alpha", Action: configedit.ModAdd, Mod: "8"})
-	assert.Equal(t, "downloads 1 mods first", siteEffect(t, p), "a size that Steam does not say")
+	assert.Equal(t, "downloads 1 mod first", siteEffect(t, p), "a size that Steam does not say")
 }
 
 func TestPreviewWarnings(t *testing.T) {
@@ -205,11 +206,9 @@ func TestAlsoIn(t *testing.T) {
 	assert.Equal(t, "One", p.AlsoIn[0].Title)
 	assert.Equal(t, configedit.Edit{Instance: "beta", Action: configedit.ModOff, Mod: "1", N: 0}, p.AlsoIn[0].Edit)
 
-	// Switching a mod on again is offered for a server that has it off.
+	// Switching a mod on is not offered for a server that has it on already.
 	p = h.preview(configedit.Edit{Instance: "beta", Action: configedit.ModOn, Mod: "2", N: 0})
-	require.Len(t, p.AlsoIn, 1)
-	assert.Equal(t, "alpha", p.AlsoIn[0].Instance)
-	assert.Equal(t, configedit.Edit{Instance: "alpha", Action: configedit.ModOn, Mod: "2", N: 0}, p.AlsoIn[0].Edit)
+	assert.Empty(t, p.AlsoIn, "alpha has mod 2 on: there is nothing to switch on there")
 
 	// Not for an add, a remove or a move.
 	for _, action := range []configedit.Action{configedit.ModAdd, configedit.ModRemove, configedit.ModMove} {
@@ -248,7 +247,7 @@ func TestPreviewOfABadEdit(t *testing.T) {
 	}})
 	require.ErrorAs(t, err, &field)
 	assert.Equal(t, "updates.min_restart_interval", field.Field)
-	assert.Contains(t, field.Text, "cannot set")
+	assert.Equal(t, "the site default is 1h, and a server cannot set 0s against it", field.Text)
 
 	// An edit of a file that the editor will not touch.
 	files := map[string]string{}
@@ -424,6 +423,227 @@ func TestALocalModCountsAsADownload(t *testing.T) {
 	h := newHarness(t, defaultSite)
 	h.installedMods(1, 2)
 	p := h.preview(configedit.Edit{Instance: "alpha", Action: configedit.ModAdd, Mod: "other", Local: true, Server: true})
-	assert.Equal(t, "downloads 1 mods first", siteEffect(t, p), "a local mod has no size from Steam")
+	assert.Equal(t, "downloads 1 mod first", siteEffect(t, p), "a local mod has no size from Steam")
 	require.Len(t, p.Files, 1)
+}
+
+// modServer is the file of a server with this port and this mod list.
+func modServer(name string, port int, mods string) string {
+	return fmt.Sprintf("name: %s\nproduct: dayz\nmap: chernarusplus\nmission_source: {preset: vanilla}\n"+
+		"ports: {game: %d, rcon: %d, query: %d}\nnetwork: host\nmods:\n%s", name, port, port+1, port+2, mods)
+}
+
+// TestAlsoInOfSwitchingOn requires the offer for a server that has the entry off and no entry
+// of the mod on, and for no other.
+func TestAlsoInOfSwitchingOn(t *testing.T) {
+	files := map[string]string{
+		"site.yaml":                      "image: img\n",
+		"integrations/maps/vanilla.yaml": "git: https://example.invalid/ce\nref: main\npath: maps\n",
+		"instances/x/instance.yaml":      modServer("x", 2302, "  #  - {id: 9}  # Nine\n"),
+		"instances/off/instance.yaml":    modServer("off", 2402, "  #  - {id: 9}  # Nine\n"),
+		"instances/on/instance.yaml":     modServer("on", 2502, "  - {id: 9}  # Nine\n"),
+		"instances/both/instance.yaml":   modServer("both", 2602, "  - {id: 9}  # Nine\n  #  - {id: 9}\n"),
+		"instances/none/instance.yaml":   modServer("none", 2702, "  - {id: 1}  # One\n"),
+	}
+	h := newHarness(t, files)
+
+	p := h.preview(configedit.Edit{Instance: "x", Action: configedit.ModOn, Mod: "9", N: 0})
+	require.Len(t, p.AlsoIn, 1)
+	assert.Equal(t, "off", p.AlsoIn[0].Instance)
+	assert.Equal(t, "Nine", p.AlsoIn[0].Title, "the note of the line")
+	assert.Equal(t, configedit.Edit{Instance: "off", Action: configedit.ModOn, Mod: "9", N: 0}, p.AlsoIn[0].Edit)
+}
+
+// TestAlsoInOffersAServerOnce requires one offer per server, also when the request changes
+// the same mod on several servers.
+func TestAlsoInOffersAServerOnce(t *testing.T) {
+	files := map[string]string{
+		"site.yaml":                      "image: img\n",
+		"integrations/maps/vanilla.yaml": "git: https://example.invalid/ce\nref: main\npath: maps\n",
+		"instances/x/instance.yaml":      modServer("x", 2302, "  #  - {id: 9}  # Nine\n"),
+		"instances/y/instance.yaml":      modServer("y", 2402, "  #  - {id: 9}  # Nine\n"),
+		"instances/z/instance.yaml":      modServer("z", 2502, "  #  - {id: 9}  # Nine\n"),
+	}
+	h := newHarness(t, files)
+
+	p := h.preview(
+		configedit.Edit{Instance: "x", Action: configedit.ModOn, Mod: "9", N: 0},
+		configedit.Edit{Instance: "y", Action: configedit.ModOn, Mod: "9", N: 0},
+	)
+	require.Len(t, p.AlsoIn, 1, "z once, and neither x nor y")
+	assert.Equal(t, "z", p.AlsoIn[0].Instance)
+}
+
+// TestAlsoInOffersEveryServerOnce requires one offer per server: one edit offers each server
+// that has the entry, and two edits of the same mod offer the third server once.
+func TestAlsoInOffersEveryServerOnce(t *testing.T) {
+	site := func(entry string) map[string]string {
+		return map[string]string{
+			"site.yaml":                      "image: img\n",
+			"integrations/maps/vanilla.yaml": "git: https://example.invalid/ce\nref: main\npath: maps\n",
+			"instances/x/instance.yaml":      modServer("x", 2302, entry),
+			"instances/y/instance.yaml":      modServer("y", 2402, entry),
+			"instances/z/instance.yaml":      modServer("z", 2502, entry),
+		}
+	}
+	on := "  - {id: 9}  # Nine\n"
+	off := "  #  - {id: 9}  # Nine\n"
+
+	// One edit offers each server that has the entry on.
+	h := newHarness(t, site(on))
+	p := h.preview(configedit.Edit{Instance: "x", Action: configedit.ModOff, Mod: "9", N: 0})
+	require.Len(t, p.AlsoIn, 2)
+	assert.Equal(t, []string{"y", "z"}, []string{p.AlsoIn[0].Instance, p.AlsoIn[1].Instance})
+
+	// Two edits of the same change offer the server that neither touches once.
+	h = newHarness(t, site(off))
+	p = h.preview(
+		configedit.Edit{Instance: "x", Action: configedit.ModOn, Mod: "9", N: 0},
+		configedit.Edit{Instance: "y", Action: configedit.ModOn, Mod: "9", N: 0},
+	)
+	require.Len(t, p.AlsoIn, 1, "z once")
+	assert.Equal(t, "z", p.AlsoIn[0].Instance)
+}
+
+// TestNamesInAReview requires the names of a review to be the note of the line, else the
+// title from Steam, else the key, with one call of Steam for all of them.
+func TestNamesInAReview(t *testing.T) {
+	files := map[string]string{}
+	for name, content := range defaultSite {
+		files[name] = content
+	}
+	files["instances/alpha/instance.yaml"] = strings.Replace(defaultSite["instances/alpha/instance.yaml"],
+		"  - {id: 2}  # Two", "  - {id: 2}", 1)
+	files["instances/beta/instance.yaml"] = strings.Replace(defaultSite["instances/beta/instance.yaml"],
+		"  #  - {id: 2}  # Two", "  - {id: 2}", 1)
+	h := newHarness(t, files)
+	h.installedMods(1, 2)
+	h.steam.named(map[uint64]string{1: "More DayZ", 2: "Flip Transport"})
+	h.recordRunning("alpha", []string{"@1", "@2"})
+
+	p := h.preview(configedit.Edit{Instance: "alpha", Action: configedit.ModOff, Mod: "2", N: 0})
+	assert.Equal(t, "alpha: switch off Flip Transport", p.Message, "the title from Steam")
+	require.Len(t, p.Warnings, 1)
+	assert.Equal(t, "the items of Flip Transport disappear from the world at the next start; "+
+		"dzo takes a snapshot before that", p.Warnings[0].Text)
+	require.Len(t, p.AlsoIn, 1)
+	assert.Equal(t, "Flip Transport", p.AlsoIn[0].Title, "the title from Steam")
+	assert.Len(t, h.steam.calls(), 1, "one call of Steam for every name")
+	assert.ElementsMatch(t, []uint64{2}, h.steam.calls()[0])
+
+	// An add carries the title that the person saw.
+	p = h.preview(configedit.Edit{Instance: "alpha", Action: configedit.ModAdd, Mod: "8", Title: "Chosen by hand"})
+	assert.Equal(t, "alpha: add Chosen by hand", p.Message)
+}
+
+// TestNoSecretsInAConflict requires the lines and the commit of a conflict to hold no secret
+// of the site, and the error to stay a *ConflictError.
+func TestNoSecretsInAConflict(t *testing.T) {
+	h := newHarness(t, defaultSite)
+	h.views.Scrub = func(s string) string { return strings.ReplaceAll(s, "s3cr3t-value", "***") }
+	base := h.head()
+	changed := strings.Replace(defaultSite["instances/alpha/instance.yaml"], "network: host",
+		"network: host\ncontainer: {env: {RCON_PASSWORD: \"s3cr3t-value\"}}", 1)
+	changed = strings.Replace(changed, "  - {id: 2}  # Two", "  - {id: 5}  # Five", 1)
+	h.remote.write(t, "instances/alpha/instance.yaml", changed)
+	git(t, h.remote.work, "add", "-A")
+	git(t, h.remote.work, "commit", "-q", "-m", "the password s3cr3t-value")
+	git(t, h.remote.work, "push", "-q", "origin", "main")
+
+	_, err := h.views.Preview(t.Context(), api.SaveBody{Base: base, Edits: []configedit.Edit{
+		{Instance: "alpha", Action: configedit.ModOff, Mod: "2", N: 0},
+	}})
+	var conflict *ConflictError
+	require.ErrorAs(t, err, &conflict)
+	require.Len(t, conflict.Conflicts, 1)
+	b, merr := json.Marshal(conflict)
+	require.NoError(t, merr)
+	assert.NotContains(t, string(b), "s3cr3t-value")
+	assert.NotContains(t, err.Error(), "s3cr3t-value")
+	assert.Contains(t, string(b), "***", "the line of the other side, with the secret removed")
+	assert.Equal(t, "the password ***", conflict.Conflicts[0].By.Subject)
+}
+
+// TestNoSecretsInAPageThatCannotBeRead requires the errors of a page to hold no secret of the
+// site: a parser quotes the value that it cannot read.
+func TestNoSecretsInAPageThatCannotBeRead(t *testing.T) {
+	files := map[string]string{}
+	for name, content := range defaultSite {
+		files[name] = content
+	}
+	files["instances/alpha/instance.yaml"] = strings.Replace(defaultSite["instances/alpha/instance.yaml"],
+		"ports: {game: 2302, rcon: 2303, query: 27016}", "ports: {game: s3cr3t-value}", 1)
+	h := newHarness(t, files)
+	h.views.Scrub = func(s string) string { return strings.ReplaceAll(s, "s3cr3t-value", "***") }
+
+	v, err := h.views.Instance(t.Context(), "alpha")
+	require.NoError(t, err, "the page of a file that no YAML reads")
+	b, merr := json.Marshal(v)
+	require.NoError(t, merr)
+	assert.NotContains(t, string(b), "s3cr3t-value")
+	assert.NotEmpty(t, v.Why, "the page says what is wrong")
+
+	// A value that the editor refuses: it quotes the value, and the error keeps its type.
+	h2 := newHarness(t, defaultSite)
+	h2.views.Scrub = func(s string) string { return strings.ReplaceAll(s, "s3cr3t-value", "***") }
+	_, err = h2.views.Preview(t.Context(), api.SaveBody{Base: h2.head(), Edits: []configedit.Edit{
+		{Instance: "alpha", Action: configedit.Set, Setting: "updates.check_interval", Value: json.RawMessage(`"s3cr3t-value"`)},
+	}})
+	var field *configedit.FieldError
+	require.ErrorAs(t, err, &field, "the type of the error stays for a caller")
+	assert.NotContains(t, err.Error(), "s3cr3t-value")
+	assert.Contains(t, field.Text, "***", "and what it says is reported, with the secret removed")
+}
+
+// TestConflictsOfACommitThatTheCheckoutHas requires the commit of a conflict to be found
+// also when the servers' checkout brought it already: somebody ran `dzo site pull`.
+func TestConflictsOfACommitThatTheCheckoutHas(t *testing.T) {
+	h := newHarness(t, defaultSite)
+	base := h.head()
+	h.publish(map[string]string{"instances/alpha/instance.yaml": strings.Replace(
+		defaultSite["instances/alpha/instance.yaml"], "  - {id: 2}  # Two", "  - {id: 5}  # Five", 1)})
+	tip, err := h.servers.Fetch(t.Context())
+	require.NoError(t, err, "Fetch")
+	require.NoError(t, h.servers.FastForward(t.Context(), tip), "the checkout of the servers has it")
+
+	_, err = h.views.Preview(t.Context(), api.SaveBody{Base: base, Edits: []configedit.Edit{
+		{Instance: "alpha", Action: configedit.ModOff, Mod: "2", N: 0},
+	}})
+	var conflict *ConflictError
+	require.ErrorAs(t, err, &conflict)
+	require.Len(t, conflict.Conflicts, 1)
+	assert.Equal(t, "a change of the tests", conflict.Conflicts[0].By.Subject,
+		"the commit that changed the lines, also when the checkout has it")
+}
+
+// TestTheLastDzoAdminNeedsAUnit requires the warning about the unit of dzo serve for a host
+// that lets config.yaml decide, and no warning for one that asks for dzo serve in any case.
+func TestTheLastDzoAdminNeedsAUnit(t *testing.T) {
+	// beta lists dzo-admin too, with the integration turned off.
+	withBeta := func(admin string) map[string]string {
+		files := map[string]string{}
+		for name, content := range defaultSite {
+			files[name] = content
+		}
+		files["instances/beta/instance.yaml"] = strings.Replace(defaultSite["instances/beta/instance.yaml"],
+			"  - {id: 1}  # One", "  - {id: 1}  # One\n  - {local: dzo-admin, server: true}\n"+admin, 1)
+		return files
+	}
+	// alpha is the last server that uses the integration: beta has it off.
+	h := newHarness(t, withBeta("admin: {disabled: true}"))
+	p := h.preview(configedit.Edit{Instance: "alpha", Action: configedit.ModRemove, Mod: "dzo-admin", N: 0})
+	assert.Contains(t, strings.Join(texts(p.Warnings), "\n"), "dzo serve would lose its unit",
+		"serve.enabled is not set at all, and beta does not use the integration")
+
+	// The same with a server that uses the integration: dzo serve keeps its unit.
+	h = newHarness(t, withBeta(""))
+	p = h.preview(configedit.Edit{Instance: "alpha", Action: configedit.ModRemove, Mod: "dzo-admin", N: 0})
+	assert.NotContains(t, strings.Join(texts(p.Warnings), "\n"), "dzo serve would lose its unit")
+
+	// A host that asks for dzo serve in any case has no unit to lose.
+	h = newHarness(t, defaultSite)
+	off := false
+	h.cfg.Serve.Enabled = &off
+	p = h.preview(configedit.Edit{Instance: "alpha", Action: configedit.ModRemove, Mod: "dzo-admin", N: 0})
+	assert.NotContains(t, strings.Join(texts(p.Warnings), "\n"), "dzo serve would lose its unit")
 }

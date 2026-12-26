@@ -260,14 +260,31 @@ func TestBlocked(t *testing.T) {
 			whyHas:  []string{"instances/alpha/instance.yaml", "dzo site commit"},
 		},
 		{
-			name: "a commit of the checkout that the branch does not have",
+			name: "a commit of the checkout on top of the branch",
 			prepare: func(t *testing.T, h *harness) {
 				t.Helper()
+				// The checkout fetches the commit of the branch and commits on top of it.
+				tip, err := h.servers.Fetch(t.Context())
+				require.NoError(t, err, "Fetch")
+				require.NoError(t, h.servers.FastForward(t.Context(), tip), "FastForward")
 				git(t, h.checkout, "commit", "-q", "--allow-empty", "-m", "of the checkout")
 			},
 			blocked: api.BlockedAhead,
 			shows:   []string{"1", "3", "dzo-admin"},
 			whyHas:  []string{"of the checkout", "dzo site commit --push"},
+		},
+		{
+			name: "a commit of the checkout and a commit of the branch, not fetched",
+			prepare: func(t *testing.T, h *harness) {
+				t.Helper()
+				// A commit of its own and a commit of the branch that it never fetched: git
+				// alone tells whether the first is above the second, so this is what the job
+				// calls parted.
+				git(t, h.checkout, "commit", "-q", "--allow-empty", "-m", "of the checkout")
+			},
+			blocked: api.BlockedSplit,
+			shows:   []string{"1", "3", "dzo-admin"},
+			whyHas:  []string{"git by hand"},
 		},
 		{
 			name: "a checkout and a branch that have parted",
@@ -673,4 +690,136 @@ func TestTheMirrorAndTheJobAtOnce(t *testing.T) {
 	view := h.view("alpha")
 	assert.Equal(t, after, view.Commit, "and the page shows the commit of the save")
 	assert.JSONEq(t, `"manual"`, string(setting(t, view, "updates.policy").Own), "the file of the save")
+}
+
+// keys is the keys of the entries of a page that are on, sorted.
+func keys(t *testing.T, v api.ConfigView) []string {
+	t.Helper()
+	var out []string
+	for _, e := range v.Mods {
+		if e.On {
+			out = append(out, e.Mod)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// TestASiteWithoutGit requires the page of a directory that is no clone of the branch: many
+// hosts have one, and the servers run what is there.
+func TestASiteWithoutGit(t *testing.T) {
+	h := newHarness(t, defaultSite)
+	h.cfg.Site.Remote = ""
+	require.NoError(t, os.RemoveAll(filepath.Join(h.checkout, ".git")))
+
+	v := h.view("alpha")
+	assert.Equal(t, api.BlockedRemote, v.Blocked)
+	assert.False(t, v.Editable)
+	assert.Empty(t, v.Commit, "there is no commit to show")
+	assert.Equal(t, []string{"1", "2", "dzo-admin"}, keys(t, v), "the list of the directory")
+	assert.JSONEq(t, `"notify"`, string(setting(t, v, "updates.policy").Own))
+	assert.Equal(t, []string{"other"}, v.Locals)
+}
+
+// TestAChangeThatIsNotCommitted requires the page to show the value that the checkout holds,
+// not the one of the commit: it is what the servers read.
+func TestAChangeThatIsNotCommitted(t *testing.T) {
+	h := newHarness(t, defaultSite)
+	h.cfg.Site.AutoPush = false
+	path := filepath.Join(h.checkout, "instances/alpha/instance.yaml")
+	changed := strings.Replace(defaultSite["instances/alpha/instance.yaml"], "policy: notify", "policy: manual", 1)
+	require.NoError(t, os.WriteFile(path, []byte(changed), 0o600))
+
+	v := h.view("alpha")
+	assert.Equal(t, api.BlockedAutoPush, v.Blocked)
+	assert.JSONEq(t, `"manual"`, string(setting(t, v, "updates.policy").Own), "the file on the disk")
+	assert.Equal(t, []string{"1", "2", "dzo-admin"}, keys(t, v))
+}
+
+// TestAChangeThatIsNotCommittedWithARemoteThatDoesNotAnswer requires the same for a remote
+// that is not there: the checkout is all that a page has then.
+func TestAChangeThatIsNotCommittedWithARemoteThatDoesNotAnswer(t *testing.T) {
+	h := newHarness(t, defaultSite)
+	h.mirror.Repo.RemoteURL = filepath.Join(h.dir, "nowhere")
+	path := filepath.Join(h.checkout, "instances/alpha/instance.yaml")
+	changed := strings.Replace(defaultSite["instances/alpha/instance.yaml"], "policy: notify", "policy: manual", 1)
+	require.NoError(t, os.WriteFile(path, []byte(changed), 0o600))
+
+	v := h.view("alpha")
+	assert.Equal(t, api.BlockedUnreachable, v.Blocked)
+	assert.JSONEq(t, `"manual"`, string(setting(t, v, "updates.policy").Own))
+}
+
+// TestAServerFileThatIsASymbolicLink requires the page of a server whose file is a link to
+// show the list of the tree, read-only, and to say what stands in the way of an edit.
+func TestAServerFileThatIsASymbolicLink(t *testing.T) {
+	h := newHarness(t, defaultSite)
+	// The file of alpha in the branch is a link to another file of the same server.
+	h.remote.write(t, "instances/alpha/real.yaml", defaultSite["instances/alpha/instance.yaml"])
+	require.NoError(t, os.Remove(filepath.Join(h.remote.work, "instances/alpha/instance.yaml")))
+	require.NoError(t, os.Symlink("real.yaml", filepath.Join(h.remote.work, "instances/alpha/instance.yaml")))
+	h.publish(nil)
+
+	v := h.view("alpha")
+	assert.True(t, v.Editable, "the site may be edited, only not this file")
+	assert.Equal(t, []string{"1", "2", "dzo-admin"}, keys(t, v), "the list of the tree")
+	assert.Equal(t, "instances/alpha/instance.yaml is a symbolic link, so this change has to be made in git", v.ModsWhy)
+	assert.NotEmpty(t, v.Why, "and the page says why")
+	for _, s := range v.Settings {
+		assert.Nil(t, s.Own, s.Field.Path)
+	}
+	assert.JSONEq(t, `"auto"`, string(setting(t, v, "updates.policy").Default), "what dzo uses")
+}
+
+// TestASiteFileThatIsASymbolicLink requires the page of the defaults to show what dzo uses
+// instead of failing.
+func TestASiteFileThatIsASymbolicLink(t *testing.T) {
+	h := newHarness(t, defaultSite)
+	h.remote.write(t, "defaults.yaml", defaultSite["site.yaml"])
+	require.NoError(t, os.Remove(filepath.Join(h.remote.work, "site.yaml")))
+	require.NoError(t, os.Symlink("defaults.yaml", filepath.Join(h.remote.work, "site.yaml")))
+	h.publish(nil)
+
+	v, err := h.views.Defaults(t.Context())
+	require.NoError(t, err, "Defaults")
+	assert.Equal(t, []string{"alpha", "beta"}, v.Servers)
+	assert.Contains(t, strings.Join(v.Why, "\n"), "site.yaml is a symbolic link")
+	for _, s := range v.Settings {
+		assert.Nil(t, s.Own, s.Field.Path)
+	}
+	assert.JSONEq(t, `"auto"`, string(setting(t, v, "updates.policy").Default))
+
+	// A server still has its own page: only the defaults are what no page reads.
+	own := h.view("alpha")
+	assert.Equal(t, []string{"1", "2", "dzo-admin"}, keys(t, own))
+	assert.JSONEq(t, `"notify"`, string(setting(t, own, "updates.policy").Own))
+}
+
+// TestSteamFailureOfACallerThatWentAway requires a caller whose context ended not to be
+// remembered as Steam not answering.
+func TestSteamFailureOfACallerThatWentAway(t *testing.T) {
+	calls := 0
+	d := &details{
+		have: map[uint64]product.FileDetails{}, at: map[uint64]time.Time{}, now: time.Now,
+		ask: func(ctx context.Context, ids []uint64) (map[uint64]product.FileDetails, error) {
+			calls++
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			out := map[uint64]product.FileDetails{}
+			for _, id := range ids {
+				out[id] = product.FileDetails{PublishedFileID: id, Result: 1, Title: "More DayZ"}
+			}
+			return out, nil
+		},
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := d.all(ctx, []uint64{1})
+	require.Error(t, err, "a caller that went away")
+
+	got, err := d.all(t.Context(), []uint64{1})
+	require.NoError(t, err, "the caller after it asks again")
+	assert.Equal(t, "More DayZ", got[1].Title)
+	assert.Equal(t, 2, calls)
 }
