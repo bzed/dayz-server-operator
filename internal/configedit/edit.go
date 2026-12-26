@@ -8,6 +8,7 @@ package configedit
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -26,7 +27,7 @@ type Entry struct {
 	Note string // the comment at its end, without "#", "" without one
 }
 
-// Action names what an edit does to a mod list.
+// Action names what an edit does: to a mod list, or to one setting.
 type Action string
 
 const (
@@ -37,20 +38,39 @@ const (
 	ModMove   Action = "mod_move"
 )
 
+// The edits of a setting. Instance "" makes them edits of the site defaults.
+const (
+	Set      Action = "set"       // Setting and Value
+	Reset    Action = "reset"     // Setting: back to the default, the line goes
+	QuietOff Action = "quiet_off" // comment the line out
+	QuietOn  Action = "quiet_on"  // take it back in
+)
+
 // maxNote is how many characters of a title the comment of an entry keeps.
 const maxNote = 80
 
 // Edit is one change. The edits of a file count one after the other: N and To mean
 // the file with those before.
 type Edit struct {
-	Instance string `json:"instance,omitempty"` // "" for the site defaults
-	Action   Action `json:"action"`
-	Mod      string `json:"mod,omitempty"` // site.ModRef.Key()
-	N        int    `json:"n,omitempty"`
-	To       int    `json:"to,omitempty"`    // mod_move: its place among all entries afterwards, on or off
-	Local    bool   `json:"local,omitempty"` // mod_add
-	Server   bool   `json:"server,omitempty"`
-	Title    string `json:"title,omitempty"` // mod_add
+	Instance string          `json:"instance,omitempty"` // "" for the site defaults
+	Action   Action          `json:"action"`
+	Mod      string          `json:"mod,omitempty"` // site.ModRef.Key()
+	N        int             `json:"n,omitempty"`
+	To       int             `json:"to,omitempty"`    // mod_move: its place among all entries afterwards, on or off
+	Local    bool            `json:"local,omitempty"` // mod_add
+	Server   bool            `json:"server,omitempty"`
+	Title    string          `json:"title,omitempty"`   // mod_add
+	Setting  string          `json:"setting,omitempty"` // set, reset, quiet_off, quiet_on: the path from Fields()
+	Value    json.RawMessage `json:"value,omitempty"`   // set: the new value, in the JSON form of its Kind
+}
+
+// isSetting says whether the edit changes a setting instead of a mod list.
+func (e Edit) isSetting() bool {
+	switch e.Action {
+	case Set, Reset, QuietOff, QuietOn:
+		return true
+	}
+	return false
 }
 
 // UnsafeError says that the editor will not make a change: the file is written in
@@ -65,10 +85,16 @@ func (e *UnsafeError) Error() string {
 	return e.Path + ": " + e.Why
 }
 
-// GoneError says that the entry an edit names is not in the list.
-type GoneError struct{ Mod string }
+// GoneError says that the entry or the setting an edit names is not in the file.
+type GoneError struct {
+	Mod     string
+	Setting string
+}
 
 func (e *GoneError) Error() string {
+	if e.Setting != "" {
+		return e.Setting + " is not in the file"
+	}
 	return fmt.Sprintf("mod %s is not in the mods list", e.Mod)
 }
 
@@ -82,34 +108,39 @@ func unsafe(reason string) *UnsafeError {
 // Only the lines that the edits change differ; every check that the result is the
 // wanted one runs before anything is returned, so an edit either holds or fails.
 func EditMods(file []byte, edits []Edit) ([]byte, error) {
-	model, err := Entries(file)
+	cur := bytes.Clone(file)
+	for _, e := range edits {
+		next, err := editModLine(cur, e)
+		if err != nil {
+			return nil, err
+		}
+		cur = next
+	}
+	return cur, nil
+}
+
+// editModLine applies one edit to the mods list of a file and returns the file with
+// it: the entries of the model behind it, and the net below it.
+func editModLine(file []byte, e Edit) ([]byte, error) {
+	es, err := Entries(file)
 	if err != nil {
 		return nil, err
 	}
-	cur := bytes.Clone(file)
-	for _, e := range edits {
-		want, err := modelEdit(model, e)
-		if err != nil {
-			return nil, err
-		}
-		cands, err := editLines(cur, e)
-		if err != nil {
-			return nil, err
-		}
-		var out []byte
-		var lastErr error
-		for _, cand := range cands {
-			if lastErr = check(file, cand, want); lastErr == nil {
-				out = cand
-				break
-			}
-		}
-		if out == nil {
-			return nil, lastErr
-		}
-		cur, model = out, want
+	want, err := modelEdit(es, e)
+	if err != nil {
+		return nil, err
 	}
-	return cur, nil
+	cands, err := editLines(file, e)
+	if err != nil {
+		return nil, err
+	}
+	var lastErr error
+	for _, cand := range cands {
+		if lastErr = check(file, cand, want); lastErr == nil {
+			return cand, nil
+		}
+	}
+	return nil, lastErr
 }
 
 // modelEdit is one edit as a change of the entries alone: the model that the lines

@@ -68,32 +68,9 @@ func Entries(file []byte) ([]Entry, error) {
 // separator that yaml counts and this splitter does not), and one that its own
 // values make ambiguous. A refusal is an UnsafeError, never a wrong file.
 func parse(file []byte) (*parsed, error) {
-	if utf16BOM(file) {
-		// Not a text file that an edit can work on line by line.
-		return nil, unsafe("the file is not UTF-8")
-	}
-	// yaml drops one byte order mark at the start and counts a later one as text,
-	// which would shift the lines of the file under the parser's.
-	body := file
-	if bytes.HasPrefix(body, []byte(bomPrefix)) {
-		body = body[len(bomPrefix):]
-	}
-	if bytes.Contains(body, []byte(bomPrefix)) {
-		return nil, unsafe("the file has a byte order mark in the middle")
-	}
-	// yaml counts NEL, LS and PS as line breaks as well, so a line of this file would
-	// not be a line of yaml's.
-	for _, sep := range []string{"\u0085", "\u2028", "\u2029"} {
-		if strings.Contains(string(file), sep) {
-			return nil, unsafe("the file has a line separator that is no line break")
-		}
-	}
-	bom, lines := splitLines(file)
-	for _, l := range lines {
-		if strings.HasPrefix(l.text, "...") && (l.text == "..." || strings.HasPrefix(l.text[3:], " ") || strings.HasPrefix(l.text[3:], "\t")) {
-			// A key below the end of the document would be in no document at all.
-			return nil, unsafe("the file ends its document in the middle of the file")
-		}
+	bom, lines, err := plainLines(file)
+	if err != nil {
+		return nil, err
 	}
 	p := &parsed{bom: bom, lines: lines, key: -1}
 	p.from, p.to = len(lines), len(lines)
@@ -171,6 +148,40 @@ func (p *parsed) areaIsEntries() bool {
 		return false
 	}
 	return true
+}
+
+// plainLines refuses a file whose lines an edit cannot keep: not UTF-8, a byte order
+// mark or a line separator that yaml counts and this splitter does not, and a
+// document that ends in the middle of the file. It returns the lines of the file.
+func plainLines(file []byte) (string, []line, error) {
+	if utf16BOM(file) {
+		// Not a text file that an edit can work on line by line.
+		return "", nil, unsafe("the file is not UTF-8")
+	}
+	// yaml drops one byte order mark at the start and counts a later one as text,
+	// which would shift the lines of the file under the parser's.
+	body := file
+	if bytes.HasPrefix(body, []byte(bomPrefix)) {
+		body = body[len(bomPrefix):]
+	}
+	if bytes.Contains(body, []byte(bomPrefix)) {
+		return "", nil, unsafe("the file has a byte order mark in the middle")
+	}
+	// yaml counts NEL, LS and PS as line breaks as well, so a line of this file would
+	// not be a line of yaml's.
+	for _, sep := range []string{"\u0085", "\u2028", "\u2029"} {
+		if strings.Contains(string(file), sep) {
+			return "", nil, unsafe("the file has a line separator that is no line break")
+		}
+	}
+	bom, lines := splitLines(file)
+	for _, l := range lines {
+		if strings.HasPrefix(l.text, "...") && (l.text == "..." || strings.HasPrefix(l.text[3:], " ") || strings.HasPrefix(l.text[3:], "\t")) {
+			// A key below the end of the document would be in no document at all.
+			return "", nil, unsafe("the file ends its document in the middle of the file")
+		}
+	}
+	return bom, lines, nil
 }
 
 // utf16BOM says whether a file starts with the byte order mark of UTF-16 or

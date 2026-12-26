@@ -4,7 +4,10 @@
 package configedit
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io/fs"
 	"math/rand/v2"
 	"slices"
 	"strconv"
@@ -271,4 +274,165 @@ func sameUntouchedLines(t *testing.T, in, out []byte) {
 	if !endsBlank(in) && !endsBlank(out) {
 		require.Equal(t, endsWithBreak(in), endsWithBreak(out))
 	}
+}
+
+// fuzzSettingFiles are the settings files that the fuzzer starts from: the shapes the
+// owner writes, one in flow style, one with CRLF and a byte order mark, a commented
+// block, and the empty file.
+var fuzzSettingFiles = []string{
+	settingsFile,
+	"updates:\n  policy: auto\n  quiet_hours: [\"18:00-24:00\"]\n  #quiet_hours: [\"04:00-06:00\"]\n" +
+		"restarts:\n  schedule: [\"00:30\"]\n  announce: {minutes: 30, lock: 5, kick: 2, text: \"Restart\"}\n",
+	"updates:\n",
+	"",
+	"\xef\xbb\xbfupdates:\r\n  policy: auto\r\n",
+	"#updates:\n#  policy: auto\nname: a\n",
+	"defaults:\n  updates:\n    policy: notify\n",
+	"updates:\n  quiet_hours:\n    - \"18:00-24:00\"\n  policy: auto\n",
+	"restarts:\n  announce: {minutes: 30}  # note\nupdates:\n  policy: auto\n",
+	"updates: &u\n  policy: auto\n",
+	"updates:\n  <<: {policy: auto}\n",
+}
+
+// fuzzSettingValues are the values that the fuzzer sets: what a page sends.
+var fuzzSettingValues = map[Kind][]string{
+	KindTimes:    {`[]`, `["00:30"]`, `["04:00", "Mon,Thu 16:00"]`, `["00:00", "23:59"]`},
+	KindRanges:   {`[]`, `["18:00-24:00"]`, `["22:00-02:00", "04:00-05:00"]`},
+	KindDuration: {`"0s"`, `"1h"`, `"1h30m"`, `"30m"`, `"720h"`},
+	KindMinutes:  {`0`, `5`, `30`, `1440`},
+	KindMinute:   {`0`, `15`, `59`},
+	KindBool:     {`true`, `false`},
+	KindText:     {`"Restart"`, `""`, `"a \"b\" \\ c"`, `"MOD UPDATE! Restart"`, `"# not a comment"`},
+	KindPolicy:   {`"auto"`, `"notify"`, `"manual"`, `""`},
+}
+
+// FuzzSettings holds the net of the settings editor: an edit either fails and writes
+// nothing, or the file holds exactly the values that were asked for, every other
+// setting keeps its value, and it reads the same way twice.
+func FuzzSettings(f *testing.F) {
+	for i, file := range fuzzSettingFiles {
+		for seed := 0; seed < 3; seed++ {
+			f.Add([]byte(file), uint64(i*100+seed)) //nolint:gosec // a test seed, not a secret
+		}
+	}
+	f.Fuzz(func(t *testing.T, file []byte, seed uint64) {
+		fuzzSettings(t, file, seed)
+	})
+}
+
+func fuzzSettings(t *testing.T, file []byte, seed uint64) {
+	t.Helper()
+
+	// site.yaml holds its settings below defaults:, an instance file at its top.
+	instance := seed%3 != 0
+	path := "instances/a/instance.yaml"
+	if !instance {
+		path = sitePath
+	}
+	read := func(p string) ([]byte, error) {
+		if p == path {
+			return file, nil
+		}
+		// The other file of the site is not there: no defaults, no other server.
+		return nil, fmt.Errorf("open %s: %w", p, fs.ErrNotExist)
+	}
+
+	before, err := Values(file, instance)
+	if err != nil {
+		// A file that the settings editor does not read: it refuses every edit.
+		out, err := ApplyAll(read, []Edit{{Instance: instOf(instance), Action: Set, Setting: "updates.policy", Value: []byte(`"auto"`)}})
+		require.Error(t, err)
+		require.Nil(t, out)
+		return
+	}
+
+	r := rand.New(rand.NewPCG(seed, seed^0x2545f4914f6cdd1d))
+	edits, changed, wanted := fuzzSettingEdits(r, instance)
+
+	out, err := ApplyAll(read, edits)
+	if err != nil {
+		require.Nil(t, out)
+		var unsafeErr *UnsafeError
+		var goneErr *GoneError
+		var fieldErr *FieldError
+		require.True(t, errors.As(err, &unsafeErr) || errors.As(err, &goneErr) || errors.As(err, &fieldErr),
+			"an unexpected error: %v", err)
+		return
+	}
+	next := file
+	if b, ok := out[path]; ok {
+		next = b
+	}
+	after, err := Values(next, instance)
+	require.NoError(t, err)
+
+	// Another setting keeps its value, and the edited one holds what was asked for.
+	for _, f := range Fields() {
+		if changed[f.Path] {
+			continue
+		}
+		require.Equal(t, string(before[f.Path].Own), string(after[f.Path].Own), "setting %s", f.Path)
+	}
+	for path, want := range wanted {
+		require.Equal(t, string(want), string(after[path].Own), "setting %s", path)
+	}
+
+	// The same edits again change nothing more: a set that holds already and a reset
+	// that has nothing to take away write no line.
+	if again, err := ApplyAll(read, edits); err == nil {
+		same := again[path]
+		if same == nil {
+			same = next
+		}
+		require.Equal(t, string(next), string(same), "the second run of the same edits")
+	}
+}
+
+// instOf is the instance of an edit for a file that is site.yaml or an instance's.
+func instOf(instance bool) string {
+	if instance {
+		return "a"
+	}
+	return ""
+}
+
+// fuzzSettingEdits draws one to three edits. changed is every setting that they name,
+// want the value that the last set of a setting leaves in it.
+func fuzzSettingEdits(r *rand.Rand, instance bool) ([]Edit, map[string]bool, map[string]json.RawMessage) {
+	fields := Fields()
+	var edits []Edit
+	changed := map[string]bool{}
+	want := map[string]json.RawMessage{}
+	for n := 1 + r.IntN(3); n > 0; n-- {
+		f := fields[r.IntN(len(fields))]
+		e := Edit{Instance: instOf(instance), Setting: f.Path}
+		switch r.IntN(5) {
+		case 0:
+			e.Action = Reset
+			changed[f.Path] = true
+			want[f.Path] = nil
+		case 1:
+			e.Action = QuietOff
+			e.Setting = quietHours
+			changed[quietHours] = true
+			delete(want, quietHours)
+		case 2:
+			e.Action = QuietOn
+			e.Setting = quietHours
+			changed[quietHours] = true
+			delete(want, quietHours)
+		default:
+			e.Action = Set
+			values := fuzzSettingValues[f.Kind]
+			e.Value = []byte(values[r.IntN(len(values))])
+			v, err := parseValue(f, e.Value)
+			if err != nil {
+				continue
+			}
+			changed[f.Path] = true
+			want[f.Path] = ownJSON(f.Kind, v)
+		}
+		edits = append(edits, e)
+	}
+	return edits, changed, want
 }

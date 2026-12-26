@@ -6,6 +6,7 @@ package site
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -30,6 +31,10 @@ type Repo struct {
 // changes: automatic pulls must never silently overwrite operator or web
 // edits that have not been committed yet.
 var ErrDirty = fmt.Errorf("site: checkout has uncommitted local changes")
+
+// ErrLink is returned for a file of the site that is a symbolic link: an edit from
+// the web interface writes the file itself, never what a link points at.
+var ErrLink = errors.New("site: the file is a symbolic link")
 
 // shellQuote quotes s for a POSIX shell, as git runs GIT_SSH_COMMAND through one.
 func shellQuote(s string) string {

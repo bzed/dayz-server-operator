@@ -145,7 +145,8 @@ FUZZ_TARGETS := \
 	internal/auth:FuzzClientAddr \
 	internal/auth:FuzzSteamClaimedID \
 	internal/auth:FuzzCheckSigned \
-	internal/configedit:FuzzEdits
+	internal/configedit:FuzzEdits \
+	internal/configedit:FuzzSettings
 fuzz:
 	@set -e; for t in $(FUZZ_TARGETS); do \
 		echo "fuzz $${t#*:} ($(FUZZTIME))"; \
