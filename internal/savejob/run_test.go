@@ -933,13 +933,13 @@ func TestRefusedBeforeTheDownload(t *testing.T) {
 			t.Helper()
 			path := filepath.Join(e.servers.Dir, "instances/chernarus/instance.yaml")
 			require.NoError(t, os.WriteFile(path, []byte(chernarusFile+"# mine\n"), 0o600))
-			runGit(t, e.servers.Dir, "commit", "-qam", "my own change")
+			runGit(t, e.servers.Dir, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qam", "my own change")
 		}, "dzo site commit --push -m", true},
 		{"histories that have parted", func(t *testing.T, e *env) {
 			t.Helper()
 			path := filepath.Join(e.servers.Dir, "instances/chernarus/instance.yaml")
 			require.NoError(t, os.WriteFile(path, []byte(chernarusFile+"# mine\n"), 0o600))
-			runGit(t, e.servers.Dir, "commit", "-qam", "my own change")
+			runGit(t, e.servers.Dir, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qam", "my own change")
 			e.repo.write(t, "instances/chernarus/notes.txt", "a note\n")
 			e.repo.commit(t, "chernarus: a note")
 		}, "only git by hand", true},

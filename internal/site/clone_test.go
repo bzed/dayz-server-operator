@@ -340,7 +340,7 @@ func TestSetToThrowsEverythingElseAway(t *testing.T) {
 			runGit(t, dir, append(identity, "checkout", "-q", "main")...)
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "instances/a.yaml"), []byte("main\n"), 0o600))
 			runGit(t, dir, append(identity, "commit", "-q", "-a", "-m", "main")...)
-			runGitFails(t, dir, "merge", "side")
+			runGitFails(t, dir, append(identity, "merge", "side")...)
 			assert.FileExists(t, filepath.Join(dir, ".git", "MERGE_HEAD"))
 		}},
 		{"an interrupted rebase", func(t *testing.T, dir string) {
@@ -353,7 +353,7 @@ func TestSetToThrowsEverythingElseAway(t *testing.T) {
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "instances/a.yaml"), []byte("main\n"), 0o600))
 			runGit(t, dir, append(identity, "commit", "-q", "-a", "-m", "main")...)
 			runGit(t, dir, append(identity, "checkout", "-q", "feat")...)
-			runGitFails(t, dir, "rebase", "main")
+			runGitFails(t, dir, append(identity, "rebase", "main")...)
 			assert.DirExists(t, filepath.Join(dir, ".git", "rebase-merge"))
 		}},
 	}

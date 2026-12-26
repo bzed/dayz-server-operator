@@ -275,7 +275,7 @@ func TestBlocked(t *testing.T) {
 				tip, err := h.servers.Fetch(t.Context())
 				require.NoError(t, err, "Fetch")
 				require.NoError(t, h.servers.FastForward(t.Context(), tip), "FastForward")
-				git(t, h.checkout, "commit", "-q", "--allow-empty", "-m", "of the checkout")
+				git(t, h.checkout, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "--allow-empty", "-m", "of the checkout")
 			},
 			blocked: api.BlockedAhead,
 			shows:   []string{"1", "3", "dzo-admin"},
@@ -288,7 +288,7 @@ func TestBlocked(t *testing.T) {
 				// A commit of its own and a commit of the branch that it never fetched: git
 				// alone tells whether the first is above the second, so this is what the job
 				// calls parted.
-				git(t, h.checkout, "commit", "-q", "--allow-empty", "-m", "of the checkout")
+				git(t, h.checkout, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "--allow-empty", "-m", "of the checkout")
 			},
 			blocked: api.BlockedSplit,
 			shows:   []string{"1", "3", "dzo-admin"},

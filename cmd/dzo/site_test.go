@@ -122,6 +122,9 @@ func newSiteCheckout(t testing.TB) *siteCheckout {
 	s.git(seed, "remote", "add", "origin", s.remote)
 	s.git(seed, "push", "origin", "main")
 	s.git(s.data, "clone", s.remote, s.dir)
+	// dzo site commit commits as the user of the checkout.
+	s.git(s.dir, "config", "user.name", "dzo")
+	s.git(s.dir, "config", "user.email", "dzo@example.invalid")
 	s.cfg = filepath.Join(s.data, "config.yaml")
 	writeFile(t, s.cfg, "paths:\n  data: "+s.data+"\nsite:\n  remote: "+s.remote+"\n  branch: main\n")
 	return s
