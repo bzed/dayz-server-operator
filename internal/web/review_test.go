@@ -267,6 +267,7 @@ func TestReviewAtTheRowThatWasRefused(t *testing.T) {
 // Somebody else changed the same lines: who, when, both sides, and the way to the current state.
 func TestReviewOfAConflict(t *testing.T) {
 	e, p := reviewEnv(t)
+	e.srv.now = func() time.Time { return time.Date(2026, 12, 25, 9, 0, 0, 0, time.Local) }
 	p.with(func(p *papers) {
 		p.previewErr = &api.EditError{Status: http.StatusConflict, Text: "1 of the changes cannot be made",
 			Conflicts: []savejob.Conflict{{
@@ -296,6 +297,7 @@ func TestReviewOfAConflict(t *testing.T) {
 func TestReviewWhileAnotherSaveRuns(t *testing.T) {
 	e, p := reviewEnv(t)
 	began := time.Date(2026, 12, 26, 18, 2, 0, 0, time.Local)
+	e.srv.now = func() time.Time { return began.Add(5 * time.Minute) }
 	p.with(func(p *papers) {
 		p.previewErr = &api.EditError{Status: http.StatusConflict, Text: "a save is running",
 			Save: &savejob.Record{Request: savejob.Request{ID: "abc", Actor: "web:76561198000000077"},
@@ -764,6 +766,7 @@ func TestTheChangesOfASaveAgain(t *testing.T) {
 // Changes in git that the servers do not have yet are listed, and one save brings them.
 func TestTheChangesThatTheServersLack(t *testing.T) {
 	e, p := reviewEnv(t)
+	e.srv.now = func() time.Time { return time.Date(2026, 12, 25, 9, 0, 0, 0, time.Local) }
 	commits := make([]site.Commit, 12)
 	for i := range commits {
 		commits[i] = site.Commit{ID: "c0ffee" + strconv.Itoa(i), Author: "Rita", Subject: "Winter " + strconv.Itoa(i),
