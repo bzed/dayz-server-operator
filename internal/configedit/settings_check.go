@@ -140,6 +140,11 @@ func (d *doc) touched(path []string, other *doc) map[int]bool {
 		if oneLine || i < len(path)-1 {
 			end = d.end(c, i)
 		}
+		// A blank line or a comment above the next key separates what follows from the
+		// setting, so it stays where it is and belongs to no setting on either side.
+		for end > c[i].key.Line-1 && separator(d.lines[end-1].text) {
+			end--
+		}
 		for k := c[i].key.Line - 1; k < end; k++ {
 			out[k] = true
 		}

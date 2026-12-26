@@ -793,6 +793,11 @@ func isComment(s string) bool {
 	return strings.HasPrefix(strings.TrimLeft(s, " "), "#")
 }
 
+// separator says whether a line holds nothing that belongs to a key: no key, no value.
+func separator(s string) bool {
+	return blank(s) || isComment(s)
+}
+
 // stripHash takes the first # of a comment line away; the rest of the line stays.
 func stripHash(s string) string {
 	i := strings.IndexByte(s, '#')
