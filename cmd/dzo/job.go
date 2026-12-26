@@ -15,6 +15,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -757,7 +758,8 @@ func walkEnv(n *yaml.Node, add func(string)) {
 	}
 }
 
-// takeEnv takes the values of the env map of a container.
+// takeEnv takes the values of the env map of a container. A short value and a switch (true, false) are no
+// secrets, and hiding them would spoil every other text.
 func takeEnv(n *yaml.Node, add func(string)) {
 	if n.Kind != yaml.MappingNode {
 		return
@@ -768,7 +770,8 @@ func takeEnv(n *yaml.Node, add func(string)) {
 			continue
 		}
 		for j := 1; j < len(value.Content); j += 2 {
-			if v := value.Content[j].Value; utf8.RuneCountInString(v) >= 4 {
+			v := value.Content[j].Value
+			if _, err := strconv.ParseBool(v); err != nil && utf8.RuneCountInString(v) >= 4 {
 				add(v)
 			}
 		}

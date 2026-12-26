@@ -240,14 +240,14 @@ func downloader(cmd *cobra.Command, cfg *config.Config) func(context.Context, st
 			return nil, err
 		}
 		total, done := len(need), 0
-		item, waiting := "", false
+		item := ""
+		say(savejob.Download{Total: total})
 		in.Waiting = func() {
-			waiting = true
 			say(savejob.Download{Mod: item, Title: titles[item], Done: done, Total: total, Waiting: true})
 		}
 		in.Item = func(id uint64) {
-			waiting, item = false, strconv.FormatUint(id, 10)
-			say(savejob.Download{Mod: item, Title: titles[item], Done: done, Total: total, Waiting: waiting})
+			item = strconv.FormatUint(id, 10)
+			say(savejob.Download{Mod: item, Title: titles[item], Done: done, Total: total})
 			done++
 		}
 		workshop, werr := installWorkshop(ctx, in, set, false)
@@ -258,7 +258,6 @@ func downloader(cmd *cobra.Command, cfg *config.Config) func(context.Context, st
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		done += len(local)
 		// As `dzo mod add` does: a new generation of a mod is what its hook may have to act on.
 		for _, o := range slices.Concat(workshop, local) {
 			if o.Changed {

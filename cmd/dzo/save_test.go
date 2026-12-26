@@ -313,10 +313,19 @@ func offMod(mod string) configedit.Edit {
 // to the branch and onto the servers, and the unit of the server names the mod.
 func TestSaveAddsAMod(t *testing.T) {
 	e := newSaveEnv(t)
+	// Steam is asked before steamcmd begins with a mod: the record says by then how many there are.
+	total, ask := 0, steamDetails
+	steamDetails = func(ctx context.Context, ids []uint64) (map[uint64]product.FileDetails, error) {
+		if rec, found, err := e.store().Load(); err == nil && found && rec.Download != nil && total == 0 {
+			total = rec.Download.Total
+		}
+		return ask(ctx, ids)
+	}
 	rec, out, err := e.save(e.request("save-1", "x: add Winter Chernarus", addMod("444", "Winter Chernarus")))
 	require.NoError(t, err, "save:\n%s", out)
 	require.Equal(t, savejob.PhaseDone, rec.Phase, "record: %+v\n%s", rec, out)
 
+	assert.Equal(t, 1, total, "the record says how many mods there are before the first download")
 	assert.Contains(t, e.steamCalls(), fmt.Sprintf("workshop_download_item %d 444", e.app()), "the mod was downloaded")
 	b, rerr := os.ReadFile(e.marks())
 	require.NoError(t, rerr, "the post_download hook wrote its marks")
@@ -563,7 +572,7 @@ func TestScrubberKnowsContainerEnv(t *testing.T) {
 	writeFile(t, filepath.Join(siteDir, "site.yaml"),
 		"defaults:\n  container:\n    env:\n      WEBHOOK_TOKEN: s3cr3t-token-of-the-site\n")
 	writeFile(t, filepath.Join(siteDir, "instances", "x", "instance.yaml"),
-		"name: x\ncontainer:\n  env:\n    RCON_SECRET: hunter2\n    SHORT: abc\n")
+		"name: x\ncontainer:\n  env:\n    RCON_SECRET: hunter2\n    SHORT: abc\n    DEBUG: true\n    TRACE: \"False\"\n")
 	// dzo refuses the types of this file, and still has to hide what it says.
 	writeFile(t, filepath.Join(siteDir, "instances", "y", "instance.yaml"),
 		"name: y\nports: {game: notanumber}\ncontainer:\n  env:\n    Y_SECRET: wrong-type-value\n")
@@ -578,6 +587,7 @@ func TestScrubberKnowsContainerEnv(t *testing.T) {
 		assert.NotContains(t, scrub("output "+secret+" here"), secret, "a value of container.env is hidden")
 	}
 	assert.Equal(t, "abc stays", scrub("abc stays"), "a value shorter than four characters stays")
+	assert.Equal(t, "set serve.enabled: true, not False", scrub("set serve.enabled: true, not False"), "a switch is no secret")
 	// An error of the YAML parser names the value of the wrong field.
 	assert.Equal(t, "line 2: cannot unmarshal ***", scrub("line 2: cannot unmarshal wrong-type-value"))
 }
