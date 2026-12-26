@@ -383,7 +383,8 @@ example, 04:00 with ``minutes: 30`` fires at 03:30. Give every server its own ti
 
 The service of the timer runs ``dzo restart <name> --scheduled --minutes N --lock N --kick N``. These are the numbers
 of ``announce`` at the time of the last ``apply``. A change of the numbers or of the times in ``instance.yaml`` has no
-effect until the next ``dzo instance apply`` or ``dzo units sync``. So the restart does not move before you apply it.
+effect until the next ``dzo instance apply`` or ``dzo units sync``, or until a save of the web interface
+(:ref:`web-settings-times`). So the restart does not move before you apply it.
 The ``text`` is not in the service: the restart reads it when it starts. The timer fires with an accuracy of one
 second.
 
@@ -395,7 +396,9 @@ the history is and where to send the alert. Then only ``journalctl --user -u dzo
 
 For a one-off restart ("today at 18:30"), run ``dzo restart <name>`` at that time, for example with
 ``systemd-run --user --on-calendar='2026-12-24 18:30' dzo restart <name>``. Give the full date: a
-time alone (``18:30``) repeats every day. The countdown begins at that time. The web interface cannot schedule restarts yet.
+time alone (``18:30``) repeats every day. The countdown begins at that time. The web interface sets the repeating times
+of ``restarts.schedule`` and starts a restart at once; a restart at a chosen future time is a command
+(:ref:`web-settings-times`).
 
 dzo renders the instance when the server starts (``ExecStartPre``), not before the countdown. A
 restart does not test the render first. If the render fails, the server stays down, the live
@@ -432,6 +435,8 @@ If systemd does not read, enable or disable a unit, the command exits with an er
 when no file changed. A restart job prints a warning for a failed ``enable`` or ``disable`` and starts the server.
 
 ``dzo serve`` can do the same for an admin, and it tells which changes are not applied yet: see :ref:`config-routes`.
+
+HTTPS for the web interface and the API, certificate renewal and port 443 are in :ref:`web-https`.
 
 Saving from the web interface
 -----------------------------
@@ -476,8 +481,6 @@ of the branch, which the pages show, and ``save`` is the clone that a save commi
 from there, and every save begins by setting its clone to the state of the branch. You can delete
 ``<paths.cache>/web`` while no save runs: dzo makes the clones anew. Do not delete it while a save runs: that save
 fails.
-
-HTTPS for the web interface and the API, certificate renewal and port 443 are in :ref:`web-https`.
 
 Health checks and crash loops
 -----------------------------

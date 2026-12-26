@@ -110,6 +110,40 @@ guess. The decoder reads the ``CfgPatches`` of about 4,900 PBOs of real workshop
 mods. About 10 of them ship a config that it cannot read (obfuscated, or built
 from macros). Report a mod whose ``config.bin`` it cannot read.
 
+.. _mods-uploaded-again:
+
+A mod that was uploaded again
+-----------------------------
+
+An author sometimes uploads a mod as a new workshop item: the old item is broken, or a copy with a new ID exists.
+dzo has no button that replaces one ID with another. Do this:
+
+#. Add the new ID, with **Add mod…** in the Settings tab of every server that has the old mod (:ref:`web-settings`).
+   Without the web interface, run ``dzo mod add <new id> --instance <name>``.
+#. Move the new mod to the place of the old one, because the load order can matter. Drag the row, or run
+   ``dzo instance mods move <name> <new id> --before <old id>``.
+#. Switch the old mod off, in the same save, so that the server never starts with both IDs. Do not remove it yet: its
+   line stays in the file, commented out, and the way back is one click (:ref:`web-settings`).
+#. Restart the server, or let the next restart do it. The new list counts at the next start.
+
+dzo merges the files of the integration once for each ID that is in the list. A server that starts with both IDs
+therefore loads the mod twice, and gets its files merged twice.
+
+The integration of a mod is a file of the site repository, and the web interface does not edit it: change it in git, and
+push it before the save in the web. A save refuses to run while the checkout of the host has changes that are not in git
+(:ref:`web-settings-blocked`).
+
+.. code-block:: yaml
+
+   # integrations/mods/<old id>/integration.yaml
+   aliases: [<new id>]
+
+``aliases`` makes the integration of the old ID count for the new one (:ref:`mod-integrations`). Without it, dzo merges
+no Central Economy files of the mod into the mission any more.
+
+DayZ deletes the items of a class that the server does not load at the next start. dzo takes the ``mod_update``
+snapshot before that start (:doc:`backups`). Whether the items stay depends on the class names in the new upload.
+
 Automatic mod updates
 ---------------------
 

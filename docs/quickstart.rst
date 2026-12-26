@@ -113,6 +113,10 @@ The web interface has real logins (:ref:`web-login`). On the host of ``dzo serve
 ``dzo user password <name>``.) Then open the web interface. Sign in through
 Steam and set up your second factor (an authenticator app or a passkey). Put it behind HTTPS: certificate files in ``web.tls`` or a reverse proxy (:ref:`web-https`).
 
+To change the mods and the times of a server in the web interface, set ``site.auto_push: true`` in ``config.yaml``, and
+give the host the right to push to ``site.remote``. Each save is then one commit in the site repository
+(:ref:`mods-and-times`).
+
 What next
 ---------
 

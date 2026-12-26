@@ -132,6 +132,51 @@ the site are correct. Correct the disk or the permissions. The log names the pat
 #. Correct the file, and check the site with ``dzo site validate``.
 #. Run the command again.
 
+The mods or the times cannot be changed in the web interface
+------------------------------------------------------------
+
+**Symptom:** the **Settings** page of a server or of the site defaults shows the list and the times, but no controls,
+and a box above the list says why.
+
+:ref:`web-settings-blocked` has a row for each reason, with what it means and what to do. The commands below show the
+state on the host, as the service user (``sudo -iu dayz``):
+
+.. code-block:: sh
+
+   dzo site status                        # changed files, and the place of the checkout on the branch
+   git -C <paths.site> log --oneline -5   # the last commits of the checkout
+   git -C <paths.site> fetch origin
+   git -C <paths.site> log --oneline -5 origin/<branch>   # the last commits of the branch
+
+**The site on the host and the repository went separate ways.**
+The checkout and the branch have commits that the other one does not have. dzo does not merge them, git does:
+
+.. code-block:: sh
+
+   git -C <paths.site> fetch origin
+   git -C <paths.site> rebase origin/<branch>
+   git -C <paths.site> push origin HEAD:<branch>
+
+A rebase writes the commits of the checkout again, so git needs a name and an address for them. If the service user has
+none, set them in the checkout once: ``git -C <paths.site> config user.name <name>`` and ``git -C <paths.site> config
+user.email <address>``. Without them the rebase stops.
+
+If the rebase stops on a conflict, git names the files. Open them, keep the lines that must stay, and go on:
+
+.. code-block:: sh
+
+   git -C <paths.site> add <file>
+   git -C <paths.site> rebase --continue
+
+Then push the rebased branch, as above. ``git -C <paths.site> rebase --abort`` puts the checkout back as it was before
+the rebase. Run ``dzo site validate`` afterwards, and load the **Settings** page again.
+
+dzo gives the key of ``site.deploy_key_path`` to its own git commands. A ``git fetch`` or ``git push`` by hand uses the
+ssh keys of the service user instead. If that user has none for the remote, put
+``GIT_SSH_COMMAND="ssh -i <deploy key>"`` in front of these two commands.
+
+.. _save-failed:
+
 A save from the web interface failed
 ------------------------------------
 
@@ -170,9 +215,43 @@ a check that failed, for example ``the render of alpha failed``
 
 The commit is pushed, so nothing of the save is lost. In the first case the checkout under ``paths.site`` did not take
 it. In the second case the checkout has it, but dzo could not write the units of the servers. The reason is below the
-text, in the log of the save on the host, ``<paths.db>/jobs/`` and ``journalctl --user -u dzo-serve``. Nothing
+text, and it stands in the record of the save, ``<paths.db>/save/record.json``, and in
+``journalctl --user -u dzo-apply@save``. Nothing
 was rolled back: the branch has the commit. In the first case use **Fetch and apply** on the settings page. In the
 second case use **Apply** on the dashboard, or ``dzo units sync`` on the host.
+
+A save does not end
+-------------------
+
+**Symptom:** the **Settings** page shows a save with its phase, and the phase does not change.
+
+A save waits for one of these:
+
+* **another Steam job.** The lock of steamcmd belongs to one process at a time, and a download of the update check, of
+  ``dzo mod add`` or of ``dzo product update`` can hold it for a long time. The page says ``Waiting for another Steam
+  download, then 2 of 3: NAME`` (:ref:`web-settings-save-what`).
+* **a big download.** A mod of several GB takes its time.
+* **a git server that answers slowly.** The fetch of the branch has no limit of its own, and a push gets 60 seconds.
+* **the lock of the site checkout.** It is free within 30 seconds, or the save fails and names the lock, ``site.lock``.
+
+Look at the state of the save, as the service user (``sudo -iu dayz``):
+
+.. code-block:: sh
+
+   systemctl --user status dzo-apply@save
+   journalctl --user -u dzo-apply@save
+
+The record below ``<paths.db>`` names the phase and how far the downloads are (:doc:`operations`).
+
+**Cancel** on the page ends a save until it begins to push, also while it waits for Steam. After that the change is in
+git and the save goes on (:ref:`web-settings-save-what`).
+
+``systemctl --user stop dzo-apply@save`` ends the service at once. The save then counts as failed, with the error
+``the save was stopped``. A save that had pushed already keeps its commit in git, so nothing of it is lost: the page
+says so, and :ref:`save-failed` has the way on.
+
+systemd stops a save after 4 hours. ``dzo serve`` then asks the branch whether the commit of that save is there, as for
+every save that was killed (:doc:`operations`).
 
 Players cannot join after a cancelled or interrupted restart
 ------------------------------------------------------------

@@ -180,6 +180,8 @@ source), the path and the time of the fetch. ``dzo mission status <name>``
 shows it in its ``source:`` line. Without the file, the line shows the
 configured source.
 
+.. _mod-integrations:
+
 How dzo merges mod files
 ------------------------
 
