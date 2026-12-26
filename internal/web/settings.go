@@ -52,6 +52,8 @@ type settingsView struct {
 	Rows              []modRow
 	// Base is the route of the page: the settings of a server, or those of the site defaults.
 	Base string
+	// Defaults makes the page the one of the site defaults: no mods, no instance bar.
+	Defaults bool
 	// SetCtl is true when the person may change the times, and Bar when anything of the page
 	// can be changed.
 	SetCtl bool
@@ -122,6 +124,9 @@ func (v *settingsView) fill(r *http.Request, view api.ConfigView) {
 	v.SetCtl = edit && view.Editable
 	v.Bar = v.Ctl || v.SetCtl
 	v.Part = timesOf(view, v.SetCtl)
+	if v.SetCtl && !v.Defaults {
+		v.Part.DefaultsURL = pageBase(v.Backend, "") + "/settings"
+	}
 	v.List = jsonOf(view.Mods)
 	src := make([]rowSource, len(view.Mods))
 	for i, m := range view.Mods {
@@ -307,6 +312,33 @@ func (s *Server) settingsPage(w http.ResponseWriter, r *http.Request) {
 	pg := s.page(r, "Settings", b.Name, inst, "settings", v)
 	s.setFacts(&pg, r, st, serr)
 	s.renderCode(w, code, "settings", pg)
+}
+
+// defaultsPage is the page of the site defaults: the settings that every server has unless it
+// says something else. Only a person who may change the site sees it.
+func (s *Server) defaultsPage(w http.ResponseWriter, r *http.Request) {
+	b := s.backend(r.PathValue("backend"))
+	if b == nil {
+		http.NotFound(w, r)
+		return
+	}
+	if !holds(r, api.PermConfigEdit) {
+		http.Error(w, "your role cannot change the settings of the site", http.StatusForbidden)
+		return
+	}
+	c := s.client(b, r)
+	view, err := c.DefaultsConfig(r.Context())
+	code, v := http.StatusOK, settingsView{Backend: b.Name, Defaults: true}
+	switch {
+	case notOffered(err):
+		code, v.Err = http.StatusNotFound, "This dzo serve does not offer the settings."
+	case err != nil:
+		code, v.Err = http.StatusBadGateway, unread("the settings", err)
+	default:
+		v.fill(r, view)
+		s.fillSave(r, c, &v, view, admin.Status{}, "")
+	}
+	s.renderCode(w, code, "settings", s.page(r, "Site defaults", b.Name, "", "settings", v))
 }
 
 // fillSave adds what the page says about saves: the one that runs or just ended, the changes that the
@@ -778,6 +810,7 @@ type settingsPart struct {
 	Groups      []setGroup
 	Acts        []setRow // behind the summary "More settings"
 	Open        bool     // a setting behind it has a value of its own, or a problem
+	DefaultsURL string   // the page of the site defaults, "" on that page and without the right
 }
 
 // waysText says how a countdown reaches the players.
@@ -937,10 +970,10 @@ func placeholderOf(f configedit.Field, hint string) string {
 
 // sourceOf is where the value that counts comes from, after the value itself.
 func sourceOf(from string) string {
-	switch {
-	case from == "site":
+	switch from {
+	case "site":
 		return "from the site defaults"
-	case from == "dzo":
+	case "dzo":
 		return "the default of dzo"
 	}
 	return "own value"
@@ -1123,6 +1156,9 @@ func quietOffOf(f configedit.Field, s api.ConfigSetting, instance string) *confi
 			return &configedit.Edit{Instance: instance, Action: configedit.QuietOff, Setting: f.Path}
 		}
 		return nil // the file says no quiet hours already
+	}
+	if instance == "" {
+		return nil // the page of the site defaults has nothing above it
 	}
 	if lines, _ := configedit.Texts(f, s.Default); len(lines) > 0 {
 		// Without a list of its own, the defaults of the site would count.

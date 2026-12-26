@@ -723,6 +723,7 @@ html:has(.setbar:not([hidden])) { scroll-padding-bottom: 4.5rem; }
    stands above. There are no cards in cards: a group is a heading and the settings below it. */
 .setpart { margin: 1.5rem 0 0; }
 .settime { margin: 0 0 .2rem; }
+.setdefaults { white-space: nowrap; }
 .settime + .shead { margin-top: .4rem; }
 .setgroup { margin: 0 0 1.2rem; }
 .setgroup h3 { margin: .6rem 0 .2rem; }
@@ -763,7 +764,7 @@ html:has(.setbar:not([hidden])) { scroll-padding-bottom: 4.5rem; }
 .setways { margin: .3rem 0 0; font-size: .9rem; }
 /* The value is text for a person without the script, and for one who may not change it. */
 .setform:not(.live) .setctl, .setform:not(.live) .setbtns { display: none; }
-.setform.live .set[data-use=own] .setval, .setform.live .setnum[data-use=own] .setval { display: none; }
+.setform.live .set[data-use=own] .setctl + .setbtns ~ .settext { margin-top: .2rem; }
 .setform.live .set:not([data-use=own]) .setctl, .setform.live .setnum:not([data-use=own]) .setctl { display: none; }
 .setform.live .set[data-use=own] .setchange, .setform.live .setnum[data-use=own] .setchange { display: none; }
 .setform.live .set:not([data-use=own]) .setreset, .setform.live .setnum:not([data-use=own]) .setreset { display: none; }

@@ -641,9 +641,9 @@ func (s *Server) saveNotice(r *http.Request, b *Backend, v *configView) {
 	switch {
 	case !rec.Final():
 		v.Save = "A save of the settings is running" + sinceBy(r, rec.Record, s.now()) + "."
-	case rec.Phase == savejob.PhaseFailed && rec.Pushed && name != "":
+	case rec.Phase == savejob.PhaseFailed && rec.Pushed:
 		// The push went through, and the servers may not have it: that is only news while they lack it.
-		view, err := s.client(b, r).InstanceConfig(r.Context(), name)
+		view, err := configOf(r, s.client(b, r), name)
 		if err != nil || len(view.Behind) == 0 {
 			return
 		}

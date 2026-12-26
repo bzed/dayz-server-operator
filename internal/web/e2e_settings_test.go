@@ -8,6 +8,7 @@ package web
 import (
 	"encoding/json"
 	"fmt"
+	"os/exec"
 	"strconv"
 	"strings"
 	"testing"
@@ -17,7 +18,6 @@ import (
 	"github.com/chromedp/chromedp/kb"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"os/exec"
 
 	"github.com/bzed/dayz-server-operator/internal/api"
 )
@@ -406,6 +406,7 @@ func (s *saves) file(t *testing.T, path string) string {
 
 // read is file for a condition that runs again and again: it does not fail the test itself.
 func (s *saves) read(t *testing.T, path string) func() (string, bool) {
+	t.Helper()
 	return func() (string, bool) {
 		cmd := exec.CommandContext(t.Context(), "git", "show", "main:"+path)
 		cmd.Dir, cmd.Env = s.remote.bare, s.remote.env

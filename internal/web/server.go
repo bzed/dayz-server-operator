@@ -177,6 +177,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET "+inst+"/restart/bar", s.restartBar)
 	mux.HandleFunc("GET "+inst+"/restart/full", s.restartFull)
 	mux.HandleFunc("GET "+inst+"/settings", s.settingsPage)
+	mux.HandleFunc("GET /b/{backend}/settings", s.defaultsPage)
 	mux.HandleFunc("GET /b/{backend}/config/mods/{id}", s.modLookup)
 	s.controlRoutes(mux)
 	s.reviewRoutes(mux)

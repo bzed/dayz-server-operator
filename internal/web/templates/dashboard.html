@@ -13,6 +13,7 @@
     <h2><i class="fa fa-cloud" aria-hidden="true"></i>{{.Name}}{{with .Info}} <small>installation {{.Installation}}, dzo {{.Version}}, you are {{.Role}}</small>{{end}}</h2>
     <div class="rctl" id="ctl-all-{{.Name}}" role="group" tabindex="-1" aria-label="All servers">
       {{if .StartAll}}<button id="start-all-{{.Name}}" hx-post="/b/{{.Name}}/start-all" hx-target="#flash" hx-disabled-elt="this"><i class="fa fa-play" aria-hidden="true"></i>Start all</button>{{end}}
+      {{if .Settings}}<a id="settings-{{.Name}}" class="btn quiet" href="/b/{{.Name}}/settings"><i class="fa fa-sliders" aria-hidden="true"></i>Settings</a>{{end}}
       {{if .StopAll}}<a id="stop-all-{{.Name}}" class="btn quiet" href="/b/{{.Name}}/stop-all"><i class="fa fa-stop" aria-hidden="true"></i>Stop all…</a>{{end}}
     </div>
   </div>

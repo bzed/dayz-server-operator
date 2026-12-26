@@ -360,7 +360,7 @@ func (s *Server) reviewPost(w http.ResponseWriter, r *http.Request, b *Backend, 
 		http.Error(w, "your role cannot change the configuration", http.StatusForbidden)
 		return
 	}
-	view, err := c.InstanceConfig(r.Context(), inst)
+	view, err := configOf(r, c, inst)
 	if err != nil {
 		s.reviewStop(w, b.Name, inst, reviewView{}, unread("the settings", err))
 		return
@@ -377,6 +377,15 @@ func (s *Server) reviewPost(w http.ResponseWriter, r *http.Request, b *Backend, 
 		return
 	}
 	s.render(w, "review", reviewOf(b.Name, inst, jsonOf(f.Body), f, p, s.now()))
+}
+
+// configOf is the page that a review is about: those of the site defaults without a server,
+// and the settings of a server with one.
+func configOf(r *http.Request, c *apiclient.Client, instance string) (api.ConfigView, error) {
+	if instance == "" {
+		return c.DefaultsConfig(r.Context())
+	}
+	return c.InstanceConfig(r.Context(), instance)
 }
 
 // configSave is POST /b/{backend}/config/save: it starts the save of a reviewed body. The page loads
@@ -420,6 +429,9 @@ func backTo(backend, from string, edits []configedit.Edit) string {
 	}
 	if name := instanceOfEdits(edits); name != "" {
 		return "/b/" + backend + "/i/" + name + "/settings"
+	}
+	if len(edits) > 0 {
+		return "/b/" + backend + "/settings" // the site defaults have a page of their own
 	}
 	return "/b/" + backend + "/"
 }
@@ -597,6 +609,7 @@ func (s *Server) onReview(do func(w http.ResponseWriter, r *http.Request, b *Bac
 // reviewRoutes registers the routes of the review and of the save.
 func (s *Server) reviewRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+instRoute+"/settings/review", s.onReview(s.reviewPost))
+	mux.HandleFunc("POST /b/{backend}/settings/review", s.onReview(s.reviewPost))
 	mux.HandleFunc("POST /b/{backend}/config/save", s.onReview(s.configSave))
 	mux.HandleFunc("POST /b/{backend}/config/save/cancel", s.onReview(s.cancelSavePost))
 	mux.HandleFunc("GET /b/{backend}/config/save", s.saveStatePart)
@@ -825,9 +838,7 @@ func (s *Server) afterOf(r *http.Request, b *Backend, inst string, st admin.Stat
 		first := cmp.Or(instanceOfEdits(rec.Edits), inst)
 		after.Again = pageBase(b.Name, first) + "/settings?again=" + url.QueryEscape(rec.ID)
 	}
-	for _, name := range otherInstances(rec.Edits, inst) {
-		after.Others = append(after.Others, otherServer{Name: name, URL: pageBase(b.Name, name) + "/settings"})
-	}
+	after.Others = otherPages(b.Name, rec.Edits, inst)
 	return after
 }
 
@@ -839,6 +850,25 @@ func otherInstances(edits []configedit.Edit, instance string) []string {
 			continue
 		}
 		out = append(out, e.Instance)
+	}
+	return out
+}
+
+// siteDefaultsName is how the page calls the site defaults among the pages of a save.
+const siteDefaultsName = "Site defaults"
+
+// otherPages are the pages of a save that this one is not: a server, or the site defaults.
+func otherPages(backend string, edits []configedit.Edit, instance string) []otherServer {
+	var out []otherServer
+	for _, e := range edits {
+		if e.Instance == instance {
+			continue
+		}
+		name := cmp.Or(e.Instance, siteDefaultsName)
+		if slices.ContainsFunc(out, func(o otherServer) bool { return o.Name == name }) {
+			continue
+		}
+		out = append(out, otherServer{Name: name, URL: pageBase(backend, e.Instance) + "/settings"})
 	}
 	return out
 }

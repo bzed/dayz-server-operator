@@ -6,9 +6,10 @@
    that the script only writes those fields and counts what differs from them. */}}
 {{define "settings"}}{{template "head" .}}
 {{with .Data}}
-<h1><i class="fa fa-sliders" aria-hidden="true"></i>Settings</h1>
+<h1><i class="fa fa-sliders" aria-hidden="true"></i>{{if .Defaults}}Site defaults{{else}}Settings{{end}}</h1>
 <div id="flash" class="toast"></div>
 {{if .Err}}<p class="flash err" role="alert">{{.Err}}</p>{{end}}
+{{if .Defaults}}<p class="lead">These count for every server that does not say something else itself.</p>{{end}}
 {{template "savestate" .Save}}
 {{template "aftersave" .After}}
 {{with .Behind}}{{template "behind" .}}{{end}}
@@ -19,6 +20,7 @@
 </section>{{end}}
 <form class="setform" method="post" autocomplete="off" action="{{.Base}}/settings">
   <input type="hidden" name="commit" value="{{.Commit}}">
+  {{if not .Defaults}}
   <input type="hidden" name="mods" value="{{.List}}">
   <div class="shead">
     <h2>Mods</h2>
@@ -29,11 +31,12 @@
   {{with .ModsWhy}}<p class="mute">This list can only be changed in git: {{.}}</p>{{end}}
   {{if .Rows}}<ol class="mods{{if .Ctl}} edit{{end}}" role="list">{{range .Rows}}{{template "modrow" .}}{{end}}</ol>
   {{else}}<p class="empty">No mods yet.{{if .Ctl}} <button type="button" class="quiet" data-dialog="addmod">Add the first one.</button>{{end}}</p>{{end}}
+  {{end}}
   {{if .Bar}}<p class="sr" role="status"></p>{{end}}
   {{template "settimes" .Part}}
   {{if .Bar}}<div class="setbar" hidden><span class="setcount"></span><button type="button" class="quiet discard">Discard</button><button type="button" class="review" hx-post="{{.Base}}/settings/review" hx-target="#review" hx-swap="innerHTML" hx-disabled-elt="this"><i class="fa fa-search" aria-hidden="true"></i><span class="rvw">Review…</span><span class="rvwait">Comparing with the repository…</span></button></div>{{end}}
 </form>
-{{if .Ctl}}{{template "adddialog" .}}{{template "newmod" .}}{{end}}
+{{if and .Ctl (not .Defaults)}}{{template "adddialog" .}}{{template "newmod" .}}{{end}}
 {{if .Bar}}{{template "reviewdialog" .}}
 {{template "ctldialog"}}
 <script src="/static/settings.js" defer></script>{{end}}
@@ -114,6 +117,7 @@
   <p class="mute settime">Times are those of the host{{with .Zone}}, {{.}}{{end}}.</p>
   <div class="shead">
     <h2>Restarts and updates</h2>
+    {{with .DefaultsURL}}<a class="quiet setdefaults" href="{{.}}">Site defaults</a>{{end}}
   </div>
   {{range .Groups}}
   <section class="setgroup">
@@ -151,13 +155,13 @@
 {{define "setquiet"}}<div class="set setquiet" data-path="{{.Path}}" data-field="{{.Field}}" data-use="{{.Use}}">
   <span class="setlabel">{{.Label}}</span>
   <div class="setbody">
+    <span class="setval mute">{{.Val}}</span>
     <fieldset class="setradio">
       <label class="check"><input type="radio" name="use.{{.Path}}" value="own"{{if eq .Use "own"}} checked{{end}}> No update restarts at these times</label>
       {{if .Ctl}}<span class="setctl">{{template "setlist" .}}</span>{{end}}
       <label class="check"><input type="radio" name="use.{{.Path}}" value="off"{{if eq .Use "off"}} checked{{end}}> No quiet hours</label>
       {{with .Off.Off}}<p class="mute setswitched" data-off="{{json .}}"{{if ne $.Use "off"}} hidden{{end}}>Switched off: {{join . ", "}} <button type="button" class="quiet setswitchon">Switch on again</button></p>{{end}}
       {{if .Off.HasDefault}}<label class="check"><input type="radio" name="use.{{.Path}}" value="default"{{if eq .Use "default"}} checked{{end}}> As the site defaults: {{join .Off.Default ", "}}</label>{{end}}
-      <span class="setval mute">{{.Val}}</span>
     </fieldset>
     <p class="settext">{{.Text}}</p>
     {{with .Problem}}<p class="setprob" id="p-{{$.Path}}">{{.}}. It stays as the file says it until somebody changes it.</p>{{end}}

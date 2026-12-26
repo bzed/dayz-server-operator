@@ -695,7 +695,7 @@ Every line has a label, the value and one sentence that says what the value does
 comes from:
 
 * ``18:00, own value``: the server says it in ``instances/<server>/instance.yaml``;
-* ``18:00, from the site defaults``: ``defaults:`` of ``site.yaml`` says it (:doc:`configuration`);
+* ``18:00, from the site defaults``: ``defaults:`` of ``site.yaml`` says it (see :ref:`web-settings-defaults`);
 * ``18:00, the default of dzo``: neither says anything, and this is what dzo does;
 * ``not set``: the value stays empty, for example no planned restart.
 
@@ -734,6 +734,20 @@ are two different things:
 
 A server with ranges of its own that chooses **No quiet hours** keeps them: the line says
 ``Switched off: 20:00-23:00`` with **Switch on again**, and that button brings the same ranges back, as they were.
+
+.. _web-settings-defaults:
+
+The site defaults
+-----------------
+
+The page without a server is **Site defaults**, at ``/b/<installation>/settings``. It needs ``config.edit``. Its
+values count for every server that does not say something else itself (``defaults:`` in :doc:`configuration`). The
+page has no mods. It also has no line that says where a value comes from, because every value on it is a value of
+``site.yaml``, or the default of dzo when ``site.yaml`` says nothing.
+
+**Site defaults** on the page of a server, and **Settings** on the dashboard beside **Start all** and **Stop all…**,
+are the two ways to this page. The bar, the review and the save work as on the page of a server, and the review
+shows the lines of ``site.yaml``. A save here changes all servers, so the review names their pages.
 
 Pages
 -----
@@ -1222,6 +1236,11 @@ Settings
    ``dzo serve`` offers the settings of the servers. An operator sees the page and cannot change it: that needs
    ``config.edit``, an admin on every instance. The page also shows the state of a save of the installation, and
    what came of it (see :ref:`web-settings-save-what`).
+
+Site defaults
+   The same page without a server: the values that count for every server that does not say something else itself
+   (see :ref:`web-settings-defaults`). It needs ``config.edit``. The link to it is on the dashboard and on the page
+   of a server.
 
 Audit log
    Who did what, when, from where (web, CLI or API), and the result. Needs the

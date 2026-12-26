@@ -662,6 +662,12 @@ func TestSettingsShowsTheThreeQuietHoursChoices(t *testing.T) {
 	// The file says nothing of its own, so the site defaults count and the page says so.
 	assert.Equal(t, `value="default" checked`, strings.TrimSpace(radioIn(body, "default")))
 	assert.Contains(t, body, `name="use.updates.quiet_hours"`)
+	// The page of the site defaults itself has two choices: it is where the defaults are.
+	e.settings(&papers{defaults: api.ConfigView{Commit: "9f2c41d", Editable: true,
+		Settings: settingsOfPage(nil, nil, "dzo")}})
+	code, body, _ := e.get("/b/main/settings")
+	require.Equal(t, 200, code, body)
+	assert.NotContains(t, strip(body), "As the site defaults")
 }
 
 // radioIn is the radio of the quiet hours of a page with this value, and whether it is checked.
@@ -741,6 +747,54 @@ func TestEverySettingHasAText(t *testing.T) {
 	}
 }
 
+// The site defaults have a page of their own, for the people who may change the site.
+func TestTheSiteDefaultsPage(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	e.settings(&papers{defaults: api.ConfigView{Commit: "9f2c41d", Editable: true, Zone: "Europe/Berlin (CET)",
+		Settings: settingsOfPage(map[string]string{"updates.min_restart_interval": `"2h"`},
+			map[string]string{"updates.min_restart_interval": `"1h"`, "updates.policy": `"auto"`}, "dzo")}})
+	code, body, _ := e.get("/b/main/settings")
+	require.Equal(t, 200, code, body)
+	text := strip(body)
+
+	assert.Contains(t, text, "Site defaults")
+	assert.Contains(t, text, "These count for every server that does not say something else itself.")
+	assert.Contains(t, text, "2h, own value")
+	assert.Contains(t, text, "auto, the default of dzo")
+	// No mods on that page, and no instance bar: there is no server.
+	assert.NotContains(t, body, `name="mods"`)
+	assert.NotContains(t, body, `class="instbar"`)
+	assert.Contains(t, body, `action="/b/main/settings"`)
+	assert.Contains(t, body, `hx-post="/b/main/settings/review"`)
+
+	// Others may not see it.
+	e2 := newEnv(t, api.RoleOperator)
+	e2.settings(&papers{})
+	code, _, _ = e2.get("/b/main/settings")
+	assert.Equal(t, http.StatusForbidden, code)
+}
+
+// The page of the site defaults is linked where a person who may change them looks.
+func TestTheSiteDefaultsAreLinked(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	e.settings(&papers{view: timePage(nil, nil)})
+	_, body, _ := e.get("/b/main/i/alpha/settings")
+	assert.Contains(t, body, `href="/b/main/settings"`)
+
+	_, dash, _ := e.get("/")
+	assert.Contains(t, dash, `href="/b/main/settings"`)
+
+	// An operator changes nothing and gets no link.
+	e2 := newEnv(t, api.RoleOperator)
+	e2.settings(&papers{view: timePage(nil, nil)})
+	_, body, _ = e2.get("/b/main/i/alpha/settings")
+	assert.NotContains(t, body, `href="/b/main/settings"`)
+	_, dash, _ = e2.get("/")
+	assert.NotContains(t, dash, `href="/b/main/settings"`)
+}
+
+// editsOf reads the settings of the form beside the mods: the value of a field that has its
+// own, or the way back to the default, or the three choices of quiet hours.
 func TestEditsOfTheSettings(t *testing.T) {
 	off := map[string]string{"updates.quiet_hours": `["18:00-24:00"]`}
 	for _, tc := range []struct {
@@ -1015,12 +1069,54 @@ func TestTheSaveOfASettingSaysNothingAboutTheNextStart(t *testing.T) {
 
 	// A save of the list does say it.
 	p.with(func(p *papers) {
-		p.state.Record.Edits = []configedit.Edit{{Instance: "alpha", Action: configedit.ModOff, Mod: "2784067657"}}
+		p.state.Edits = []configedit.Edit{{Instance: "alpha", Action: configedit.ModOff, Mod: "2784067657"}}
 	})
 	_, body, _ = e.get("/b/main/i/alpha/settings")
 	assert.Contains(t, strip(body), "The new list counts from the next start")
 }
 
+// A save of the site defaults that is in git and not on the servers is on the dashboard too,
+// with the page that holds it.
+func TestTheDashboardSaysThatTheDefaultsAreNotOnTheServers(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	p := e.settings(&papers{defaults: api.ConfigView{Commit: "9f2c41d", Editable: true,
+		Behind:   []site.Commit{{Author: "Rita", Subject: "winter"}},
+		Settings: settingsOfPage(nil, nil, "dzo")}})
+	p.with(func(p *papers) {
+		p.state = api.SaveState{Record: savejob.Record{ID: "s1", Phase: savejob.PhaseFailed, Pushed: true, Ended: time.Now(),
+			Edits: []configedit.Edit{{Instance: "", Action: configedit.Set, Setting: "updates.policy"}}}}
+	})
+	// The dashboard asks for the notice of the configuration beside its table.
+	_, body, _ := e.get("/b/main/config")
+	text := strip(body)
+	assert.Contains(t, text, "A save is in the repository, but the servers do not have it yet.")
+	assert.Contains(t, body, `href="/b/main/settings"`)
+}
+
+// The review of the site defaults is about the servers that an own value of theirs cannot win
+// against, and the API says which.
+func TestTheReviewOfTheDefaultsNamesTheServers(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	p := e.settings(&papers{defaults: api.ConfigView{Commit: "9f2c41d", Editable: true,
+		Settings: settingsOfPage(nil, map[string]string{"updates.quiet_hours": `["18:00-24:00"]`}, "dzo")}})
+	p.with(func(p *papers) {
+		p.preview = api.Preview{Message: "site defaults: set quiet hours",
+			Warnings: []api.Scoped{{Instance: "alpha", Text: "its own 0 does not count against the new default 30"}}}
+	})
+	code, body := e.post("/b/main/settings/review", url.Values{
+		"commit": {"9f2c41d"}, "use.updates.quiet_hours": {"own"}, "set.updates.quiet_hours": {"18:00-23:00"},
+	}, nil)
+	require.Equal(t, 200, code, body)
+	text := strip(body)
+	assert.Contains(t, text, "alpha: its own 0 does not count against the new default 30")
+	assert.Contains(t, text, "Review 1 change")
+
+	previews, _ := p.asked()
+	require.Len(t, previews, 1)
+	assert.Empty(t, previews[0].Edits[0].Instance, "an edit of the site defaults has no server")
+}
+
+// The changes of a save that ended without a push come back on the page, also the times.
 func TestTheChangesOfASaveAgainIncludeTheSettings(t *testing.T) {
 	e := newEnv(t, api.RoleAdmin)
 	p := e.settings(&papers{view: timePage(nil, nil)})
