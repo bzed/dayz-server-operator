@@ -223,24 +223,32 @@ func namesOf(instance, mod string) string { return instance + "\x00" + mod }
 // names is the namer of the mods that a review names.
 func (v *Viewer) names(ctx context.Context, o *opened, edits []configedit.Edit) *namer {
 	n := &namer{v: v, notes: map[string]string{}, added: map[string]string{}, ids: map[string]uint64{}}
+	var servers []string
 	if o.tree != nil {
-		for _, name := range o.tree.InstanceNames() {
-			file, err := o.file(instancePath(name))
-			if err != nil {
-				continue
+		servers = o.tree.InstanceNames()
+	} else { // the files of the edits can be read all the same
+		for _, e := range edits {
+			if e.Instance != "" && !slices.Contains(servers, e.Instance) {
+				servers = append(servers, e.Instance)
 			}
-			entries, err := configedit.Entries(file)
-			if err != nil {
-				continue
+		}
+	}
+	for _, name := range servers {
+		file, err := o.file(instancePath(name))
+		if err != nil {
+			continue
+		}
+		entries, err := configedit.Entries(file)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			key := namesOf(name, e.Ref.Key())
+			if e.Note != "" {
+				n.notes[key] = e.Note
 			}
-			for _, e := range entries {
-				key := namesOf(name, e.Ref.Key())
-				if e.Note != "" {
-					n.notes[key] = e.Note
-				}
-				if e.Ref.ID != 0 {
-					n.ids[key] = e.Ref.ID
-				}
+			if e.Ref.ID != 0 {
+				n.ids[key] = e.Ref.ID
 			}
 		}
 	}

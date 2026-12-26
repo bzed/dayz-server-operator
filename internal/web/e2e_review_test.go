@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/chromedp"
 	"github.com/chromedp/chromedp/kb"
 	"github.com/stretchr/testify/assert"
@@ -614,4 +615,26 @@ func TestE2EReviewTakesASecondServerAlong(t *testing.T) {
 	var here string
 	b.run(t, chromedp.Location(&here))
 	assert.True(t, strings.HasSuffix(here, "/b/main/i/alpha/settings"), here)
+}
+
+// The dialog can be read in both themes and on a phone, also with an error that has a long word in it.
+func TestE2EReviewCanBeRead(t *testing.T) {
+	t.Parallel()
+	files := twoServers()
+	files["instances/deerisle/instance.yaml"] = "name: deerisle\n" + strings.Repeat("x", 200) + ": 1\n"
+	s := newSavesAt(t, files)
+	b := s.settingsReady(t, alpha+"/settings")
+	s.switchOff(t, b)
+	s.review(t, b)
+	b.shows(t, "#review", "the site does not load", "the warning")
+	for _, scheme := range []string{"light", "dark"} {
+		b.run(t, emulation.SetEmulatedMedia().WithFeatures([]*emulation.MediaFeature{{Name: "prefers-color-scheme", Value: scheme}}))
+		assert.True(t, b.truth(`(function(){
+			var area = getComputedStyle(document.querySelector('#review textarea')), box = getComputedStyle(document.querySelector('#review'));
+			return area.backgroundColor === box.backgroundColor && area.color === box.color;
+		})()`), "%s: the message has the colours of its dialog", scheme)
+	}
+	b.run(t, chromedp.EmulateViewport(375, 800))
+	assert.True(t, b.truth(`(function(){var d=document.querySelector('#review');return d.scrollWidth <= d.clientWidth;})()`), "nothing runs out of the dialog")
+	assert.True(t, b.truth(`Array.prototype.every.call(document.querySelectorAll('.cfg p'), function (p) { return p.scrollWidth <= p.clientWidth; })`), "nor out of the box")
 }

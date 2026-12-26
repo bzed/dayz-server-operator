@@ -1203,6 +1203,16 @@ func TestAnEditThatChangesNothing(t *testing.T) {
 	e.assertServers(t)
 }
 
+// The clone of the save is a folder of the cache: a person looks for the file in the repository.
+func TestAnErrorNamesTheFileOfTheRepository(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.downloadErr = fmt.Errorf("site: parse %s: bad", filepath.Join(e.clone.Dir, "instances/livonia/instance.yaml"))
+	rec, err := e.save(e.request(off()))
+	require.Error(t, err)
+	assert.Equal(t, "site: parse instances/livonia/instance.yaml: bad", rec.Error)
+}
+
 func TestTheRecordHasNoSecrets(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)

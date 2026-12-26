@@ -798,8 +798,9 @@ func (j *job) lock() (func(), error) {
 }
 
 // scrub is a text for the record: the names and the values of the secrets of a site do not
-// reach it.
+// reach it, and a file of the clone has its name in the repository.
 func (j *job) scrub(s string) string {
+	s = strings.ReplaceAll(s, j.r.Clone.Dir+string(os.PathSeparator), "")
 	if j.r.Steps.Scrub == nil {
 		return s
 	}

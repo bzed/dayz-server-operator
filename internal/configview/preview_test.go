@@ -4,6 +4,7 @@
 package configview
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -305,6 +306,21 @@ func TestPreviewOfASiteThatDoesNotLoad(t *testing.T) {
 	assert.Empty(t, p.Effects, "nothing can be told about a site that does not load")
 	require.Len(t, p.Warnings, 1)
 	assert.Contains(t, p.Warnings[0].Text, "the site does not load, and the save fails unless this change repairs it")
+	assert.Contains(t, p.Warnings[0].Text, "parse instances/beta/instance.yaml:", "the file of the repository, not the one of the cache")
+	assert.NotContains(t, p.Warnings[0].Text, h.views.Mirror.Dir)
+	assert.Equal(t, "alpha: switch off Two", p.Message, "the note of the line names the mod")
+
+	// Both pages say why some of it is missing.
+	for page, read := range map[string]func(context.Context) (api.ConfigView, error){
+		"server":   func(ctx context.Context) (api.ConfigView, error) { return h.views.Instance(ctx, "alpha") },
+		"defaults": h.views.Defaults,
+	} {
+		v, err := read(t.Context())
+		require.NoError(t, err, page)
+		why := strings.Join(v.Why, "\n")
+		assert.Contains(t, why, "the site does not load: site: parse instances/beta/instance.yaml:", page)
+		assert.NotContains(t, why, h.views.Mirror.Dir, page)
+	}
 
 	// A change that would leave a site that does not resolve.
 	files["instances/beta/instance.yaml"] = defaultSite["instances/beta/instance.yaml"]

@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -81,6 +82,12 @@ func (m *Mirror) setup() {
 
 // treeDir is the tree of one commit.
 func (m *Mirror) treeDir(commit string) string { return filepath.Join(m.Dir, "tree-"+commit) }
+
+// inRepository is a text with the files of the trees as the repository names them.
+func (m *Mirror) inRepository(s string) string {
+	trees := regexp.MustCompile(regexp.QuoteMeta(m.treeDir("")) + "[0-9a-f]+/")
+	return trees.ReplaceAllLiteralString(s, "")
+}
 
 // removeLeftovers deletes the trees and the remains of an export of an earlier process.
 // It looks at names of these forms only, and only directly below Dir.

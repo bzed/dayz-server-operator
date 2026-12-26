@@ -130,7 +130,7 @@ func (v *Viewer) Instance(ctx context.Context, name string) (view api.ConfigView
 	}
 	if o.tree == nil {
 		if o.loadErr != nil {
-			view.Why = append(view.Why, v.scrub(o.loadErr.Error()), "what the server runs cannot be looked up for that")
+			view.Why = append(view.Why, v.notLoaded(o), "until this is corrected, dzo cannot compare the list with what the server runs")
 		}
 		return view, nil
 	}
@@ -174,6 +174,9 @@ func (v *Viewer) Defaults(ctx context.Context) (view api.ConfigView, err error) 
 		}
 	}
 	view.Settings = settingsOf(own, nil, false)
+	if o.loadErr != nil {
+		view.Why = append(view.Why, v.notLoaded(o))
+	}
 	if o.tree != nil {
 		def := o.tree.Site.Defaults
 		view.Ways = waysOf(def.Restarts.Announce, def.Updates.RestartAnnounce)
@@ -681,8 +684,8 @@ func (h *hidden) Unwrap() error { return h.err }
 // a line of a file or a value -- of a parser, of the editor -- says nothing that a page may
 // not say otherwise.
 func (v *Viewer) hide(err error) error {
-	if err == nil || v.Scrub == nil {
-		return err
+	if err == nil {
+		return nil
 	}
 	var field *configedit.FieldError
 	if errors.As(err, &field) {
@@ -718,8 +721,17 @@ func (v *Viewer) conflicts(conflicts []savejob.Conflict) []savejob.Conflict {
 	return out
 }
 
-// scrub is a text of a page: no secret of the site reaches it.
+// notLoaded says why the site does not load.
+func (v *Viewer) notLoaded(o *opened) string {
+	return v.scrub("the site does not load: " + o.loadErr.Error())
+}
+
+// scrub is a text of a page: no secret of the site reaches it, and a file has its name in the repository
+// instead of the one below the cache.
 func (v *Viewer) scrub(s string) string {
+	if v.Mirror != nil {
+		s = v.Mirror.inRepository(s)
+	}
 	if v.Scrub == nil {
 		return s
 	}

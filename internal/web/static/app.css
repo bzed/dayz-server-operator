@@ -239,7 +239,7 @@ main:has(.results) .stoplist :is(th, td):nth-child(3) { display: none; } /* it i
 .cfg { border: 1px solid var(--line); border-left: 5px solid var(--signal); border-radius: var(--r); background: var(--surface); padding: .5rem .9rem .6rem; margin: .6rem 0; }
 .cfg.bad, #savestate:has([data-bad]) { border-left-color: var(--flare); }
 .cfgtop { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .3rem 1rem; }
-.cfg p { margin: .3rem 0; }
+.cfg p { margin: .3rem 0; overflow-wrap: anywhere; }
 .cfghead { font: 600 1.25rem/1.25 var(--display); }
 .cfghead .fa { margin-right: .4em; }
 .files { list-style: none; margin: .2rem 0; padding: 0; overflow-wrap: anywhere; }
@@ -687,9 +687,9 @@ html:has(.setbar:not([hidden])) { scroll-padding-bottom: 4.5rem; }
 #review:modal { width: min(52rem, calc(100vw - 2rem)); max-height: 90dvh; overflow: auto; overscroll-behavior: contain; }
 #review h2 { margin-top: .9rem; }
 .rvform .rvmsg { display: grid !important; grid-template-columns: minmax(0, 1fr); gap: .15rem; margin: .8rem 0 .2rem; color: var(--muted) !important; font-size: .9rem !important; }
-.rvform .rvmsg textarea { width: 100%; margin: 0; color: var(--ink); font: inherit; font-size: 1rem; resize: vertical; min-height: 4.2rem; }
-.rvnotes { list-style: none; margin: .5rem 0; padding: 0; display: grid; gap: .3rem; }
-.rvnotes li { margin: 0; }
+.rvform .rvmsg textarea { width: 100%; margin: 0; border: 1px solid var(--ink); border-radius: var(--r); background: var(--surface); padding: .35rem .6rem; color: var(--ink); font: inherit; font-size: 1rem; resize: vertical; min-height: 4.2rem; }
+.rvnotes { list-style: none; margin: .5rem 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: .3rem; }
+.rvnotes li { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .rveffects li { color: var(--muted); }
 .rvfile { margin: .9rem 0 .3rem; font: 600 1.05rem/1.25 var(--display); overflow-wrap: anywhere; }
 .rvgo { margin: .3rem 0; }
