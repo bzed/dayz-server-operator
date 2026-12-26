@@ -229,7 +229,11 @@ func newUpdateCheckCmd() *cobra.Command {
 				},
 				MarkAuthRequired: func() {
 					// Usually recorded already, with the reason; this covers a failure steamcmd did not explain.
-					err := editSteamStatus(cfg, func(s *steam.Status) { s.RequireLogin(steam.FailureUnknown, time.Now()) })
+					var started time.Time
+					if f.login != nil {
+						started = f.login.Started
+					}
+					err := editSteamStatus(cfg, func(s *steam.Status) { s.RequireLogin(steam.FailureUnknown, started, time.Now()) })
 					if err != nil {
 						_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: the expired Steam login is not recorded: %v\n", err)
 					}
@@ -256,9 +260,9 @@ func newUpdateCheckCmd() *cobra.Command {
 					}
 					set = mergeSets(set, s)
 				}
-				f.loginTested = false
+				f.login = nil
 				installErr := installMods(cmd, &f, cfg, tree, set, false)
-				if f.loginTested || len(set.workshop) == 0 {
+				if f.login != nil || len(set.workshop) == 0 {
 					return installErr
 				}
 				// steamcmd did not run: nothing was to download, or something failed before. Test the login

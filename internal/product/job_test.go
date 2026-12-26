@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/bzed/dayz-server-operator/internal/config"
 	"github.com/bzed/dayz-server-operator/internal/steam"
 )
 
@@ -314,4 +315,27 @@ func TestTheLoginCheckDoesNotWaitForAnotherJob(t *testing.T) {
 	require.ErrorIs(t, <-done, ErrSteamBusy)
 	unlock()
 	require.NoError(t, in.CheckLogin(t.Context()))
+}
+
+func TestALoginReportsWhenItStarted(t *testing.T) {
+	before := time.Now()
+	seen, _, _ := expireDuringTheJob(t, "FAILED (Invalid Password)")
+	last := before
+	for _, r := range seen {
+		assert.False(t, r.Started.Before(last), "%v", r)
+		last = r.Started
+	}
+}
+
+func TestJobsNeedTheirDirectory(t *testing.T) {
+	in := &Installer{CacheRoot: "/dev/null", Command: writeFakeSteamcmd(t, ""), Account: "bob"}
+	require.Error(t, in.CheckLogin(t.Context()))
+	_, err := in.InstallProduct(t.Context(), "x", config.Product{AppID: 1}, false)
+	require.Error(t, err)
+
+	in.CacheRoot = t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(in.CacheRoot, "steamcmd", ".lock"), 0o750))
+	err = in.CheckLogin(t.Context())
+	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrSteamBusy)
 }

@@ -294,3 +294,32 @@ func TestTheUpdateCheckDoesNotWaitForAnotherSteamcmd(t *testing.T) {
 	assert.Contains(t, out, "another steamcmd job runs")
 	assert.NotContains(t, out, "refresh failed")
 }
+
+func TestAnUpdateCheckDoesNotUndoALoginThatWorkedMeanwhile(t *testing.T) {
+	e := newInstallEnv(t)
+	out, err := e.run(t, "mod", "update")
+	require.NoError(t, err, out)
+	good := filepath.Join(t.TempDir(), "steamcmd")
+	writeFile(t, good, "#!/bin/sh\necho 'Logged in OK'\n")
+	require.NoError(t, os.Chmod(good, 0o755)) //nolint:gosec // fixture
+
+	// steamcmd refuses the session, but before it says so `dzo steam login` ends well.
+	started, loggedIn := filepath.Join(e.fake, "started"), filepath.Join(e.fake, "loggedin")
+	writeFile(t, e.steamcmd, "#!/bin/sh\n: >"+started+"\nwhile [ ! -e "+loggedIn+" ]; do sleep 0.02; done\nprintf '"+noSession+"'\nsleep 0.2\n")
+	login := make(chan error, 1)
+	go func() {
+		for i := 0; i < 500; i++ {
+			if _, err := os.Stat(started); err == nil {
+				break
+			}
+			<-time.After(20 * time.Millisecond)
+		}
+		_, err := runCmd(t, "steam", "login", "--user", "bob", "--command", good, "--config", e.cfg)
+		_ = os.WriteFile(loggedIn, nil, 0o600)
+		login <- err
+	}()
+	out, err = e.run(t, "update", "check")
+	require.NoError(t, <-login)
+	require.NoError(t, err, out)
+	assert.False(t, e.loginState(t).AuthRequired, "the login that worked is newer")
+}

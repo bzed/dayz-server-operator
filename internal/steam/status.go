@@ -80,8 +80,11 @@ func (s Status) Save(path string) error {
 }
 
 // UpdateStatus changes the Status in path. A lock covers the read and the write, so that a process that read
-// an older state cannot undo what another one saved.
+// an older state cannot undo what another one saved. It creates the directory of path.
 func UpdateStatus(path string, edit func(*Status)) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("steam: %w", err)
+	}
 	unlock, err := cache.Flock(path + ".lock")
 	if err != nil {
 		return fmt.Errorf("steam: lock status: %w", err)
@@ -108,14 +111,15 @@ func (s *Status) Record(account string, result Result, now time.Time) {
 	s.LastFailureAt = &now
 	s.LastFailureReason = result.Reason
 	if IsAuthFailure(result.Reason) {
-		s.RequireLogin(result.Reason, now)
+		s.RequireLogin(result.Reason, result.Started, now)
 	}
 }
 
 // RequireLogin notes that a person must log in again. It keeps the time and the reason of the first call
-// until a login succeeds.
-func (s *Status) RequireLogin(reason FailureReason, now time.Time) {
-	if s.AuthRequired {
+// until a login succeeds. started is when the refused login began (zero: unknown): if another login worked
+// after that, the session is valid again and the refusal is out of date.
+func (s *Status) RequireLogin(reason FailureReason, started, now time.Time) {
+	if s.AuthRequired || !started.IsZero() && s.LastSuccessAt != nil && s.LastSuccessAt.After(started) {
 		return
 	}
 	s.AuthRequired, s.AuthRequiredSince, s.AuthRequiredReason = true, &now, reason

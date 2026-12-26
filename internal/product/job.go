@@ -135,6 +135,7 @@ func RunAppUpdate(ctx context.Context, opts AppUpdateOptions) (JobResult, error)
 	}
 	args = append(args, "+quit")
 
+	started := time.Now()
 	log, err := runNonInteractive(ctx, command, args)
 	result := JobResult{Log: log}
 	if err != nil {
@@ -145,7 +146,7 @@ func RunAppUpdate(ctx context.Context, opts AppUpdateOptions) (JobResult, error)
 		return result, nil
 	}
 	if reason := steam.LoginRefusal(log); reason != "" {
-		report(opts.OnLogin, steam.Result{Reason: reason})
+		report(opts.OnLogin, steam.Result{Reason: reason, Started: started})
 		result.AuthRequired = true
 		return result, nil
 	}
@@ -184,6 +185,7 @@ func RunWorkshopDownload(ctx context.Context, opts WorkshopDownloadOptions) (Job
 	}
 	args = append(args, "+quit")
 
+	started := time.Now()
 	log, err := runNonInteractive(ctx, command, args)
 	result := JobResult{Log: log}
 	if err != nil {
@@ -191,7 +193,7 @@ func RunWorkshopDownload(ctx context.Context, opts WorkshopDownloadOptions) (Job
 	}
 	// ensureLoggedIn tested the session, but it can expire between the two runs of steamcmd.
 	if reason := steam.LoginRefusal(log); reason != "" {
-		report(opts.OnLogin, steam.Result{Reason: reason})
+		report(opts.OnLogin, steam.Result{Reason: reason, Started: started})
 		result.AuthRequired = true
 		return result, nil
 	}
