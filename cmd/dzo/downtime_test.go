@@ -7,12 +7,14 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/bzed/dayz-server-operator/internal/instance"
 	"github.com/bzed/dayz-server-operator/internal/jobs"
 	"github.com/bzed/dayz-server-operator/internal/notify"
 	"github.com/bzed/dayz-server-operator/internal/product"
@@ -275,6 +277,184 @@ func TestAModThatArrivesInTheHook(t *testing.T) {
 		assert.Equal(t, []string{"@more", "@tools"}, mods)
 		assert.Contains(t, e.hooked(), `"applied":["@more","@tools"]`)
 	})
+}
+
+// withMore installs the local mod more with the generation m1 and returns the site.yaml and the
+// instance.yaml of x that run it: a change of the configuration that a job must not overwrite.
+func withMore(t *testing.T, e *jobEnv) (siteYAML, instanceYAML string) {
+	t.Helper()
+	s := product.LocalModStore(e.cfg.Paths.Cache, "more")
+	dir, err := s.NewGeneration("m1")
+	require.NoError(t, err)
+	writeFile(t, filepath.Join(dir, "addons", "a.pbo"), "m1")
+	require.NoError(t, s.SetCurrent("m1"))
+	src := filepath.Join(e.data, "src")
+	siteYAML = "local_mods:\n  tools: {path: " + src + "}\n  more: {path: " + src + "}\n"
+	b, err := os.ReadFile(e.yaml())
+	require.NoError(t, err)
+	instanceYAML = strings.Replace(string(b), "mods: [", "mods: [{local: more, server: true}, ", 1)
+	require.NotEqual(t, string(b), instanceYAML, "the instance has a mod list")
+	return siteYAML, instanceYAML
+}
+
+// changeHook is the pre_update hook that applies what withMore gives, as `dzo instance apply` would.
+func changeHook(t *testing.T, e *jobEnv) string {
+	t.Helper()
+	siteYAML, instanceYAML := withMore(t, e)
+	dir := filepath.Join(e.data, "change")
+	writeFile(t, filepath.Join(dir, "site.yaml"), siteYAML)
+	writeFile(t, filepath.Join(dir, "instance.yaml"), instanceYAML)
+	return "cp " + filepath.Join(dir, "site.yaml") + " " + filepath.Join(e.data, "site", "site.yaml") + "\n" +
+		"cp " + filepath.Join(dir, "instance.yaml") + " " + e.yaml() + "\n" +
+		"cat >> " + e.marks() + "\necho >> " + e.marks()
+}
+
+// A configuration that somebody applies while a hook runs is what the unit gets, and the start.
+func TestAChangeDuringTheHooksIsNotOverwritten(t *testing.T) {
+	e := newJobEnv(t, t.TempDir())
+	e.mod("g2") // what waits, and what makes the hook run
+	writeHook(t, e.data, "pre_update.sh", changeHook(t, e))
+	var p progress
+	mods, err := p.run(t.Context(), e.deploy(), jobs.Record{})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"@tools"}, mods)
+	assert.Equal(t, []string{"pre_update", "snapshot", "units", "post_update"}, p.steps())
+	assert.Equal(t, 1, strings.Count(e.hooked(), `"pre_update"`), "a hook that has run does not run again")
+	require.Contains(t, e.unit(), "/more/m1:", "the unit has the list that was applied")
+	assert.Contains(t, e.unit(), "/tools/g2:")
+	assert.Contains(t, e.loaded(), "/more/m1:", "the start has it too")
+}
+
+// Nothing waits and no hook runs: a plain start has only the units step. A change that arrives while that
+// step waits for the lock of the units is what the unit gets, and the start.
+func TestAChangeDuringAPlainStartIsNotOverwritten(t *testing.T) {
+	e := newJobEnv(t, t.TempDir())
+	var points []string
+	asks := 0
+	done := func(point string) bool {
+		// The job asks the units step once before it reads the site, and once for the step itself.
+		if point == pointUnits {
+			if asks++; asks == 2 {
+				siteYAML, instanceYAML := withMore(t, e)
+				writeFile(t, filepath.Join(e.data, "site", "site.yaml"), siteYAML)
+				writeFile(t, e.yaml(), instanceYAML)
+			}
+		}
+		return slices.Contains(points, point)
+	}
+	mods, err := e.deploy()(t.Context(), jobs.Record{}, done, func(point string) error {
+		points = append(points, point)
+		return nil
+	})
+	require.NoError(t, err)
+	assert.Empty(t, mods, "the mod that was added waits for the start after this one")
+	assert.Equal(t, []string{"units"}, points)
+	assert.Empty(t, e.hooked(), "no hook runs without a mod that waits")
+	require.Contains(t, e.unit(), "/more/m1:", "the unit has the list that was applied")
+	assert.Contains(t, e.loaded(), "/more/m1:", "the start has it too")
+}
+
+// A site that breaks while the job runs must not keep the server down: the unit is that of the site as it was
+// read, and a warning says why.
+func TestASiteThatBreaksDuringTheJob(t *testing.T) {
+	for name, tc := range map[string]struct {
+		hook func(e *jobEnv) string
+		want string
+	}{
+		"the file is not YAML any more": {func(e *jobEnv) string { return "printf 'name: x\\nbogus: [\\n' > " + e.yaml() }, "instance.yaml"},
+		"the server is gone from it":    {func(e *jobEnv) string { return "rm " + e.yaml() }, "not in the site any more"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newJobEnv(t, t.TempDir())
+			e.mod("g2")
+			writeHook(t, e.data, "pre_update.sh", tc.hook(e))
+			out, err := runCmd(t, "instance", "job", "x", e.request(jobs.Request{Kind: jobs.KindRestart, Reason: jobs.ReasonManual}), "--config", e.cfgPath)
+			require.NoError(t, err, out)
+			assert.Equal(t, "active", e.state(), "the server starts")
+			assert.Contains(t, e.unit(), "/tools/g2:", "the site as it was read")
+			assert.Equal(t, 1, strings.Count(e.log(), "changed while the job ran"), "a warning, once per job")
+			assert.Contains(t, e.log(), tc.want, "which names the reason")
+			require.Len(t, e.history(), 1)
+			assert.Equal(t, jobs.PhaseDone, e.history()[0].Result)
+			assert.Equal(t, []string{"@tools"}, e.history()[0].Mods)
+		})
+	}
+}
+
+// A change of another server is not a change of this one: a job of x goes on without a word about it, and
+// only what the unit of x is made of repeats the units step.
+func TestAnotherServersChangeDoesNotRepeatTheStep(t *testing.T) {
+	e := newJobEnv(t, t.TempDir())
+	e.mod("g2")
+	// y is another server of the site, which the hook changes while the job runs.
+	b, err := os.ReadFile(e.yaml())
+	require.NoError(t, err)
+	y := strings.NewReplacer("name: x", "name: y", "2302", "2402", "2306", "2406", "27016", "27116").Replace(string(b))
+	writeFile(t, filepath.Join(e.data, "site", "instances", "y", "instance.yaml"), y)
+	writeFile(t, filepath.Join(e.data, "site", "instances", "y", "serverDZ.cfg"), "hostname = \"y\";\n")
+	writeFile(t, filepath.Join(e.data, "change", "y.yaml"), y+"params: {limitFPS: 99}\n")
+	writeHook(t, e.data, "pre_update.sh", "cp "+filepath.Join(e.data, "change", "y.yaml")+" "+
+		filepath.Join(e.data, "site", "instances", "y", "instance.yaml")+"\n"+"cat >> "+e.marks()+"\necho >> "+e.marks())
+	out, err := runCmd(t, "instance", "job", "x", e.request(jobs.Request{Kind: jobs.KindRestart, Reason: jobs.ReasonManual}), "--config", e.cfgPath)
+	require.NoError(t, err, out)
+	assert.Equal(t, 1, strings.Count(e.hooked(), `"pre_update"`), "the hook changed y while the job ran")
+	assert.NotContains(t, e.log(), "changed while the job ran", "the change of y is not the change of x")
+	assert.Equal(t, "active", e.state())
+	assert.Contains(t, e.unit(), "/tools/g2:", "the mod that waits comes along")
+
+	// What the step is repeated for, with a job that has just read the site.
+	c, _ := testCmd()
+	d, err := newDowntime(c, e.cfg, e.cfgPath, "x", instance.Lifecycle{UserMode: true}, jobs.Record{},
+		func(string) bool { return false }, func(string) error { return nil })
+	require.NoError(t, err)
+	writeFile(t, filepath.Join(e.data, "site", "instances", "y", "instance.yaml"), y+"params: {limitFPS: 98}\n")
+	changed, err := d.siteChanged()
+	require.NoError(t, err)
+	assert.False(t, changed, "y is not part of the unit of x")
+	src := filepath.Join(e.data, "src")
+	writeFile(t, filepath.Join(e.data, "site", "site.yaml"), "local_mods:\n  tools: {path: "+src+"}\n  more: {path: "+src+"}\n")
+	changed, err = d.siteChanged()
+	require.NoError(t, err)
+	assert.True(t, changed, "site.yaml is")
+	b, err = os.ReadFile(e.yaml())
+	require.NoError(t, err)
+	writeFile(t, e.yaml(), string(b)+"params: {limitFPS: 99}\n")
+	changed, err = d.siteChanged()
+	require.NoError(t, err)
+	assert.True(t, changed, "and so is the instance of x")
+}
+
+// A new list with a mod that is not installed is not used: the job writes the list that it read, and says
+// why.
+func TestAModMissingAfterTheChange(t *testing.T) {
+	e := newJobEnv(t, t.TempDir())
+	e.mod("g2")
+	b, err := os.ReadFile(e.yaml())
+	require.NoError(t, err)
+	changed := strings.Replace(string(b), "mods: [", "mods: [{id: 77}, ", 1)
+	require.NotEqual(t, string(b), changed, "the instance has a mod list")
+	writeFile(t, filepath.Join(e.data, "change", "instance.yaml"), changed)
+	writeHook(t, e.data, "pre_update.sh", "cp "+filepath.Join(e.data, "change", "instance.yaml")+" "+e.yaml())
+	out, err := runCmd(t, "instance", "job", "x", e.request(jobs.Request{Kind: jobs.KindRestart, Reason: jobs.ReasonManual}), "--config", e.cfgPath)
+	require.NoError(t, err, out)
+	assert.Equal(t, "active", e.state(), "the server starts")
+	assert.Contains(t, e.unit(), "/tools/g2:", "as before the change")
+	assert.Equal(t, 1, strings.Count(e.log(), "changed while the job ran"), "a warning, once per job")
+	assert.Contains(t, e.log(), "not installed completely", "which names the reason")
+}
+
+// An upgrade that somebody changes meanwhile ends on the new build and on the new list.
+func TestAChangeDuringAnUpgradeIsNotOverwritten(t *testing.T) {
+	e, _ := upgradeEnv(t, t.TempDir())
+	writeHook(t, e.data, "pre_update.sh", changeHook(t, e))
+	var p progress
+	_, err := p.run(t.Context(), e.upgrade(), upgradeTo2())
+	require.NoError(t, err)
+	assert.Equal(t, "2", e.pin(), "the pin is that of the new build")
+	require.Contains(t, e.unit(), "/dayz-stable/2:/dayz")
+	require.Contains(t, e.unit(), "/more/m1:", "the unit has the list that was applied")
+	assert.Contains(t, e.loaded(), "/more/m1:", "the start has it too")
+	assert.Equal(t, 1, strings.Count(e.hooked(), `"pre_update"`), "a hook that has run does not run again")
 }
 
 // A switch that fails can still have changed what the server gets.

@@ -146,6 +146,13 @@ func deployFunc(cmd *cobra.Command, cfg *config.Config, configPath, name string,
 				allowed = false // not for the new ones
 				continue
 			}
+			if errors.Is(err, errSiteChanged) {
+				if rerr := d.reload(); rerr != nil {
+					d.sayNotUsed(rerr) // the job goes on with the site that it read
+				}
+				allowed = false
+				continue
+			}
 			if err != nil {
 				return nil, err
 			}

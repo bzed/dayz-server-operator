@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -235,6 +236,9 @@ const (
 	// server ran ("mods:@a=1,@b=7"). After the switch the unit has the new ones, and without a running
 	// record nothing else tells which are new.
 	pointMods = "mods:"
+	// maxReloads bounds how often a job takes the site again when somebody changes it while the job runs. A
+	// site that is changed all the time must not keep the server down.
+	maxReloads = 5
 )
 
 // downFunc is jobs.Steps.Down.
@@ -308,15 +312,17 @@ func putBack(ctx context.Context, cmd *cobra.Command, cfg *config.Config, config
 
 // downtime is the work on one server while it is down.
 type downtime struct {
-	cmd    *cobra.Command
-	cfg    *config.Config
-	opts   units.Options
-	lc     instance.Lifecycle
-	tree   *site.Tree
-	inst   *resolve.Instance
-	noted  map[string]string // see pointMods
-	done   func(string) bool
-	finish func(string) error
+	cmd     *cobra.Command
+	cfg     *config.Config
+	opts    units.Options
+	lc      instance.Lifecycle
+	tree    *site.Tree
+	inst    *resolve.Instance
+	noted   map[string]string // see pointMods
+	done    func(string) bool
+	finish  func(string) error
+	reloads int  // how often the site was loaded again, see reload
+	told    bool // why it is not used was said already, see sayNotUsed
 }
 
 // newDowntime loads the site. An instance with something missing is refused: a sync removes its unit, and
@@ -376,6 +382,52 @@ func (d *downtime) lookAgain() ([]string, error) {
 		}
 	}
 	return d.waiting(), nil
+}
+
+// errSiteChanged says that the configuration is not the one that the job read. Nothing was written.
+var errSiteChanged = errors.New("the configuration was changed meanwhile")
+
+// siteChanged says whether the site is not the one that the job read, and says when it cannot be read at
+// all. Only what the unit of the server is made of is compared: the site and the instance in it.
+func (d *downtime) siteChanged() (bool, error) {
+	tree, err := site.LoadTree(d.cfg.Paths.Site)
+	if err != nil {
+		return false, err
+	}
+	now, there := tree.Instances[d.inst.Name]
+	if !there {
+		return false, fmt.Errorf("%s is not in the site any more", d.inst.Name)
+	}
+	was := d.tree.Instances[d.inst.Name]
+	return !reflect.DeepEqual(now, was) || !reflect.DeepEqual(tree.Site, d.tree.Site), nil
+}
+
+// reload loads the site again, after a step found that somebody changed it while the job ran, and looks at
+// the server in it. It returns an error when the site cannot be used, and then the tree and the instance
+// that the job works with stay as they were. A try that fails counts too: the job gives up after maxReloads.
+func (d *downtime) reload() error {
+	d.reloads++
+	tree, err := site.LoadTree(d.cfg.Paths.Site)
+	if err != nil {
+		return err
+	}
+	wasTree, wasInst := d.tree, d.inst
+	d.tree = tree
+	if err := d.look(wasInst.Name); err != nil {
+		d.tree, d.inst = wasTree, wasInst
+		return err
+	}
+	return nil
+}
+
+// sayNotUsed says why the configuration that somebody changed meanwhile is not used. A job says it once:
+// the server has to start, whatever the site says.
+func (d *downtime) sayNotUsed(err error) {
+	if d.told {
+		return
+	}
+	d.told = true
+	_, _ = fmt.Fprintf(d.cmd.ErrOrStderr(), "warning: the configuration changed while the job ran, and it is not used: %v\n", err)
 }
 
 // note records mods that wait, see pointMods.
@@ -439,13 +491,21 @@ var errMoreMods = errors.New("another mod update was installed meanwhile")
 // syncUnits writes the units, that of the server with the current generations, which brings the mods. It
 // returns no error only if systemd knows them. It takes a moment and goes
 // on when ctx ends: half a switch would start the server with another build than its pin says. mods are
-// those that the job knows of: with others, installed while it waited for the units, it is errMoreMods.
+// those that the job knows of: with others, installed while it waited for the units, it is errMoreMods. With
+// a site that somebody changed meanwhile it is errSiteChanged.
 func (d *downtime) syncUnits(ctx context.Context, mods []string) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), switchTimeout)
 	defer cancel()
 	o := d.opts
 	o.Reload = true
 	o.Check = func() error {
+		changed, err := d.siteChanged()
+		switch {
+		case err != nil: // nothing is known about the change: the unit is written as the site was read
+			d.sayNotUsed(err)
+		case changed && d.reloads < maxReloads:
+			return errSiteChanged
+		}
 		now, err := d.lookAgain()
 		if err == nil && !slices.Equal(now, mods) {
 			err = errMoreMods

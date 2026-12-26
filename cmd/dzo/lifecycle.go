@@ -366,6 +366,12 @@ func upgradeFunc(cmd *cobra.Command, cfg *config.Config, configPath, name string
 			if errors.Is(err, errMoreMods) {
 				continue
 			}
+			if errors.Is(err, errSiteChanged) {
+				if rerr := d.reload(); rerr != nil {
+					d.sayNotUsed(rerr) // the job goes on with the site that it read
+				}
+				continue
+			}
 			if err != nil {
 				return nil, err
 			}

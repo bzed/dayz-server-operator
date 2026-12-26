@@ -419,6 +419,13 @@ as they are. If the configuration of another server has an error, the log of the
 ``dzo units sync`` refuses such a site until you correct it. An ``instance.yaml`` that does not load at all still ends
 the job, whichever server it belongs to.
 
+A restart or an upgrade job reads the site when its work on the stopped server begins. It writes the unit later, after
+the hooks and the snapshot. When somebody applies a change in between, the job writes the unit from the site as it is
+then, and a hook that has run already does not run again. Two cases keep the site that the job read: the site does not
+load at that moment, or its new list has a mod that is not installed. Then the job prints one warning with the reason,
+starts the server as it read it, and never keeps the server down for this reason. After five changes of the site the
+job also keeps the last site that it read.
+
 If systemd does not read, enable or disable a unit, the command exits with an error that begins with ``daemon-reload:``,
 ``enable:`` or ``disable:``. The unit files are correct then, but they are not in effect. dzo keeps their names in
 ``<paths.db>/units.unapplied.json``. Correct the problem, then run ``dzo units sync`` again: it does all these steps again, also
