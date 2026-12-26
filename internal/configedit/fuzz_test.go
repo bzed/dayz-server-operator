@@ -416,20 +416,20 @@ func fuzzQuietChain(t *testing.T, read func(string) ([]byte, error), path string
 		return nil
 	}
 
-	if err := run(Edit{Instance: inst, Action: Set, Setting: quietHours, Value: []byte(`["18:00-24:00"]`)}); err != nil {
-		return // the file is not one that the editor wrote, or cannot hold quiet hours
+	// Two values, because a set of the value that the file holds already keeps its lines.
+	for _, v := range []string{`["01:02-03:04"]`, `["18:00-24:00"]`} {
+		if err := run(Edit{Instance: inst, Action: Set, Setting: quietHours, Value: []byte(v)}); err != nil {
+			return // the file cannot hold quiet hours, or the editor refuses its lines
+		}
 	}
-	parent := append(basePath(instance), "updates")
 	d, err := parseDoc(cur)
 	require.NoError(t, err)
-	c := d.chain(parent)
-	if len(c) != len(parent) {
-		return
-	}
-	// Only a line of its own, in a block that is not in one line, and that starts with
-	// its key is one that quiet_off can comment out and read back as a comment.
-	line := strings.TrimLeft(d.lines[c[len(c)-1].key.Line-1].text, " ")
-	if c[len(c)-1].value.Style&yaml.FlowStyle != 0 || !strings.HasPrefix(line, "quiet_hours:") {
+	at, ok := d.at(append(basePath(instance), "updates", "quiet_hours"))
+	require.True(t, ok, "the set before wrote the setting")
+	// Only a line of its own, in a block that is not in one line, is one that quiet_off
+	// can comment out and read back as a comment.
+	line := strings.TrimLeft(d.lines[at.key.Line-1].text, " ")
+	if at.parent.Style&yaml.FlowStyle != 0 || !strings.HasPrefix(line, "quiet_hours:") {
 		return
 	}
 	steps := []Edit{

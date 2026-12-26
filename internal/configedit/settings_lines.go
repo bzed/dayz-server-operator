@@ -29,9 +29,9 @@ func (d *doc) setValue(full []string, text string) ([]line, error) {
 	case lastLine(s.value) != s.key.Line:
 		// A list that the file writes over several lines, in block style or in a flow
 		// list that it wraps, becomes one line on the line of its key. The comment of
-		// the key line stays; a comment of the list itself is not one to carry.
+		// the key line stays. A comment on another line of the list would be lost.
 		for k := ln + 1; k < lastLine(s.value); k++ {
-			if isComment(ls[k].text) {
+			if hasComment(ls[k].text) {
 				return nil, unsafe("the list has a comment in it")
 			}
 		}
@@ -376,6 +376,22 @@ func putValue(text string, start, end int, v string) string {
 		v = " " + v
 	}
 	return text[:start] + v + text[end:]
+}
+
+// hasComment says whether a line of a list has a comment, on its own or behind an
+// entry.
+func hasComment(text string) bool {
+	for i := 0; i < len(text); i++ {
+		switch text[i] {
+		case '"', '\'':
+			i = quotedEnd(text, i) - 1
+		case '#':
+			if i == 0 || text[i-1] == ' ' || text[i-1] == '\t' {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // emptyValueAt is where a value goes on a key line that has none: behind the colon,

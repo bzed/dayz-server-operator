@@ -217,6 +217,20 @@ func TestSet(t *testing.T) {
 		wantErr: "comment",
 		unsafe:  true,
 	}, {
+		name:    "a comment behind an entry of a block list is refused",
+		in:      "restarts:\n  schedule:\n    - \"04:00\"  # after the backup\n    - \"16:00\"\n",
+		setting: "restarts.schedule",
+		value:   `["05:00"]`,
+		wantErr: "comment",
+		unsafe:  true,
+	}, {
+		name:    "a comment behind the last line of a flow list is refused",
+		in:      "updates:\n  quiet_hours: [\"18:00-20:00\",\n    \"21:00-22:00\"]  # evening\n",
+		setting: "updates.quiet_hours",
+		value:   `["04:00-05:00"]`,
+		wantErr: "comment",
+		unsafe:  true,
+	}, {
 		name:    "reset in a mapping in one line inside a mapping in one line keeps the outer one",
 		in:      "restarts: {schedule: [\"00:30\"], announce: {text: \"x\"}}\n",
 		setting: "restarts.announce.text",
