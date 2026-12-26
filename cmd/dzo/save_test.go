@@ -581,3 +581,33 @@ func TestScrubberKnowsContainerEnv(t *testing.T) {
 	// An error of the YAML parser names the value of the wrong field.
 	assert.Equal(t, "line 2: cannot unmarshal ***", scrub("line 2: cannot unmarshal wrong-type-value"))
 }
+
+// TestSaveNeedsAPushableSite refuses a save on a host that may not edit the site from the web: the save
+// would have nowhere to push its commit.
+func TestSaveNeedsAPushableSite(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		config func(e *saveEnv) string
+		says   string
+	}{
+		{"no remote", func(e *saveEnv) string {
+			return "paths:\n  data: " + e.data + "\nsite:\n  branch: main\n  auto_push: true\n"
+		}, "site.remote"},
+		{"no auto_push", func(e *saveEnv) string {
+			return "paths:\n  data: " + e.data + "\nsite:\n  remote: " + e.remote + "\n  branch: main\n"
+		}, "site.auto_push"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newSaveEnv(t)
+			writeFile(t, e.cfgPath, tc.config(e))
+			req := savejob.Request{ID: "save-11", Actor: "anna"}
+			require.NoError(t, e.store().PutRequest(req))
+			out, err := runCmd(t, "site", "save", "--id", req.ID, "--config", e.cfgPath)
+			require.ErrorContains(t, err, tc.says, "the save says what to set:\n%s", out)
+			_, found, lerr := e.store().Load()
+			require.NoError(t, lerr)
+			assert.False(t, found, "a refused save writes no record")
+			assert.Equal(t, []string{"the site of the test"}, e.subjects(), "nothing was pushed")
+		})
+	}
+}
