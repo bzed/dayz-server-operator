@@ -89,13 +89,9 @@ func runSteamLogin(cmd *cobra.Command, p steamLoginParams) error {
 		}
 	}
 
-	status, loadErr := steam.LoadStatus(path)
-	if loadErr != nil {
-		return loadErr
-	}
-	status.Record(p.user, result, time.Now())
-	if saveErr := status.Save(path); saveErr != nil {
-		return saveErr
+	err = steam.UpdateStatus(path, func(s *steam.Status) { s.Record(p.user, result, time.Now()) })
+	if err != nil {
+		return err
 	}
 
 	if runErr != nil {

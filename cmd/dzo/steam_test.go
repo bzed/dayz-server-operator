@@ -5,14 +5,19 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/bzed/dayz-server-operator/internal/cache"
+	"github.com/bzed/dayz-server-operator/internal/product"
 	"github.com/bzed/dayz-server-operator/internal/steam"
 )
 
@@ -242,4 +247,79 @@ func TestTheUpdateCheckTestsTheLoginOnce(t *testing.T) {
 	require.NoError(t, err, out)
 	assert.Equal(t, 1, logins(), "the login of the download is enough")
 	assert.NotNil(t, e.loginState(t).LastSuccessAt)
+}
+
+func TestTheUpdateCheckTestsTheLoginAfterAFailedLookup(t *testing.T) {
+	e := newInstallEnv(t)
+	out, err := e.run(t, "mod", "update")
+	require.NoError(t, err, out)
+	details := steamDetails
+	t.Cleanup(func() { steamDetails = details })
+	steamDetails = func(context.Context, []uint64) (map[uint64]product.FileDetails, error) {
+		return nil, errors.New("the Web API is down")
+	}
+
+	before := e.loginState(t).LastSuccessAt
+	out, err = e.run(t, "update", "check") // a login that works does not hide the failed lookup
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "the Web API is down")
+	assert.NotEqual(t, before, e.loginState(t).LastSuccessAt)
+}
+
+func TestTheUpdateCheckSeesAnExpiredLoginAfterAFailedLookup(t *testing.T) {
+	e := newInstallEnv(t)
+	details := steamDetails
+	t.Cleanup(func() { steamDetails = details })
+	steamDetails = func(context.Context, []uint64) (map[uint64]product.FileDetails, error) {
+		return nil, errors.New("the Web API is down")
+	}
+	e.steamSays(t, noSession)
+	out, err := e.run(t, "update", "check")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "paused: Steam wants a login")
+	assert.True(t, e.loginState(t).AuthRequired)
+}
+
+func TestTheUpdateCheckDoesNotWaitForAnotherSteamcmd(t *testing.T) {
+	e := newInstallEnv(t)
+	out, err := e.run(t, "mod", "update")
+	require.NoError(t, err, out)
+	unlock, err := cache.Flock(filepath.Join(e.data, "cache", "steamcmd", ".lock"))
+	require.NoError(t, err)
+	timer := time.AfterFunc(20*time.Second, unlock) // without the fix the check waits: let it end
+	out, err = e.run(t, "update", "check")
+	require.True(t, timer.Stop(), "the update check waited for the other job")
+	unlock()
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "another steamcmd job runs")
+	assert.NotContains(t, out, "refresh failed")
+}
+
+func TestAnUpdateCheckDoesNotUndoALoginThatWorkedMeanwhile(t *testing.T) {
+	e := newInstallEnv(t)
+	out, err := e.run(t, "mod", "update")
+	require.NoError(t, err, out)
+	good := filepath.Join(t.TempDir(), "steamcmd")
+	writeFile(t, good, "#!/bin/sh\necho 'Logged in OK'\n")
+	require.NoError(t, os.Chmod(good, 0o755)) //nolint:gosec // fixture
+
+	// steamcmd refuses the session, but before it says so `dzo steam login` ends well.
+	started, loggedIn := filepath.Join(e.fake, "started"), filepath.Join(e.fake, "loggedin")
+	writeFile(t, e.steamcmd, "#!/bin/sh\n: >"+started+"\nwhile [ ! -e "+loggedIn+" ]; do sleep 0.02; done\nprintf '"+noSession+"'\nsleep 0.2\n")
+	login := make(chan error, 1)
+	go func() {
+		for i := 0; i < 500; i++ {
+			if _, err := os.Stat(started); err == nil {
+				break
+			}
+			<-time.After(20 * time.Millisecond)
+		}
+		_, err := runCmd(t, "steam", "login", "--user", "bob", "--command", good, "--config", e.cfg)
+		_ = os.WriteFile(loggedIn, nil, 0o600)
+		login <- err
+	}()
+	out, err = e.run(t, "update", "check")
+	require.NoError(t, <-login)
+	require.NoError(t, err, out)
+	assert.False(t, e.loginState(t).AuthRequired, "the login that worked is newer")
 }

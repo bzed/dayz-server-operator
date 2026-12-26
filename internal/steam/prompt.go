@@ -120,6 +120,31 @@ var markers = []classification{
 	{event: EventSuccess, substrs: []string{"logged in ok", "waiting for user info...ok", "to steam public...ok"}},
 }
 
+// refusalRe matches how steamcmd ends a login that Steam refused: "...FAILED (Invalid Password)".
+var refusalRe = regexp.MustCompile(`(?i)(?:failed|error) \([^)\n]*\)`)
+
+// loginPrompts start a line of steamcmd when it has no valid session.
+var loginPrompts = []string{"cached credentials not found", "password:", "steam guard code:", "two-factor code:"}
+
+// LoginRefusal looks in the complete output of a steamcmd job, which had nobody to answer it, for a login that
+// Steam refused. It returns "" if there is none: a rate limit or a failed download needs no new login.
+func LoginRefusal(log string) FailureReason {
+	log = ansiRe.ReplaceAllString(log, "")
+	for line := range strings.Lines(strings.ToLower(log)) {
+		for _, p := range loginPrompts {
+			if strings.HasPrefix(strings.TrimSpace(line), p) {
+				return FailureLoginPrompt
+			}
+		}
+	}
+	for _, m := range refusalRe.FindAllString(log, -1) {
+		if _, _, reason := classify(m); IsAuthFailure(reason) {
+			return reason
+		}
+	}
+	return ""
+}
+
 // classify scans buf (accumulated, not-yet-handled steamcmd output) for the
 // first marker whose substring appears. It returns EventNone if nothing
 // recognisable has appeared yet.

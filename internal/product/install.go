@@ -41,10 +41,22 @@ type Installer struct {
 // loginCheckTimeout limits CheckLogin: a steamcmd that hangs would keep the lock.
 const loginCheckTimeout = 5 * time.Minute
 
+// ErrSteamBusy: another steamcmd job runs. Every job starts with a login and reports it, so there is no need
+// for a second one.
+var ErrSteamBusy = errors.New("product: another steamcmd job runs")
+
 // CheckLogin tests the cached Steam session without a download. It returns steam.ErrAuthRequired only when
-// Steam refused the session. Any other failure says nothing about it (Steam is down, a rate limit).
+// Steam refused the session. Any other failure says nothing about it (Steam is down, a rate limit). It does
+// not wait for another job, which can take an hour: it returns ErrSteamBusy.
 func (in *Installer) CheckLogin(ctx context.Context) error {
-	unlock, err := in.lockSteam(ctx)
+	path, err := in.steamLock()
+	if err != nil {
+		return err
+	}
+	unlock, err := cache.TryFlock(path)
+	if errors.Is(err, cache.ErrLocked) {
+		return ErrSteamBusy
+	}
 	if err != nil {
 		return err
 	}
@@ -79,11 +91,20 @@ func (in *Installer) steamDir(name string) string {
 // lockSteam serialises steamcmd jobs across processes (§C7). It waits while another one runs, and
 // tells in.Waiting about it: a save that waits has to say so.
 func (in *Installer) lockSteam(ctx context.Context) (func(), error) {
+	path, err := in.steamLock()
+	if err != nil {
+		return nil, err
+	}
+	return cache.FlockContext(ctx, path, in.Waiting)
+}
+
+// steamLock returns the lock file of the steamcmd jobs; its directory exists then.
+func (in *Installer) steamLock() (string, error) {
 	dir := filepath.Join(in.CacheRoot, "steamcmd")
 	if err := os.MkdirAll(dir, 0o750); err != nil {
-		return nil, fmt.Errorf("product: %w", err)
+		return "", fmt.Errorf("product: %w", err)
 	}
-	return cache.FlockContext(ctx, filepath.Join(dir, ".lock"), in.Waiting)
+	return filepath.Join(dir, ".lock"), nil
 }
 
 func authErr(r JobResult) error {

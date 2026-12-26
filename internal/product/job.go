@@ -138,6 +138,7 @@ func RunAppUpdate(ctx context.Context, opts AppUpdateOptions) (JobResult, error)
 	}
 	args = append(args, "+quit")
 
+	started := time.Now()
 	log, err := runNonInteractive(ctx, command, args, nil)
 	result := JobResult{Log: log}
 	if err != nil {
@@ -147,8 +148,8 @@ func RunAppUpdate(ctx context.Context, opts AppUpdateOptions) (JobResult, error)
 		result.Success = true
 		return result, nil
 	}
-	if containsFold(log, appAuthFailureMarker) {
-		report(opts.OnLogin, steam.Result{Reason: steam.FailureInvalidPassword})
+	if reason := steam.LoginRefusal(log); reason != "" {
+		report(opts.OnLogin, steam.Result{Reason: reason, Started: started})
 		result.AuthRequired = true
 		return result, nil
 	}
@@ -187,13 +188,15 @@ func RunWorkshopDownload(ctx context.Context, opts WorkshopDownloadOptions) (Job
 	}
 	args = append(args, "+quit")
 
+	started := time.Now()
 	log, err := runNonInteractive(ctx, command, args, opts.OnItem)
 	result := JobResult{Log: log}
 	if err != nil {
 		return result, err
 	}
-	if containsFold(log, appAuthFailureMarker) {
-		report(opts.OnLogin, steam.Result{Reason: steam.FailureInvalidPassword})
+	// ensureLoggedIn tested the session, but it can expire between the two runs of steamcmd.
+	if reason := steam.LoginRefusal(log); reason != "" {
+		report(opts.OnLogin, steam.Result{Reason: reason, Started: started})
 		result.AuthRequired = true
 		return result, nil
 	}
@@ -212,12 +215,6 @@ func RunWorkshopDownload(ctx context.Context, opts WorkshopDownloadOptions) (Job
 	result.Success = len(failed) == 0
 	return result, nil
 }
-
-// appAuthFailureMarker is steamcmd's login-failure wording, checked again
-// here even though ensureLoggedIn already verified the session: a session
-// can still expire in the (short) window between the two separate steamcmd
-// invocations.
-const appAuthFailureMarker = "failed (invalid password)"
 
 // scanWorkshopResults fills succeeded/failed from steamcmd's per-item
 // download report. The legacy implementation's own success detection is

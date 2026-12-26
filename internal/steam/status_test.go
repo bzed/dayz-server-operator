@@ -109,9 +109,69 @@ func TestStatusKeepsWhenTheLoginWasFirstRefused(t *testing.T) {
 	assert.Nil(t, s.AuthRequiredSince)
 	assert.Empty(t, s.AuthRequiredReason)
 
-	s.RequireLogin(FailureUnknown, first.Add(4*time.Hour))
-	s.RequireLogin(FailureLoginPrompt, first.Add(5*time.Hour))
+	s.RequireLogin(FailureUnknown, first.Add(4*time.Hour), first.Add(4*time.Hour))
+	s.RequireLogin(FailureLoginPrompt, time.Time{}, first.Add(5*time.Hour))
 	assert.True(t, s.AuthRequired)
 	assert.True(t, s.AuthRequiredSince.Equal(first.Add(4*time.Hour)))
 	assert.Equal(t, FailureUnknown, s.AuthRequiredReason)
+}
+
+func TestUpdateStatusLosesNoChange(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "steam-status.json")
+	now := time.Now()
+	require.NoError(t, UpdateStatus(path, func(s *Status) { s.RequireLogin(FailureLoginPrompt, now, now) }))
+
+	// A login succeeds while another process is between its read and its write.
+	second := make(chan error, 1)
+	require.NoError(t, UpdateStatus(path, func(s *Status) {
+		go func() {
+			second <- UpdateStatus(path, func(s *Status) { s.Record("bob", Result{Success: true}, now) })
+		}()
+		select {
+		case err := <-second: // not locked: this change is overwritten below
+			second <- err
+		case <-time.After(200 * time.Millisecond):
+		}
+		s.Record("bob", Result{Reason: FailureRateLimited}, now)
+	}))
+	require.NoError(t, <-second)
+	s, err := LoadStatus(path)
+	require.NoError(t, err)
+	assert.False(t, s.AuthRequired, "the old state came back")
+}
+
+func TestUpdateStatusErrors(t *testing.T) {
+	keep := func(*Status) {}
+	path := filepath.Join(t.TempDir(), "s.json")
+	require.Error(t, UpdateStatus(filepath.Join("/dev/null", "s.json"), keep), "no directory")
+	require.NoError(t, os.Mkdir(path+".lock", 0o700))
+	require.Error(t, UpdateStatus(path, keep), "no lock")
+	require.NoError(t, os.Remove(path+".lock"))
+	require.NoError(t, os.WriteFile(path, []byte("{"), 0o600))
+	require.Error(t, UpdateStatus(path, keep))
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "{", string(data), "a file that cannot be read is left alone")
+}
+
+func TestUpdateStatusCreatesTheDirectory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "new", "secrets", "s.json")
+	require.NoError(t, UpdateStatus(path, func(s *Status) { s.Account = "bob" }))
+	s, err := LoadStatus(path)
+	require.NoError(t, err)
+	assert.Equal(t, "bob", s.Account)
+}
+
+func TestARefusalFromBeforeTheLastSuccessDoesNotCount(t *testing.T) {
+	success := time.Now()
+	refused := Result{Reason: FailureLoginPrompt, Started: success.Add(-time.Second)}
+	var s Status
+	s.Record("bob", Result{Success: true}, success)
+	s.Record("bob", refused, success.Add(time.Second))
+	assert.False(t, s.AuthRequired, "this login began before the one that worked")
+	assert.Equal(t, FailureLoginPrompt, s.LastFailureReason)
+
+	refused.Started = success.Add(time.Second)
+	s.Record("bob", refused, success.Add(2*time.Second))
+	assert.True(t, s.AuthRequired)
 }
