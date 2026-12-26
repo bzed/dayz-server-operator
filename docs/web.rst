@@ -503,8 +503,9 @@ or switch. A row shows:
 
    A change on this page is not saved by itself. The bar at the bottom of the window says how many changes wait,
    for example ``3 changes, not saved``. It goes away when nothing differs from the configuration any more, also when
-   you move a row and move it back.
-   **Discard** loads the page again and throws the changes away, without asking.
+   you move a row and move it back. **Review…** is the way from the bar to a save (see :ref:`web-settings-save`).
+   **Discard** loads the page again and throws the changes away, without asking. A page with changes asks before
+   it goes, also when you close the tab: the question of the browser, which waits for your answer.
 
 How to change the list
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -527,6 +528,98 @@ a local mod of the site repository; those are server mods.
 
 A mod that the list has already, on or off, or one that you just added, is not added twice: the dialog closes and the
 page shows that row. What is no ID and no link to the workshop is refused at the field, before dzo asks Steam.
+
+.. _web-settings-save:
+
+Review and save
+~~~~~~~~~~~~~~~
+
+**Review…** in the bar posts the changes to ``dzo serve``, which answers with what a save would do. It writes
+nothing: the changes stay in the page behind the dialog, so **Back** or ``Esc`` goes back to editing with everything
+as it was. While the answer comes, the button is disabled and says ``Comparing with the repository…``.
+
+The dialog shows, in this order:
+
+* warnings first, for example that the items of a mod disappear from the world at the next start. They are no error;
+* what the change does and when, for example ``alpha: at the next start, scheduled 18:00``;
+* the lines that the save would change in each file, with ``+`` and ``-`` before them. A long line wraps; the sign is
+  a character, so the lines read without a colour too;
+* ``The same mod is also on:`` with a box per server that has that mod. A ticked box takes the same change along, and
+  the dialog then holds the lines and the effects of that server too;
+* ``These commits come along:`` for what other people committed since the page was made. A save brings them along;
+* the message of the commit: one line, which ``dzo serve`` proposes. Change it if you like, up to 2000 bytes. dzo adds a
+  second paragraph that says that the change came from the web interface;
+* **Save** and **Back**.
+
+.. _web-settings-save-what:
+
+What a save does
+~~~~~~~~~~~~~~~~
+
+A save runs on the host in this order, and the page says which phase runs now:
+
+#. ``Fetching the repository``: the branch is fetched, and the changes are written on its newest commit.
+#. ``Downloading 2 of 3: NAME``: the mods that the save adds are downloaded from Steam, one at a time. A second save
+   waits for the download of the first, and says ``Waiting for another Steam download, then 2 of 3: NAME``.
+#. ``Checking the configuration of all servers``: the whole site is checked, as a restart from the web interface
+   checks it (see :doc:`configuration`).
+#. ``Saving to the repository``: the commit is written and pushed to ``site.remote``.
+#. ``Bringing it to the servers``: the checkout of the servers takes the commit, and their systemd units are written.
+
+Nothing is changed before the push, so a save that fails before it says ``The save failed. Nothing was changed.``, with
+the error below. When the push went through but the servers did not get the commit, it says ``Saved as 1a2b3c4 in the
+repository, but the servers do not have it yet``. A save that ends well says ``Saved as 1a2b3c4, and the servers have
+it``. When somebody else pushed in the meantime, dzo tries again on the new commit, and the text says
+``somebody else pushed in the meantime, second try``.
+
+The state of a save stands at the top of the **Settings** page, for people with ``config.edit``, and it says who
+began it and since when, for example ``Bernd, since 18:02``. It is asked for again every 2 seconds only while a save
+runs: a page without one brings no timer. **Cancel** stops a save until it begins to push. There is no question and no
+undo: a cancelled save says ``The save was cancelled. Nothing was changed.``
+
+An ended save stays on the page for 10 minutes (a failed one for a day), and for as long as the servers lack a commit
+that is already in the repository. When a save that you watch ends, the page loads itself again, which shows the new
+list as the file has it now. If you changed the page in the meantime, it stays, and the state says ``Load the page
+again to see the new state.``
+
+.. _web-settings-save-after:
+
+After a save
+~~~~~~~~~~~~
+
+When the saved list is not the one that the servers run, the page says ``The new list counts from the next start``
+and offers **Restart…** with the dialog of the restarts, or **Start** when the server is down. What the instance bar
+does not offer is not offered here. A save for more than one server names the others, each a link to their settings.
+
+A save that failed or was cancelled before it pushed offers **Open these changes again**. It loads the settings page of
+the server of its first change with ``?again=<id>``, and the page then holds the changes as you made them, so that
+**Review…** and **Save** work as before. What the list no longer takes over is named above the list, for example
+``Not taken over, because the list changed: Early Winter``. A change for another server is not taken over: tick it again
+in the review.
+
+.. _web-settings-conflict:
+
+Somebody changed the list in the meantime
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+When the file changed since the page was made, the review does not show a **Save**. It says who changed it, for
+example ``Rita changed this list on 24 December, 17:40: Winter comes to Livonia``, and shows ``In the repository now``
+and ``Your change`` as lines. **Load the current state** is the way on: it loads the page again, which is the list of
+the repository now, and the text says that the changes on this page are lost. Make them again on that list.
+
+While another person's save runs, the review says ``NAME is saving since 18:02. You can go on editing and save after
+that.`` and holds no **Save**.
+
+.. _web-settings-behind:
+
+Changes in the repository that the servers do not have
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A box above the list says ``3 changes in the repository are not on the servers yet``, with the author, the subject
+and the time of each commit (10 of them, then ``and 4 more``). **Fetch and apply** is the save that writes nothing: it
+takes the commit that the page shows and brings it to the servers. While you have unsaved changes the button is
+disabled and says ``Your save brings them along.``, because a save pushes on top of those commits. The box is not there
+while a save runs, or when the page is blocked (see :ref:`web-settings-blocked`).
 
 .. _web-settings-blocked:
 
@@ -1053,7 +1146,8 @@ Bans
 Settings
    The mods of one server, and what the server does about them (see :ref:`web-settings`). It needs the role
    ``operator`` and is there only when ``dzo serve`` offers the settings of the servers. An operator sees the list
-   and cannot change it: that needs ``config.edit``, an admin on every instance.
+   and cannot change it: that needs ``config.edit``, an admin on every instance. The page also shows the state of a
+   save of the installation, and what came of it (see :ref:`web-settings-save-what`).
 
 Audit log
    Who did what, when, from where (web, CLI or API), and the result. Needs the

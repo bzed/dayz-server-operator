@@ -16,9 +16,11 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/bzed/dayz-server-operator/internal/admin"
 	"github.com/bzed/dayz-server-operator/internal/api"
 	"github.com/bzed/dayz-server-operator/internal/apiclient"
 	"github.com/bzed/dayz-server-operator/internal/configedit"
+	"github.com/bzed/dayz-server-operator/internal/savejob"
 	"github.com/bzed/dayz-server-operator/internal/site"
 )
 
@@ -28,6 +30,8 @@ const (
 	maxModRows = 1000
 	// maxAddLen bounds the JSON that the page writes for a mod that somebody adds.
 	maxAddLen = 1 << 10
+	// maxListLen bounds the JSON that the page writes for its mods list, which a review plans against.
+	maxListLen = 1 << 20
 	// workshopFile is where the ID of a mod leads.
 	workshopFile = "https://steamcommunity.com/sharedfiles/filedetails/?id="
 )
@@ -47,6 +51,12 @@ type settingsView struct {
 	Rows              []modRow
 	Locals            []string // the mods of the repository that the server does not list
 	Err               string   // the page could not be made: what the page says instead
+
+	List   string     // the list that the page shows, as JSON: a review plans the rows against it
+	Save   *saveState // the save of the installation, while it runs or just after it
+	After  *afterSave // what the page offers after a save that ended
+	Behind *behindBox // changes in the repository that the servers do not have yet
+	Noted  []string   // changes of a save that the page does not take over, in sentences
 }
 
 // whyBox is the box above the list: why it cannot be changed, or what could not be read.
@@ -60,7 +70,8 @@ type modRow struct {
 	Key, Name, ID, Link string
 	Words               string // "server only", "debug client", or nothing
 	Running             string // "from the next start", "still loaded until the next start"
-	Field               string // the value of the form field of the row: "12:1"
+	Field               string // the value of the form field of the row: "12:1", or the JSON of one that is added
+	Was                 string // what the page shows as the old state: "12:1", "" for a row that it adds
 	Place               int    // its place in the load order, 0 for a mod that is off
 	On                  bool   // the mod is in the list, not switched off
 	Ctl                 bool   // the row has its controls: the person may change the list
@@ -98,22 +109,128 @@ func (v *settingsView) fill(r *http.Request, view api.ConfigView) {
 	case len(view.Why) > 0:
 		v.Why = &whyBox{Title: notAllRead, Text: reasons(view.Why)}
 	}
-	v.Rows = make([]modRow, 0, len(view.Mods))
-	place := 0
+	v.List = jsonOf(view.Mods)
+	src := make([]rowSource, len(view.Mods))
 	for i, m := range view.Mods {
-		row := modRow{Key: m.Mod, Name: m.Name, On: m.On, Ctl: v.Ctl, Words: wordsOf(m),
-			Field: fmt.Sprintf("%d:%d", i, onBit(m.On)), Running: runningOf(m)}
-		if m.ID != 0 { // a mod of the repository has no ID and no link
-			row.ID, row.Link = strconv.FormatUint(m.ID, 10), workshopFile+strconv.FormatUint(m.ID, 10)
+		src[i] = rowSource{From: i, On: m.On, Was: m.On, Entry: m}
+	}
+	v.rowsOf(src)
+}
+
+// rowSource is one row of the list of a page: the entry that the list had (From, -1 for one that a save
+// adds) with the state that it has now, and the state that the page shows as the old one.
+type rowSource struct {
+	From  int
+	On    bool
+	Was   bool
+	Entry api.ConfigEntry
+	Add   *added // a mod that a save adds, instead of an entry of the list
+}
+
+// rowsOf fills the rows of the page from their sources.
+func (v *settingsView) rowsOf(src []rowSource) {
+	v.Rows = make([]modRow, 0, len(src))
+	place := 0
+	for i, s := range src {
+		entry := s.Entry
+		row := modRow{On: s.On, Ctl: v.Ctl}
+		if s.Add != nil {
+			entry = entryOfAdd(*s.Add)
+			row.Field = jsonOf(*s.Add) // a row that the page adds carries the edit that writes it
+		} else {
+			row.Field = fmt.Sprintf("%d:%d", s.From, onBit(s.On))
+			row.Was = fmt.Sprintf("%d:%d", s.From, onBit(s.Was))
 		}
-		row.ShowName, row.First, row.Last = row.Name != "" && row.Name != row.ID, i == 0, i == len(view.Mods)-1
-		if m.On {
+		row.Key, row.Name, row.Words, row.Running = entry.Mod, entry.Name, wordsOf(entry), runningOf(entry)
+		if entry.ID != 0 { // a mod of the repository has no ID and no link
+			row.ID, row.Link = strconv.FormatUint(entry.ID, 10), workshopFile+strconv.FormatUint(entry.ID, 10)
+		}
+		row.ShowName, row.First, row.Last = row.Name != "" && row.Name != row.ID, i == 0, i == len(src)-1
+		if s.On {
 			place++
 			row.Place = place
 		}
 		v.Rows = append(v.Rows, row)
 	}
 	v.Count = countText(v.Rows)
+}
+
+// entryOfAdd is the row of a mod that a save adds: a workshop item by its ID, or a mod of the repository.
+func entryOfAdd(a added) api.ConfigEntry {
+	entry := api.ConfigEntry{Mod: a.Mod, Name: a.Title, Server: a.Server, On: true}
+	if entry.Name == "" {
+		entry.Name = a.Mod
+	}
+	if !a.Local {
+		if id, err := strconv.ParseUint(a.Mod, 10, 64); err == nil {
+			entry.ID = id
+		}
+	}
+	return entry
+}
+
+// addedOfEdit is the row of a mod that a save adds, as the form of the page sends it.
+func addedOfEdit(e configedit.Edit, on bool) added {
+	return added{Mod: e.Mod, Local: e.Local, Server: e.Server, Title: e.Title, On: &on}
+}
+
+// entriesIn is the list of a page as the edits of it name their entries.
+func entriesIn(view api.ConfigView) []configedit.Entry { return entriesInView(view.Mods) }
+
+// entriesInView is a list as the edits of it name their entries.
+func entriesInView(mods []api.ConfigEntry) []configedit.Entry {
+	out := make([]configedit.Entry, len(mods))
+	for i, m := range mods {
+		ref := site.ModRef{ID: m.ID}
+		if m.ID == 0 {
+			ref = site.ModRef{Local: m.Mod, Server: m.Server, DebugClient: m.DebugClient}
+		}
+		out[i] = configedit.Entry{Ref: ref, On: m.On, N: m.N}
+	}
+	return out
+}
+
+// fillAgain fills the page from the edits of a save that ended without a push: the rows that it wanted,
+// and what of them the list does not take over any more.
+func (v *settingsView) fillAgain(view api.ConfigView, rec savejob.Record, instance string) {
+	want, left := configedit.Replay(instance, entriesIn(view), rec.Edits)
+	src := make([]rowSource, len(want))
+	for i, w := range want {
+		switch {
+		case w.From >= 0:
+			src[i] = rowSource{From: w.From, On: w.On, Was: view.Mods[w.From].On, Entry: view.Mods[w.From]}
+		case w.Add != nil:
+			add := addedOfEdit(*w.Add, w.On)
+			src[i] = rowSource{From: -1, On: w.On, Add: &add}
+		}
+	}
+	v.rowsOf(src)
+	var mine []configedit.Edit
+	for _, e := range left {
+		if e.Instance == instance {
+			mine = append(mine, e)
+		}
+	}
+	if names := namesOfEdits(view, mine); len(names) > 0 {
+		v.Noted = append(v.Noted, "Not taken over, because the list changed: "+strings.Join(names, ", ")+".")
+	}
+	if names := otherInstances(rec.Edits, instance); len(names) > 0 {
+		v.Noted = append(v.Noted, "The same change for "+strings.Join(names, ", ")+" can be ticked in the review again.")
+	}
+}
+
+// namesOfEdits is the name of every mod that these edits are about, once.
+func namesOfEdits(view api.ConfigView, edits []configedit.Edit) []string {
+	var out []string
+	for _, e := range edits {
+		if e.Mod == "" {
+			continue
+		}
+		if name := nameOfMod(view, e.Mod); !slices.Contains(out, name) {
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 // settingsPage is the Settings tab of a server. The list is for the rank of an operator up; a control of the
@@ -137,10 +254,44 @@ func (s *Server) settingsPage(w http.ResponseWriter, r *http.Request) {
 		code, v.Err = http.StatusBadGateway, unread("the settings", err)
 	default:
 		v.fill(r, view)
+		s.fillSave(r, c, &v, view, st, inst)
 	}
 	pg := s.page(r, "Settings", b.Name, inst, "settings", v)
 	s.setFacts(&pg, r, st, serr)
 	s.renderCode(w, code, "settings", pg)
+}
+
+// fillSave adds what the page says about saves: the one that runs or just ended, the changes that the
+// servers do not have yet, and the edits of a save that ended without a push, for a page that names it.
+func (s *Server) fillSave(r *http.Request, c *apiclient.Client, v *settingsView, view api.ConfigView, st admin.Status, inst string) {
+	if !holds(r, api.PermConfigEdit) {
+		return // no state of a save for a person who cannot change the site
+	}
+	rec, err := c.SaveState(r.Context())
+	switch {
+	case notOffered(err):
+		return
+	case err != nil:
+		v.Save = &saveState{Backend: v.Backend, Instance: inst, Bad: true, Text: unread("the save", err)}
+		return
+	}
+	asking := false
+	if rec.ID == "" && r.URL.Query().Get("saved") != "" {
+		// The request of a save comes before its record: the page asks again until that is there.
+		v.Save, asking = &saveState{Backend: v.Backend, Instance: inst, Text: "The save is starting", Poll: true}, true
+	}
+	if rec.ID != "" {
+		if id := r.URL.Query().Get("again"); id != "" && id == rec.ID && rec.Final() && !rec.Pushed {
+			v.fillAgain(view, rec.Record, inst)
+		}
+		v.Save = s.stateOf(r, s.backend(v.Backend), inst, rec, view)
+		v.After = s.afterOf(r, s.backend(v.Backend), inst, st, rec, view)
+		asking = v.Save != nil && v.Save.Poll
+	}
+	// A save of the changes that the servers lack is no offer while one runs, nor on a page that is blocked.
+	if !asking && view.Editable && view.Blocked == "" {
+		v.Behind = behindOf(v.Backend, inst, view, s.now())
+	}
 }
 
 // notOffered reports whether the API says that dzo serve does not offer the settings: it has no such route, as
@@ -223,14 +374,12 @@ func editsOf(form url.Values, v api.ConfigView, instance string) (api.SaveBody, 
 	if len(rows) > maxModRows {
 		return api.SaveBody{}, fmt.Errorf("the list has %d rows, at most %d are taken", len(rows), maxModRows)
 	}
-	was := make([]configedit.Entry, len(v.Mods))
+	was, err := listOf(form, v)
+	if err != nil {
+		return api.SaveBody{}, err
+	}
 	listing := make([]string, len(v.Mods))
 	for i, m := range v.Mods {
-		ref := site.ModRef{ID: m.ID}
-		if m.ID == 0 {
-			ref = site.ModRef{Local: m.Mod, Server: m.Server, DebugClient: m.DebugClient}
-		}
-		was[i] = configedit.Entry{Ref: ref, On: m.On, N: m.N}
 		listing[i] = m.Mod
 	}
 	seen := make([]bool, len(was))
@@ -264,6 +413,26 @@ func editsOf(form url.Values, v api.ConfigView, instance string) (api.SaveBody, 
 		}
 	}
 	return api.SaveBody{Base: form.Get("commit"), Edits: edits}, nil
+}
+
+// listOf is the list that the rows of a form belong to: the one that the page rendered, so that a page that
+// is older than the repository keeps the reading of the person, and the API says what came of it since.
+func listOf(form url.Values, v api.ConfigView) ([]configedit.Entry, error) {
+	raw := form.Get("mods")
+	switch {
+	case raw == "":
+		return entriesIn(v), nil
+	case len(raw) > maxListLen:
+		return nil, formError("The list of this page is too large.")
+	}
+	var mods []api.ConfigEntry
+	if err := strictJSON(raw, &mods); err != nil {
+		return nil, formError("The list of this page cannot be read.")
+	}
+	if len(mods) > maxModRows {
+		return nil, formError(fmt.Sprintf("The list takes at most %d mods.", maxModRows))
+	}
+	return entriesInView(mods), nil
 }
 
 // newMod is a mod that the page added: the edit that writes it, and whether it is on.

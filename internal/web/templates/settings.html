@@ -8,12 +8,17 @@
 <h1><i class="fa fa-sliders" aria-hidden="true"></i>Settings</h1>
 <div id="flash" class="toast"></div>
 {{if .Err}}<p class="flash err" role="alert">{{.Err}}</p>{{end}}
+{{template "savestate" .Save}}
+{{template "aftersave" .After}}
+{{with .Behind}}{{template "behind" .}}{{end}}
+{{range .Noted}}<p class="flash open">{{.}}</p>{{end}}
 {{with .Why}}<section class="cfg" aria-label="{{.Title}}">
   <p class="cfghead"><i class="fa fa-exclamation-triangle" aria-hidden="true"></i>{{.Title}}</p>
   {{range .Text}}<p>{{.}}</p>{{end}}
 </section>{{end}}
 <form class="setform" method="post" autocomplete="off" action="/b/{{.Backend}}/i/{{.Instance}}/settings">
   <input type="hidden" name="commit" value="{{.Commit}}">
+  <input type="hidden" name="mods" value="{{.List}}">
   <div class="shead">
     <h2>Mods</h2>
     <div class="modtop">{{if .Rows}}<span class="mute modcount">{{.Count}}</span>{{else}}<span class="mute modcount"></span>{{end}}
@@ -28,15 +33,16 @@
 </form>
 {{if .Ctl}}{{template "adddialog" .}}{{template "newmod" .}}
 {{template "reviewdialog" .}}
+{{template "ctldialog"}}
 <script src="/static/settings.js" defer></script>{{end}}
 {{end}}
 {{template "foot" .}}{{end}}
 
 {{/* One entry of the list. The controls are there for the script to show: without it the list is read. */}}
-{{define "modrow"}}<li class="mod{{if .On}} on{{else}} off{{end}}" data-was="{{.Field}}" data-key="{{.Key}}">
+{{define "modrow"}}<li class="mod{{if .On}} on{{else}} off{{end}}" data-was="{{.Was}}" data-key="{{.Key}}">
   {{if .Ctl}}<span class="grip" aria-hidden="true"><i class="fa fa-bars"></i></span>{{end}}
   <span class="place">{{if .On}}{{.Place}}{{end}}</span>
-  <span class="mname"><span class="title">{{.Name}}</span>{{with .Running}} <span class="run">{{.}}</span>{{end}}</span>
+  <span class="mname"><span class="title">{{.Name}}</span>{{if and .Ctl (not .Was)}} <span class="tag">new</span>{{end}}{{with .Running}} <span class="run">{{.}}</span>{{end}}</span>
   <span class="cmds">
     {{if .Link}}<a class="wid" href="{{.Link}}" target="_blank" rel="noopener noreferrer" aria-label="{{.Name}} in the workshop, opens in a new tab">{{if .ShowName}}{{.ID}}{{else}}workshop{{end}}</a>
     {{else}}<span class="widrepos mute">in the repository</span>{{end}}

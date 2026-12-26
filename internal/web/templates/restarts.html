@@ -123,5 +123,6 @@
   {{with .Rest}}<details id="cfgrest"><summary>{{len .}} more</summary><ul class="files">{{range .}}<li>{{.}}</li>{{end}}</ul></details>{{end}}
   {{if .More}}<p class="mute">{{if .Files}}and others{{else}}files of other servers{{end}}</p>{{end}}{{end}}
   {{with .Error}}<p>It cannot be applied until this is corrected:</p><pre>{{.}}</pre>{{end}}
+  {{with .Save}}<p class="savewhy"><i class="fa fa-floppy-o" aria-hidden="true"></i>{{.}} <a href="{{$.SaveHref}}">Settings</a></p>{{end}}
   {{with .Failed}}<p>The last apply failed, {{$.When}}{{with .Actor}}, by {{.}}{{end}}{{if .Output}}:{{else}}.{{end}}</p>{{with .Output}}<pre>{{.}}</pre>{{end}}{{end}}
 </section>{{end}}{{end}}

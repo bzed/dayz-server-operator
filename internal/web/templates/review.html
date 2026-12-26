@@ -30,7 +30,7 @@
   {{template "difflines" .Lines}}{{end}}
   {{with .Offers}}<fieldset class="rvalso">
     <legend>The same mod is also on:</legend>
-    {{range .}}<label class="check"><input type="checkbox" name="also" value="{{.Index}}"{{if .Ticked}} checked{{end}} hx-post="{{$.ReviewURL}}" hx-target="#review" hx-swap="innerHTML" hx-trigger="change"> {{.Instance}}</label>
+    {{range .}}<label class="check"><input type="checkbox" name="also" value="{{.Index}}"{{if .Ticked}} checked{{end}} hx-post="{{$.ReviewURL}}" hx-target="#review" hx-swap="innerHTML" hx-trigger="change" hx-disabled-elt="this"> {{.Instance}}</label>
     {{end}}
   </fieldset>{{end}}
   {{with .Along}}<div class="rvalong">
@@ -57,5 +57,46 @@
    page is replaced while somebody edits. */}}
 {{define "reviewdialog"}}<dialog id="review" aria-labelledby="re-h"></dialog>{{end}}
 
-{{/* The lines that a change takes away and the ones that it writes: the sign is text, not a colour. */}}
-{{define "difflines"}}<table class="dl"><tbody>{{range .}}<tr class="{{if .Add}}add{{else}}del{{end}}"><td class="sign">{{.Sign}}</td><td class="txt">{{.Text}}</td></tr>{{end}}</tbody></table>{{end}}
+{{/* The lines that a change takes away and the ones that it writes. The sign is text, so that the lines read
+   without a colour, and no table: the pages sort their tables. */}}
+{{define "difflines"}}<pre class="dl">{{range .}}<span class="dl-line {{if .Add}}add{{else}}del{{end}}"><span class="sign">{{.Sign}}</span><span class="txt">{{.Text}}</span></span>
+{{end}}</pre>{{end}}
+
+{{/* The state of a save: what it does, who began it, and what came of it. The page asks for it again while
+   a save runs, so that only a save that runs brings a timer to the page. */}}
+{{define "savestate"}}{{with .}}<section id="savestate" class="cfg{{if .Bad}} bad{{end}}" aria-live="polite" tabindex="-1" aria-label="The save"{{if .Poll}} hx-get="/b/{{.Backend}}/config/save" hx-trigger="every 2s" hx-swap="innerHTML" data-live{{end}}>{{template "savestatebody" .}}</section>{{end}}{{end}}
+
+{{define "savestatebody"}}
+  <div class="cfgtop">
+    <p class="cfghead"><i class="fa fa-{{if .Bad}}exclamation-triangle{{else if .Cancel}}spinner{{else}}check{{end}}" aria-hidden="true"></i><span role="status">{{.Text}}</span></p>
+    {{if .Cancel}}<form class="rctl" hx-post="/b/{{.Backend}}/config/save/cancel" hx-target="#savestate" hx-swap="innerHTML" hx-disabled-elt="find button"><input type="hidden" name="id" value="{{.ID}}"><button aria-label="Cancel the save"><i class="fa fa-times" aria-hidden="true"></i>Cancel</button></form>{{end}}
+  </div>
+  {{with .Who}}<p class="savewho mute">{{.}}</p>{{end}}
+  {{with .Try}}<p class="rvnote">{{.}}</p>{{end}}
+  {{with .Err}}<p class="saveerr">{{.}}</p>{{end}}
+  {{with .Warnings}}<ul class="files">{{range .}}<li>{{.}}</li>{{end}}</ul>{{end}}
+  {{with .Along}}<div class="rvalong"><p class="mute">These commits came along:</p>
+    <ul class="rvcommits">{{range .}}<li><strong>{{.Author}}</strong>, {{.When}}: {{.Subject}}{{if .Files}} <span class="mute">{{join .Files ", "}}</span>{{end}}</li>{{end}}</ul></div>{{end}}
+  {{if .Note}}<p class="rvnote" data-save-end hidden>Load the page again to see the new state.</p>{{end}}
+{{end}}
+
+{{/* What the page offers after a save that ended. It stands outside of the state, which the page asks for
+   again: a new list needs a restart, and that is no part of a running save. */}}
+{{define "aftersave"}}{{with .}}{{if or .Text .Again .Others}}<section class="cfg" aria-label="After the save">
+  {{with .Text}}<div class="cfgtop"><p class="cfghead"><i class="fa fa-refresh" aria-hidden="true"></i>{{.}}</p>{{with $.Controls}}{{template "controls" .}}{{end}}</div>{{end}}
+  {{with .Again}}<p><a href="{{.}}">Open these changes again</a></p>{{end}}
+  {{with .Others}}<p class="mute">The save was for other servers too:{{range $i, $o := .}}{{if $i}},{{end}} <a href="{{$o.URL}}">{{$o.Name}}</a>{{end}}.</p>{{end}}
+</section>{{end}}{{end}}{{end}}
+
+{{/* Changes that are in git and that the servers do not have yet: the same save, without edits. */}}
+{{define "behind"}}<section class="cfg" aria-label="Changes that the servers do not have yet">
+  <p class="cfghead"><i class="fa fa-cloud-download" aria-hidden="true"></i>{{.Text}}</p>
+  <ul class="rvcommits">{{range .Rows}}<li><strong>{{.Author}}</strong>, {{.When}}: {{.Subject}}</li>{{end}}</ul>
+  {{if .More}}<p class="mute">and {{.More}} more</p>{{end}}
+  <form class="fetch" hx-post="/b/{{.Backend}}/config/save" hx-target="#savestate" hx-swap="innerHTML" hx-disabled-elt="find button">
+    <input type="hidden" name="body" value="{{.Fetch}}">
+    <input type="hidden" name="from" value="{{.Instance}}">
+    <button data-fetch><i class="fa fa-cloud-download" aria-hidden="true"></i>Fetch and apply</button>
+    <span class="hint mute" data-brings hidden>Your save brings them along.</span>
+  </form>
+</section>{{end}}

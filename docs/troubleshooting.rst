@@ -132,6 +132,43 @@ the site are correct. Correct the disk or the permissions. The log names the pat
 #. Correct the file, and check the site with ``dzo site validate``.
 #. Run the command again.
 
+A save from the web interface failed
+------------------------------------
+
+**Symptom:** the **Settings** page says ``The save failed. Nothing was changed.``, with the reason below it.
+
+The save stopped before it pushed, so the repository and the servers are as they were. The changes of the page are
+still there until you load the page again: **Open these changes again** on the settings page of that server brings
+them back after a reload. What the error names:
+
+``dzo steam login`` missing, or a Steam login that expired
+   Steam has no valid session, so no mod can be downloaded. Log in again on the host, as the service user, with
+   ``dzo steam login`` and confirm Steam Guard (see :doc:`installation`). Running servers are not affected. Wait if Steam
+   reports a rate limit: ``dzo steam status`` shows the last failure.
+
+``the history of the repository was rewritten``
+   Somebody force-pushed the branch, so the commit that the page was made from is gone. Load the page again: the list
+   of the repository is then on the page, and the changes are made again on it.
+
+a push that git refused, for example ``non-fast-forward``, ``authentication failed`` or ``permission denied``
+   The host cannot push to ``site.remote``. Check the deploy key or the token of the host and the address of the
+   remote. ``git -C <paths.site> push`` as the service user shows the answer of the git server. As soon as the remote
+   takes a push, a save goes through. A save that failed on this is not retried by itself.
+
+a check that failed, for example ``the render of alpha failed``
+   The site did not pass the check of a save, which is the check of a restart (see :doc:`configuration`). The error
+   names the server and the file. Fix it in the site repository, commit and push, then load the **Settings** page
+   again: it shows the commits that the servers do not have yet, with **Fetch and apply** (see
+   :ref:`web-settings-behind`).
+
+**Symptom:** the page says ``Saved as 1a2b3c4 in the repository, but the servers do not have it yet``.
+
+The commit is pushed, so nothing of the save is lost, and it was not brought to the servers: the checkout under
+``paths.site`` did not take it, or the units of the servers could not be written. The reason is below the text, in
+the log of the save on the host, ``<paths.db>/jobs/`` and ``journalctl --user -u dzo-serve``. A save with
+**Fetch and apply** on the settings page, or ``dzo site pull`` followed by the restart of the server, brings the
+commit to the servers. Nothing was rolled back: the branch has the commit.
+
 Players cannot join after a cancelled or interrupted restart
 ------------------------------------------------------------
 

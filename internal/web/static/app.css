@@ -684,7 +684,7 @@ html:has(.setbar:not([hidden])) { scroll-padding-bottom: 4.5rem; }
 
 /* ---- the review of the changes ---- */
 /* The dialog is wide enough for the changed lines of two files, and no wider than the window. */
-#review:modal { width: min(52rem, calc(100vw - 2rem)); max-height: 90dvh; overscroll-behavior: contain; }
+#review:modal { width: min(52rem, calc(100vw - 2rem)); max-height: 90dvh; overflow: auto; overscroll-behavior: contain; }
 #review h2 { margin-top: .9rem; }
 .rvform .rvmsg { display: grid !important; grid-template-columns: minmax(0, 1fr); gap: .15rem; margin: .8rem 0 .2rem; color: var(--muted) !important; font-size: .9rem !important; }
 .rvform .rvmsg input { width: 100%; margin: 0; color: var(--ink); font-size: 1rem; }
@@ -707,9 +707,9 @@ html:has(.setbar:not([hidden])) { scroll-padding-bottom: 4.5rem; }
 .rvalso legend { padding: 0 0 .3rem; font: 600 1.05rem/1.2 var(--display); }
 .rvalso .check { display: inline-flex; margin-right: 1.2rem; }
 /* The changed lines of a file: the sign before a line is text, so that it reads without a colour. */
-.dl { width: 100%; border-collapse: collapse; margin: 0 0 .4rem; font: .88rem/1.4 ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; }
-.dl td { padding: .05rem .3rem; text-align: left; vertical-align: top; border: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.dl .sign { width: 1.4rem; text-align: center; user-select: none; }
+.dl { margin: 0 0 .4rem; padding: 0; white-space: normal; font: .88rem/1.4 ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; }
+.dl-line { display: block; min-height: 1.4em; padding: 0 .3rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.dl .sign { display: inline-block; width: 1.4rem; text-align: center; user-select: none; }
 .dl .del .txt { color: var(--muted); text-decoration: line-through; }
 .dl .add .txt { color: var(--ink); font-weight: 600; }
 @media (max-width: 700px) {

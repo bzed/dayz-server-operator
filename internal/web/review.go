@@ -5,18 +5,23 @@ package web
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/bzed/dayz-server-operator/internal/admin"
 	"github.com/bzed/dayz-server-operator/internal/api"
 	"github.com/bzed/dayz-server-operator/internal/apiclient"
 	"github.com/bzed/dayz-server-operator/internal/configedit"
+	"github.com/bzed/dayz-server-operator/internal/savejob"
 	"github.com/bzed/dayz-server-operator/internal/site"
 )
 
@@ -26,6 +31,16 @@ const (
 	maxReviewBody = 1 << 20
 	// maxOffers bounds the servers that a review offers to change too.
 	maxOffers = 200
+	// saveShown is how long the state of a save that is done or cancelled stays on the page. A failed one
+	// stays a day, and one that the servers do not have yet stays while they lack it.
+	saveShown = 10 * time.Minute
+	failShown = 24 * time.Hour
+	// maxShown is how many commits a box lists before it counts the others.
+	maxShown = 10
+	// statusStopAsking is the answer that stops the asking of a page: the save has ended.
+	statusStopAsking = 286
+	// pathLimit bounds a request that waits for dzo serve, as a cancel does.
+	pathLimit = 15 * time.Second
 	// maxBodyLen bounds the hidden body of a review: the changes of the files, not the files.
 	maxBodyLen = 256 << 10
 	// maxMessageLen is how long the message of a save may be: a commit message, not a text.
@@ -356,14 +371,14 @@ func (s *Server) configSave(w http.ResponseWriter, r *http.Request, b *Backend, 
 		s.reviewRefused(w, r, c, b, instanceOfEdits(body.Edits), api.ConfigView{}, f, err)
 		return
 	}
-	_ = id
-	s.saved(w, backTo(b.Name, f.From, body.Edits))
+	s.saved(w, backTo(b.Name, f.From, body.Edits), id)
 }
 
 // saved answers a save that began: the page that the form came from loads itself again, and says how far
-// the save is.
-func (s *Server) saved(w http.ResponseWriter, page string) {
-	w.Header().Set("HX-Redirect", page)
+// the save is. The id goes with it, because the record of a save appears a moment after the request, and a
+// page that does not know its id could not tell whether that save is the one it waits for.
+func (s *Server) saved(w http.ResponseWriter, page, id string) {
+	w.Header().Set("HX-Redirect", page+"?saved="+url.QueryEscape(id))
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -521,4 +536,344 @@ func (s *Server) onReview(do func(w http.ResponseWriter, r *http.Request, b *Bac
 func (s *Server) reviewRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+instRoute+"/settings/review", s.onReview(s.reviewPost))
 	mux.HandleFunc("POST /b/{backend}/config/save", s.onReview(s.configSave))
+	mux.HandleFunc("POST /b/{backend}/config/save/cancel", s.onReview(s.cancelSavePost))
+	mux.HandleFunc("GET /b/{backend}/config/save", s.saveStatePart)
+}
+
+// ---- the state of a save ----
+
+// saveState is what the settings page says about a save: how far it is, who began it, what came of it.
+type saveState struct {
+	Backend, Instance string
+	ID                string
+	Bad               bool   // it failed
+	Text              string // the phase in words, or what came of it
+	Who               string // "Bernd, since 18:02"
+	Try               string // "somebody else pushed in the meantime, second try"
+	Err               string // why it failed
+	Warnings          []string
+	Along             []alongRow
+	Cancel            bool
+	Poll              bool // the page asks for it again
+	Note              bool // the page says that it loads itself again for the rest
+}
+
+// behindBox is the box about changes that are in git and not on the servers yet.
+type behindBox struct {
+	Backend, Instance, Text string
+	Rows                    []behindRow
+	More                    int
+	Fetch                   string // the JSON of a save without edits
+}
+
+// behindRow is one commit that the servers do not have yet.
+type behindRow struct {
+	Author, Subject, When string
+}
+
+// afterSave is what the page offers after a save that ended: the restart that the new list needs, the way
+// back to the changes of a save that did not go through, and the other servers of the save.
+type afterSave struct {
+	Text     string // "The new list counts from the next start, at 18:00."
+	Controls *controls
+	Again    string
+	Others   []otherServer
+}
+
+// otherServer is a server of the same save that is not the one of the page.
+type otherServer struct {
+	Name, URL string
+}
+
+// cancelable reports whether a save can still be cancelled: until it pushes, and no further.
+func cancelable(rec api.SaveState) bool {
+	if !rec.Running || rec.Final() {
+		return false
+	}
+	switch rec.Phase {
+	case savejob.PhaseFetching, savejob.PhaseDownloading, savejob.PhaseChecking:
+		return true
+	}
+	return false
+}
+
+// phaseText is how far a save is, in words.
+func phaseText(rec savejob.Record) string {
+	switch rec.Phase {
+	case savejob.PhaseFetching:
+		return "Fetching the repository"
+	case savejob.PhaseDownloading:
+		if text := downloadText(rec.Download); text != "" {
+			return text
+		}
+		return "Downloading the mods"
+	case savejob.PhaseChecking:
+		return "Checking the configuration of all servers"
+	case savejob.PhasePushing:
+		return "Saving to the repository"
+	case savejob.PhaseApplying:
+		return "Bringing it to the servers"
+	}
+	return "The save is running"
+}
+
+// downloadText is the progress of one download of Steam in words.
+func downloadText(d *savejob.Download) string {
+	if d == nil {
+		return ""
+	}
+	at, total := d.Done+1, d.Total
+	if at > total {
+		at = total
+	}
+	text := fmt.Sprintf("%d of %d", at, total)
+	if total == 0 {
+		text = ""
+	}
+	if name := cmp.Or(d.Title, d.Mod); name != "" {
+		if text != "" {
+			text += ": " + name
+		} else {
+			text = name
+		}
+	}
+	switch {
+	case d.Waiting && text != "":
+		return "Waiting for another Steam download, then " + text
+	case d.Waiting:
+		return "Waiting for another Steam download"
+	case text == "":
+		return ""
+	}
+	return "Downloading " + text
+}
+
+// shortCommit is a commit as the page names it.
+func shortCommit(id string) string {
+	if len(id) > 7 {
+		return id[:7]
+	}
+	return id
+}
+
+// ordinal is how many tries a save had, in words.
+func ordinal(n int) string {
+	switch n {
+	case 2:
+		return "second"
+	case 3:
+		return "third"
+	}
+	return fmt.Sprintf("%d.", n)
+}
+
+// whoText is who began a save, and since when.
+func whoText(r *http.Request, rec savejob.Record, now time.Time) string {
+	actor := rec.Actor
+	me(infoOf(r), &actor)
+	name := cmp.Or(person(actor), "Somebody")
+	if rec.Began.IsZero() {
+		return name
+	}
+	return name + ", since " + clock(rec.Began.In(now.Location()), now)
+}
+
+// alongRows are the commits that came with a save, as the page shows them.
+func alongRows(cs []site.Commit, now time.Time) []alongRow {
+	out := make([]alongRow, len(cs))
+	for i, c := range cs {
+		out[i] = alongOf(c, now)
+	}
+	return out
+}
+
+// stateOf is what the page says about a save, and nil when it says nothing about it.
+func (s *Server) stateOf(r *http.Request, b *Backend, inst string, rec api.SaveState, view api.ConfigView) *saveState {
+	now := s.now()
+	st := &saveState{Backend: b.Name, Instance: inst, ID: rec.ID, Warnings: rec.Warnings, Along: alongRows(rec.Along, now)}
+	if rec.Round > 1 {
+		st.Try = "somebody else pushed in the meantime, " + ordinal(rec.Round) + " try"
+	}
+	if !rec.Final() {
+		st.Text, st.Poll, st.Cancel = phaseText(rec.Record), true, cancelable(rec)
+		st.Who = whoText(r, rec.Record, now)
+		if !rec.Running {
+			// Nobody can tell whether it runs: it must not be declared over.
+			st.Text, st.Who, st.Cancel = "The service of this save ended without a result. dzo is looking at what came of it.", "", false
+		}
+		return st
+	}
+	switch {
+	case rec.Phase == savejob.PhaseDone:
+		if now.Sub(rec.Ended) > saveShown {
+			return nil
+		}
+		st.Text = "Saved as " + shortCommit(rec.Commit) + ", and the servers have it"
+	case rec.Phase == savejob.PhaseCancelled:
+		if now.Sub(rec.Ended) > saveShown {
+			return nil
+		}
+		st.Text = "The save was cancelled. Nothing was changed."
+	case rec.Pushed:
+		if len(view.Behind) == 0 {
+			return nil // the servers have it now
+		}
+		st.Bad = true
+		st.Text = "Saved as " + shortCommit(rec.Commit) + " in the repository, but the servers do not have it yet"
+	default:
+		if now.Sub(rec.Ended) > failShown {
+			return nil
+		}
+		st.Bad = true
+		st.Text = "The save failed. Nothing was changed."
+	}
+	st.Err = rec.Error
+	return st
+}
+
+// afterOf is what the page offers after a save that ended: the restart that a new list needs, the way back
+// to the changes that did not go through, and the other servers of the save.
+func (s *Server) afterOf(r *http.Request, b *Backend, inst string, st admin.Status, rec api.SaveState, view api.ConfigView) *afterSave {
+	after := &afterSave{}
+	if rec.Phase == savejob.PhaseDone && modsBehind(view) {
+		after.Text = "The new list counts from the next start"
+		if at := s.lineFor(r, b.Name, st).At; !at.IsZero() {
+			after.Text += ", at " + clock(at, s.now())
+		}
+		after.Text += "."
+		if st.Restart != nil && canOn(r, inst).Control {
+			after.Controls = controlsOf(b.Name, inst, *st.Restart)
+		}
+	}
+	if rec.Final() && !rec.Pushed && (rec.Phase == savejob.PhaseFailed || rec.Phase == savejob.PhaseCancelled) {
+		first := cmp.Or(instanceOfEdits(rec.Edits), inst)
+		after.Again = pageBase(b.Name, first) + "/settings?again=" + url.QueryEscape(rec.ID)
+	}
+	for _, name := range otherInstances(rec.Edits, inst) {
+		after.Others = append(after.Others, otherServer{Name: name, URL: pageBase(b.Name, name) + "/settings"})
+	}
+	return after
+}
+
+// otherInstances are the servers of a save that are not this one, in their order of appearance.
+func otherInstances(edits []configedit.Edit, instance string) []string {
+	var out []string
+	for _, e := range edits {
+		if e.Instance == instance || e.Instance == "" {
+			continue
+		}
+		if !slices.Contains(out, e.Instance) {
+			out = append(out, e.Instance)
+		}
+	}
+	return out
+}
+
+// modsBehind reports whether the list of a page has mods that the running server does not have yet.
+func modsBehind(view api.ConfigView) bool {
+	for _, m := range view.Mods {
+		if m.Running != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// behindRows reports whether the servers lack changes that are in git.
+func behindRows(view api.ConfigView) bool { return len(view.Behind) > 0 }
+
+// behindOf is the box about changes that are in git and not on the servers yet.
+func behindOf(backend, instance string, view api.ConfigView, now time.Time) *behindBox {
+	if !behindRows(view) {
+		return nil
+	}
+	n := len(view.Behind)
+	text := fmt.Sprintf("%d changes in the repository are not on the servers yet", n)
+	if n == 1 {
+		text = "1 change in the repository is not on the servers yet"
+	}
+	box := &behindBox{Backend: backend, Instance: instance, Text: text, Fetch: jsonOf(api.SaveBody{Base: view.Commit})}
+	shown := min(n, maxShown)
+	for _, c := range view.Behind[:shown] {
+		box.Rows = append(box.Rows, behindRow{Author: cmp.Or(person(c.Author), "Somebody"), Subject: c.Subject,
+			When: dayClock(c.Time, now)})
+	}
+	if n > shown {
+		box.More = n - shown
+	}
+	return box
+}
+
+// saveStatePart is GET /b/{backend}/config/save: the state of the save, as the settings page asks for it
+// while a save runs. A save that ended answers 286, which stops the asking of the page.
+func (s *Server) saveStatePart(w http.ResponseWriter, r *http.Request) {
+	b := s.backend(r.PathValue("backend"))
+	if b == nil {
+		http.NotFound(w, r)
+		return
+	}
+	if !holds(r, api.PermConfigEdit) {
+		http.Error(w, "your role cannot see the save", http.StatusForbidden)
+		return
+	}
+	rec, err := s.client(b, r).SaveState(r.Context())
+	switch {
+	case notOffered(err):
+		http.NotFound(w, r)
+		return
+	case err != nil:
+		s.saveStateCode(w, http.StatusOK, saveState{Backend: b.Name, Bad: true, Text: unread("the save", err)})
+		return
+	}
+	st := s.stateOf(r, b, "", rec, api.ConfigView{})
+	if st == nil { // nothing to say any more; no page asks without a save
+		s.saveStateCode(w, statusStopAsking, saveState{Backend: b.Name, Text: "There is no save."})
+		return
+	}
+	if !st.Poll {
+		st.Note = true
+		s.saveStateCode(w, statusStopAsking, *st)
+		return
+	}
+	s.saveStateCode(w, http.StatusOK, *st)
+}
+
+// saveStateCode renders the inside of the box of the state with a status.
+func (s *Server) saveStateCode(w http.ResponseWriter, code int, st saveState) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	if code != http.StatusOK {
+		w.WriteHeader(code)
+	}
+	if err := s.tmpl.ExecuteTemplate(w, "savestatebody", st); err != nil {
+		http.Error(w, "template error", http.StatusInternalServerError)
+	}
+}
+
+// cancelSavePost is POST /b/{backend}/config/save/cancel: it asks the save of the id to end, and answers
+// how far it is now.
+func (s *Server) cancelSavePost(w http.ResponseWriter, r *http.Request, b *Backend, c *apiclient.Client) {
+	if !holds(r, api.PermConfigEdit) {
+		http.Error(w, "your role cannot cancel a save", http.StatusForbidden)
+		return
+	}
+	// The answer of a cancel can take ten seconds to come: the state of the save says what it is, also when
+	// the request is gone by then.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), pathLimit)
+	defer cancel()
+	_, cerr := c.CancelSave(ctx, r.PostFormValue("id"))
+	rec, err := c.SaveState(r.Context())
+	if err != nil {
+		s.saveStateCode(w, http.StatusOK, saveState{Backend: b.Name, Bad: true, Text: unread("the save", err)})
+		return
+	}
+	st := s.stateOf(r, b, "", rec, api.ConfigView{})
+	if st == nil {
+		s.saveStateCode(w, http.StatusOK, saveState{Backend: b.Name, Text: "The save has ended."})
+		return
+	}
+	if cerr != nil && st.Poll {
+		st.Err = cmp.Or(cause(cerr), "the cancel did not arrive")
+	}
+	s.saveStateCode(w, http.StatusOK, *st)
 }

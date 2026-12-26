@@ -20,7 +20,10 @@
   var found = dialog && dialog.querySelector('.found');
   var tpl = document.getElementById('newmod');
   var backend = form.getAttribute('action').split('/b/')[1].split('/')[0];
+  var fetchBtn = document.querySelector('[data-fetch]'); // the save of the changes that the servers lack
+  var saveState = document.getElementById('savestate');
   var discarding = false; // a reload that the person asked for asks nothing
+  var saving = false; // a save that was sent is not a change that the page would lose: it is the commit
 
   function rows() {
     return list ? Array.prototype.slice.call(list.children) : [];
@@ -137,6 +140,12 @@
     var n = changes();
     if (bar) { bar.hidden = n === 0; }
     if (count) { count.textContent = n === 1 ? '1 change, not saved' : n + ' changes, not saved'; }
+    // A save that brings the changes of the repository would bring these changes along: it waits.
+    if (fetchBtn) {
+      fetchBtn.disabled = n > 0;
+      var brings = fetchBtn.parentNode.querySelector('[data-brings]');
+      if (brings) { brings.hidden = n === 0; }
+    }
   }
 
   // ---- the rows ----
@@ -238,7 +247,7 @@
   }
 
   window.addEventListener('beforeunload', function (e) {
-    if (discarding || changes() === 0) { return; }
+    if (discarding || saving || changes() === 0) { return; }
     e.preventDefault();
     e.returnValue = '';
   });
@@ -342,6 +351,22 @@
     e.preventDefault();
   });
 
+  // ---- the state of a save ----
+
+  // A save that ended brings no timer any more. When nothing on the page is unsaved, the page loads itself
+  // again, which is where the new list is; with unsaved changes it stays and says what to do.
+  document.addEventListener('htmx:afterSwap', function (e) {
+    if (!saveState || e.detail.target !== saveState) { return; }
+    var end = saveState.querySelector('[data-save-end]');
+    if (!end) { return; }
+    if (changes() === 0) {
+      discarding = true;
+      window.location.reload();
+      return;
+    }
+    end.hidden = false;
+  });
+
   // ---- the review of the changes ----
 
   // The dialog of a review is filled by htmx, as the form of a restart is: the page behind it keeps the edits,
@@ -367,8 +392,15 @@
 
     review.addEventListener('close', function () {
       review.textContent = '';
+      saving = false;
       var back = asked && asked.isConnected && !asked.disabled ? asked : ask;
       if (back && back.isConnected && !back.disabled) { back.focus({preventScroll: true}); }
+    });
+
+    // A link of a review leads to a page of its own, and the text beside it says what that costs: the page
+    // that it loads asks nothing more.
+    review.addEventListener('click', function (e) {
+      if (e.target.closest && e.target.closest('a[href]')) { discarding = true; }
     });
 
     // The name of a row in an answer leads to it: the dialog closes and the row has the focus.
@@ -390,10 +422,18 @@
   }
 
   // A save that began loads the page that the form came from, which says what came of it. Nothing is lost
-  // there, so nothing asks before the page goes.
+  // there, so nothing asks before the page goes. A save that was refused is not that: the dialog with its
+  // reason stays, and the changes with it, so a leave asks again.
+  function aSave(e) {
+    var el = e.detail.elt; // the form, or the button that sent it; not the boxes that ask for a review
+    if (!el || !el.closest || !el.closest('.rvform')) { return false; }
+    return el.tagName === 'FORM' || el.type === 'submit';
+  }
+  document.addEventListener('htmx:beforeRequest', function (e) {
+    if (aSave(e)) { saving = true; }
+  });
   document.addEventListener('htmx:afterRequest', function (e) {
-    var xhr = e.detail.xhr;
-    if (xhr && xhr.getResponseHeader && xhr.getResponseHeader('HX-Redirect')) { discarding = true; }
+    if (aSave(e) && !e.detail.successful) { saving = false; }
   });
 
   // An answer that is an error reaches neither the dialog nor the page: say it where the person looks.
