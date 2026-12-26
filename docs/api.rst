@@ -932,7 +932,11 @@ The errors of these routes have ``{"error"}`` and, when it is known, the field o
      - another save runs, or this one is beyond its push: the record says which, and who began it
    * - ``502``, ``503``
      - none
-     - the remote, Steam or systemd did not answer. Nothing was started
+     - the remote, Steam or the last save did not answer. Nothing was started
+   * - ``503``
+     - none
+     - systemd did not say whether the save runs, and it may run: ``GET /config/save`` says what its record holds,
+       and ``dzo serve`` settles it
    * - ``500``
      - none
      - anything else. The text is general, and the error is in ``journalctl --user -u dzo-serve``
