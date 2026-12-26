@@ -355,7 +355,8 @@ func clean(s string) string {
 // DiffLine is one line of a review: Op "-" for a line that the change takes away,
 // "+" for one that it writes.
 type DiffLine struct {
-	Op, Text string
+	Op   string `json:"op"`
+	Text string `json:"text"`
 }
 
 // maxDiffCells bounds the table of the line comparison: the files of a site are a few

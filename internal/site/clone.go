@@ -34,11 +34,11 @@ const (
 
 // Commit is one commit of the repository, as the web interface shows it.
 type Commit struct {
-	ID      string
-	Author  string // the name only, without the address
-	Subject string
-	Time    time.Time
-	Files   []string // against the first parent
+	ID      string    `json:"id"`
+	Author  string    `json:"author"` // the name only, without the address
+	Subject string    `json:"subject"`
+	Time    time.Time `json:"time,omitzero"`
+	Files   []string  `json:"files,omitempty"` // against the first parent
 }
 
 // ErrMoved is returned by PushCommit when the branch has commits that this clone
