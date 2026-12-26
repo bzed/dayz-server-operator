@@ -137,10 +137,7 @@ func TestValidate(t *testing.T) {
 	}))
 }
 
-// TestAValueThatCannotWin pins G7: a server cannot set 0, false or "" against a
-// site default that is set, because that counts as "not set" and the default wins.
-
-// TestAValueThatCannotWin pins G7: a server cannot set 0, false or "" against a
+// TestAValueThatCannotWin pins that a server cannot set 0, false or "" against a
 // site default that is set, because that counts as "not set" and the default wins.
 func TestAValueThatCannotWin(t *testing.T) {
 	t.Parallel()
@@ -220,15 +217,13 @@ func TestAValueThatCannotWin(t *testing.T) {
 
 // TestCountdownAcrossValues pins the check across values: a countdown that an edit
 // of this file changed has to hold minutes >= lock >= kick >= 0.
-
-// TestCountdownAcrossValues pins the check across values: a countdown that an edit
-// of this file changed has to hold minutes >= lock >= kick >= 0.
 func TestCountdownAcrossValues(t *testing.T) {
 	t.Parallel()
 
 	siteFile := "defaults:\n  updates:\n    restart_announce:\n      minutes: 30\n      lock: 5\n"
 	for _, c := range []struct {
 		name    string
+		server  string // the file of the server, the one below for ""
 		edits   []Edit
 		wantErr string
 	}{{
@@ -254,11 +249,20 @@ func TestCountdownAcrossValues(t *testing.T) {
 		edits: []Edit{
 			{Instance: "a", Action: Set, Setting: "updates.policy", Value: []byte(`"notify"`)},
 		},
+	}, {
+		name:   "an own 0 counts as not set, so the default lock counts",
+		server: "updates:\n  restart_announce:\n    lock: 0\n    kick: 3\n",
+		edits: []Edit{
+			{Instance: "a", Action: Set, Setting: "updates.restart_announce.kick", Value: []byte(`5`)},
+		},
 	}} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 
-			server := "updates:\n  restart_announce:\n    kick: 3\n"
+			server := c.server
+			if server == "" {
+				server = "updates:\n  restart_announce:\n    kick: 3\n"
+			}
 			out, err := editFileOf(t, siteFile, serverPath, server, c.edits)
 			if c.wantErr != "" {
 				require.Error(t, err)

@@ -22,8 +22,13 @@ type Wanted struct {
 	Add  *Edit
 }
 
-// maxMessage is how long a proposed commit message may be.
-const maxMessage = 200
+// maxMessage is how long a proposed commit message may be, and maxPart how long one
+// value or one name in it may be: a longer one would take the room of the other
+// changes.
+const (
+	maxMessage = 200
+	maxPart    = 80
+)
 
 // Plan is the edits that make the wanted list out of the list was, in the smallest
 // number of moves: the rows that are still in their old order keep their place, and
@@ -91,6 +96,11 @@ func Plan(instance string, was []Entry, want []Wanted) []Edit {
 		cur = slices.Insert(cur, at, Entry{Ref: ref, On: true, Note: title(w.Add.Title)})
 		row = slices.Insert(row, at, k)
 		renumber(cur)
+		if !w.On {
+			// mod_add writes an entry that is on: the row goes off behind it.
+			edits = append(edits, Edit{Instance: instance, Action: ModOff, Mod: ref.Key(), N: cur[at].N})
+			cur[at].On = false
+		}
 	}
 
 	// The rows outside the longest run that is still in order move into their place.
@@ -268,13 +278,13 @@ func phraseOf(e Edit, title func(instance, mod string) string) string {
 		if !ok {
 			return "set " + e.Setting
 		}
-		return "set " + name + " to " + messageValue(f, e.Value)
+		return "set " + name + " to " + cut(messageValue(f, e.Value), maxPart)
 	}
 	name := title(e.Instance, e.Mod)
 	if name == "" {
 		name = e.Mod
 	}
-	name = clean(name)
+	name = cut(clean(name), maxPart)
 	switch e.Action {
 	case ModAdd:
 		return "add " + name
@@ -319,6 +329,16 @@ func messageValue(f Field, raw json.RawMessage) string {
 		return durationText(d)
 	}
 	return fmt.Sprintf("%v", v)
+}
+
+// cut keeps a value or a name that a commit message shows short enough: the first
+// max-1 characters and an ellipsis.
+func cut(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max-1]) + "…"
 }
 
 // clean drops what a commit message cannot show, so that it stays one line.

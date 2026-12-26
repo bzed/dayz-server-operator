@@ -11,16 +11,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// instanceOf is the path of the server "a" of the tests.
+// serverPath is the file of the server "a" of the tests.
 var serverPath = serverPathOf("a")
 
 // serverPathOf is the path of a server's file below the site.
-
-// serverPathOf is the path of a server's file below the site.
 func serverPathOf(name string) string { return "instances/" + name + "/instance.yaml" }
-
-// settingsFile is an instance file in the owner's style: the update rules with quiet
-// hours on and off, and the schedule.
 
 // settingsFile is an instance file in the owner's style: the update rules with quiet
 // hours on and off, and the schedule.
@@ -38,10 +33,6 @@ restarts:
   announce:
     minutes: 5
 `
-
-// editFileOf runs ApplyAll for one file of the site and returns that file after the
-// edits; site is the content of site.yaml, which is where a server's defaults come
-// from.
 
 // editFileOf runs ApplyAll for one file of the site and returns that file after the
 // edits; site is the content of site.yaml, which is where a server's defaults come
@@ -206,6 +197,31 @@ func TestSet(t *testing.T) {
 		setting: "updates.quiet_hours",
 		value:   `["20:00-23:00"]`,
 		want:    "updates:\n  quiet_hours: [\"20:00-23:00\"]\n  policy: auto\n",
+	}, {
+		name:    "a flow list over several lines becomes one line",
+		in:      "updates:\n  quiet_hours: [\"18:00-20:00\",\n    \"21:00-22:00\"]\n",
+		setting: "updates.quiet_hours",
+		value:   `["04:00-05:00"]`,
+		want:    "updates:\n  quiet_hours: [\"04:00-05:00\"]\n",
+	}, {
+		name:    "a flow list over several lines is reset with all of its lines",
+		in:      "name: a\nupdates:\n  quiet_hours: [\"18:00-20:00\",\n    \"21:00-22:00\"]\n",
+		setting: "updates.quiet_hours",
+		action:  Reset,
+		want:    "name: a\n",
+	}, {
+		name:    "a comment inside a flow list over several lines is refused",
+		in:      "updates:\n  quiet_hours: [\"18:00-20:00\",\n    # note\n    \"21:00-22:00\"]\n",
+		setting: "updates.quiet_hours",
+		value:   `["04:00-05:00"]`,
+		wantErr: "comment",
+		unsafe:  true,
+	}, {
+		name:    "reset in a mapping in one line inside a mapping in one line keeps the outer one",
+		in:      "restarts: {schedule: [\"00:30\"], announce: {text: \"x\"}}\n",
+		setting: "restarts.announce.text",
+		action:  Reset,
+		want:    "restarts: {schedule: [\"00:30\"], announce: {}}\n",
 	}, {
 		name:    "reset deletes the line of the setting",
 		in:      "updates:\n  policy: auto\n  window: [\"02:00-04:00\"]\n",
@@ -392,6 +408,7 @@ func TestQuietHours(t *testing.T) {
 		wantErr string
 		gone    bool
 		field   bool
+		unsafe  bool
 	}{{
 		name:   "off comments the line out where it is",
 		in:     own,
@@ -432,6 +449,24 @@ func TestQuietHours(t *testing.T) {
 		wantErr: "set already",
 		field:   true,
 	}, {
+		name:   "off of a server that inherits the quiet hours writes quiet_hours: []",
+		in:     "updates:\n  policy: auto\n",
+		site:   siteQuiet,
+		action: QuietOff,
+		want:   "updates:\n  policy: auto\n  quiet_hours: []\n",
+	}, {
+		name:   "off of a server whose own quiet hours are off already changes nothing",
+		in:     "updates:\n  policy: auto\n  quiet_hours: []\n",
+		site:   siteQuiet,
+		action: QuietOff,
+		want:   "updates:\n  policy: auto\n  quiet_hours: []\n",
+	}, {
+		name:    "off of quiet hours over several lines is refused with its reason",
+		in:      "updates:\n  quiet_hours: [\"18:00-20:00\",\n    \"21:00-22:00\"]\n",
+		action:  QuietOff,
+		wantErr: "lines",
+		unsafe:  true,
+	}, {
 		name:    "off without an active line is gone",
 		in:      "updates:\n  policy: auto\n",
 		action:  QuietOff,
@@ -466,11 +501,14 @@ func TestQuietHours(t *testing.T) {
 				require.Empty(t, out)
 				var goneErr *GoneError
 				var fieldErr *FieldError
+				var unsafeErr *UnsafeError
 				switch {
 				case c.gone:
 					require.ErrorAs(t, err, &goneErr)
 				case c.field:
 					require.ErrorAs(t, err, &fieldErr)
+				case c.unsafe:
+					require.ErrorAs(t, err, &unsafeErr)
 				}
 				return
 			}
@@ -480,8 +518,68 @@ func TestQuietHours(t *testing.T) {
 	}
 }
 
-// TestQuietHoursOfTheSameSave pins that a server's quiet hours are switched off
-// against the defaults that this save leaves, not the ones of the file on disk.
+// TestQuietHoursInEveryOrder pins the edits quiet_off, set and quiet_on in any
+// order: a commented-out line that an older edit left stays where it is, and the
+// line that an edit switches off goes below it.
+func TestQuietHoursInEveryOrder(t *testing.T) {
+	t.Parallel()
+
+	siteQuiet := "defaults:\n  updates:\n    quiet_hours: [\"18:00-24:00\"]\n"
+	for _, c := range []struct {
+		name string
+		in   string
+		site string
+		// edits of the server "a"; the values are the JSON of the new value
+		set   []string
+		edits []Edit
+		want  string
+	}{{
+		name: "off, set, off and on keep the older line and take the newer one back",
+		in:   "updates:\n  policy: auto\n  quiet_hours: [\"15:00-16:00\"]\n",
+		site: siteQuiet,
+		edits: []Edit{
+			{Action: QuietOff},
+			{Action: Set, Setting: "updates.quiet_hours", Value: []byte(`["16:00-17:00"]`)},
+			{Action: QuietOff},
+			{Action: QuietOn},
+		},
+		want: "updates:\n  policy: auto\n  #quiet_hours: [\"15:00-16:00\"]\n  quiet_hours: [\"16:00-17:00\"]\n",
+	}, {
+		name: "off puts the line below a commented-out line that stands below the key",
+		in:   "updates:\n  policy: auto\n  quiet_hours: [\"18:00-20:00\"]\nx: 1\n",
+		edits: []Edit{
+			{Action: QuietOff},
+			{Action: Set, Setting: "updates.quiet_hours", Value: []byte(`["21:00-22:00"]`)},
+			{Action: QuietOff},
+		},
+		want: "updates:\n  policy: auto\n  #quiet_hours: [\"18:00-20:00\"]\n  #quiet_hours: [\"21:00-22:00\"]\nx: 1\n",
+	}, {
+		name: "off twice in a row with the defaults' quiet hours: one line for it",
+		in:   "updates:\n  policy: auto\n  quiet_hours: [\"18:00-20:00\"]\n",
+		site: siteQuiet,
+		edits: []Edit{
+			{Action: QuietOff},
+			{Action: Set, Setting: "updates.quiet_hours", Value: []byte(`["21:00-22:00"]`)},
+			{Action: QuietOff},
+			{Action: QuietOn},
+			{Action: QuietOff},
+		},
+		want: "updates:\n  policy: auto\n  #quiet_hours: [\"18:00-20:00\"]\n  #quiet_hours: [\"21:00-22:00\"]\n  quiet_hours: []\n",
+	}} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			edits := make([]Edit, len(c.edits))
+			for i, e := range c.edits {
+				e.Instance = "a"
+				edits[i] = e
+			}
+			out, err := editFileOf(t, c.site, serverPath, c.in, edits)
+			require.NoError(t, err)
+			require.Equal(t, c.want, out)
+		})
+	}
+}
 
 // TestQuietHoursOfTheSameSave pins that a server's quiet hours are switched off
 // against the defaults that this save leaves, not the ones of the file on disk.
@@ -508,7 +606,3 @@ func TestQuietHoursOfTheSameSave(t *testing.T) {
 	require.Equal(t, "updates:\n  #quiet_hours: [\"15:00-24:00\"]\n  quiet_hours: []\n",
 		string(out[serverPath]))
 }
-
-// TestTheNetRefusesAWrongFile pins the net below an edit: a result that changes
-// another setting, moves another line or does not hold the value that the edit wants
-// is refused, whatever the lines of the edit say.

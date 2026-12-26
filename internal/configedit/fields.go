@@ -364,6 +364,10 @@ func quote(s string) string {
 
 // durationText writes a duration the way the files write it: 1h30m, 12h, 15m, 30s.
 func durationText(d time.Duration) string {
+	if d < 0 {
+		// site reads a negative duration too: -5m is five minutes before now.
+		return "-" + durationText(-d)
+	}
 	if d == 0 {
 		return "0s"
 	}
@@ -398,7 +402,7 @@ func ownJSON(kind Kind, v any) json.RawMessage {
 }
 
 // isZeroValue says whether a value counts as "not set" in the file: site fills a
-// zero value of a server from the site defaults (G7). restart_minute and the lists
+// zero value of a server from the site defaults. restart_minute and the lists
 // are the exceptions that fillZero does not read as "not set".
 func isZeroValue(f Field, v any) bool {
 	switch f.Kind {

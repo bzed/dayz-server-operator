@@ -99,6 +99,15 @@ func readSite(read func(path string) ([]byte, error)) ([]byte, error) {
 	return nil, err
 }
 
+// readOf is the reader for one file of the site: readSite for site.yaml, which a site
+// may not have, and readFile for the file of a server.
+func readOf(path string) func(func(string) ([]byte, error), string) ([]byte, error) {
+	if path == sitePath {
+		return func(read func(string) ([]byte, error), _ string) ([]byte, error) { return readSite(read) }
+	}
+	return readFile
+}
+
 // withPath names the file in an error that the editor raised without one.
 func withPath(err error, path string) error {
 	var unsafeErr *UnsafeError
@@ -233,18 +242,21 @@ func checkCountdowns(edits []Edit, idx []int, file []byte, instance bool, def ma
 }
 
 // effectiveMinutes is the value of a countdown setting that counts: its own value,
-// else the one of the site defaults, else 0.
+// else the one of the site defaults, else 0. An own 0 counts as "not set", as it does
+// for site, so the default wins.
 func effectiveMinutes(path string, own, def map[string]Value) int {
-	raw := own[path].Own
-	if len(raw) == 0 {
-		raw = def[path].Own
+	if n := minutesOf(own[path].Own); n != 0 {
+		return n
 	}
-	if len(raw) == 0 {
-		return 0
-	}
+	return minutesOf(def[path].Own)
+}
+
+// minutesOf is the value of a countdown setting in a file, 0 for a setting that the
+// file does not hold.
+func minutesOf(raw json.RawMessage) int {
 	var n int
-	if err := json.Unmarshal(raw, &n); err != nil {
-		return 0
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &n)
 	}
 	return n
 }
@@ -257,11 +269,12 @@ func Conflicts(base, now func(path string) ([]byte, error), edits []Edit) ([]Edi
 	}
 	var same = map[int]bool{}
 	for _, g := range group(edits) {
-		before, err := readFile(base, g.path)
+		read := readOf(g.path)
+		before, err := read(base, g.path)
 		if err != nil {
 			return nil, err
 		}
-		after, err := readFile(now, g.path)
+		after, err := read(now, g.path)
 		if err != nil {
 			var missing *MissingError
 			if !errors.As(err, &missing) {

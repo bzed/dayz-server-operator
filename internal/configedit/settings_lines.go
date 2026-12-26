@@ -26,15 +26,23 @@ func (d *doc) setValue(full []string, text string) ([]line, error) {
 	case s.parent.Style&yaml.FlowStyle != 0:
 		start := s.value.Column - 1
 		ls[ln].text = putValue(ls[ln].text, start, valueEnd(ls[ln].text, s.value.Column, true), text)
-	case s.value.Kind == yaml.SequenceNode && s.value.Style&yaml.FlowStyle == 0:
-		// A list in block style becomes one line, with the comment of its key line.
+	case lastLine(s.value) != s.key.Line:
+		// A list that the file writes over several lines, in block style or in a flow
+		// list that it wraps, becomes one line on the line of its key. The comment of
+		// the key line stays; a comment of the list itself is not one to carry.
 		for k := ln + 1; k < lastLine(s.value); k++ {
 			if isComment(ls[k].text) {
 				return nil, unsafe("the list has a comment in it")
 			}
 		}
-		at := emptyValueAt(ls[ln].text)
-		ls[ln].text = putValue(ls[ln].text, at, at, text)
+		end := emptyValueAt(ls[ln].text)
+		start := end
+		if s.value.Line == s.key.Line {
+			// A flow list that the file wraps starts on the key line: the rest of it is
+			// on the lines below.
+			start = s.value.Column - 1
+		}
+		ls[ln].text = putValue(ls[ln].text, start, end, text)
 		ls = slices.Delete(ls, ln+1, lastLine(s.value))
 	default:
 		start := s.value.Column - 1
@@ -45,9 +53,6 @@ func (d *doc) setValue(full []string, text string) ([]line, error) {
 	}
 	return ls, nil
 }
-
-// addValue puts a setting into the file: into the block of its deepest parent, or
-// as a new chain of keys where nothing of it is there yet.
 
 // addValue puts a setting into the file: into the block of its deepest parent, or
 // as a new chain of keys where nothing of it is there yet.
@@ -79,8 +84,6 @@ func (d *doc) addValue(full []string, text string) ([]line, error) {
 }
 
 // addToFlow puts one key into a mapping that the file writes in one line.
-
-// addToFlow puts one key into a mapping that the file writes in one line.
 func (d *doc) addToFlow(s step, name, text string) ([]line, error) {
 	ln := s.key.Line - 1
 	ls := slices.Clone(d.lines)
@@ -99,15 +102,10 @@ func (d *doc) addToFlow(s step, name, text string) ([]line, error) {
 }
 
 // insertChain writes a chain of new keys below a block, one key per line.
-
-// insertChain writes a chain of new keys below a block, one key per line.
 func (d *doc) insertChain(at, indent int, names []string, text string) ([]line, error) {
 	ls := slices.Clone(d.lines)
 	return slices.Insert(ls, at, chainLines(names, text, indent, d.eol())...), nil
 }
-
-// appendChain puts a new block at the end of the file, behind a blank line where
-// the file needs one.
 
 // appendChain puts a new block at the end of the file, behind a blank line where
 // the file needs one.
@@ -123,9 +121,6 @@ func (d *doc) appendChain(names []string, text string) ([]line, error) {
 
 // chainLines is a new chain of keys, indented by two spaces per level, the last one
 // with the value.
-
-// chainLines is a new chain of keys, indented by two spaces per level, the last one
-// with the value.
 func chainLines(names []string, text string, indent int, eol string) []line {
 	out := make([]line, len(names))
 	for i, name := range names {
@@ -138,9 +133,6 @@ func chainLines(names []string, text string, indent int, eol string) []line {
 	}
 	return out
 }
-
-// resetValue deletes the lines of a setting, and of every parent key that nothing
-// but blank lines is left below.
 
 // resetValue deletes the lines of a setting, and of every parent key that nothing
 // but blank lines is left below.
@@ -161,6 +153,11 @@ func (d *doc) resetValue(full []string) ([]line, error) {
 			return ls, nil
 		}
 		if from < 0 {
+			return ls, nil
+		}
+		if c[from].parent.Style&yaml.FlowStyle != 0 {
+			// The line of the parent is a mapping inside a mapping in one line: the
+			// line stays with its {} and the keys around it.
 			return ls, nil
 		}
 		if c[from].key.LineComment != "" || c[from].value.LineComment != "" {
@@ -199,9 +196,6 @@ func (d *doc) resetValue(full []string) ([]line, error) {
 
 // anyLeft says whether the block below the key of c[i] holds a line that stays: a
 // key or a comment.
-
-// anyLeft says whether the block below the key of c[i] holds a line that stays: a
-// key or a comment.
 func (d *doc) anyLeft(c []step, i int, del []bool, ls []line) bool {
 	for k := c[i].key.Line; k < d.end(c, i) && k < len(ls); k++ {
 		if del[k] || blank(ls[k].text) {
@@ -211,9 +205,6 @@ func (d *doc) anyLeft(c []step, i int, del []bool, ls []line) bool {
 	}
 	return false
 }
-
-// removeFromFlow takes a key out of a mapping that the file writes in one line, and
-// says whether no key is left in it.
 
 // removeFromFlow takes a key out of a mapping that the file writes in one line, and
 // says whether no key is left in it.
@@ -243,34 +234,47 @@ func (d *doc) removeFromFlow(ls []line, s step) ([]line, bool) {
 	return ls, empty
 }
 
-// quietOff comments the line of the quiet hours out where it is. A server that the
-// defaults give quiet hours gets quiet_hours: [] below it, because without that line
-// the default would count.
-
-// quietOff comments the line of the quiet hours out where it is. A server that the
-// defaults give quiet hours gets quiet_hours: [] below it, because without that line
-// the default would count.
-func (d *doc) quietOff(instance bool, def map[string]Value) ([]line, error) {
+// quietOff comments the line of the quiet hours out. It goes below the commented-out
+// lines that an older edit left, so that quiet_on takes the newest one back. A server
+// that the defaults give quiet hours says with quiet_hours: [] that it keeps none,
+// because without that line the default would count. quietOff says whether it
+// commented a line out.
+func (d *doc) quietOff(instance bool, def map[string]Value) ([]line, bool, error) {
 	full := append(basePath(instance), "updates", "quiet_hours")
+	needEmpty := instance && quietHoursSet(def)
 	s, ok := d.at(full)
 	if !ok {
-		return nil, &GoneError{Setting: quietHours}
+		if !needEmpty {
+			return nil, false, &GoneError{Setting: quietHours}
+		}
+		ls, err := d.addValue(full, "[]")
+		return ls, false, err
 	}
-	if s.value.Kind == yaml.SequenceNode && s.value.Style&yaml.FlowStyle == 0 {
-		return nil, unsafe("quiet_hours is a list in block style, and a # in front of its key line does not switch it off")
+	if instance && isEmptyList(s.value) {
+		return slices.Clone(d.lines), false, nil // the server keeps no quiet hours already
+	}
+	if lastLine(s.value) != s.key.Line {
+		return nil, false, unsafe("quiet_hours goes over several lines, and a # in front of its key line does not switch them all off")
 	}
 	ls := slices.Clone(d.lines)
 	ln := s.key.Line - 1
 	indent := indentOf(ls[ln].text)
 	ls[ln].text = ls[ln].text[:indent] + "#" + ls[ln].text[indent:]
-	if instance && quietHoursSet(def) {
+	_, offs, err := d.offQuietHours(instance)
+	if err != nil {
+		return nil, false, err
+	}
+	if last := len(offs) - 1; last >= 0 && offs[last] > ln {
+		moved := ls[ln]
+		ls = slices.Delete(ls, ln, ln+1)
+		ls = slices.Insert(ls, offs[last], moved)
+		ln = offs[last]
+	}
+	if needEmpty {
 		ls = slices.Insert(ls, ln+1, line{text: strings.Repeat(" ", indent) + "quiet_hours: []", eol: d.eol()})
 	}
-	return ls, nil
+	return ls, true, nil
 }
-
-// quietOn takes the quiet hours line back in and removes the quiet_hours: [] that a
-// switched-off server keeps.
 
 // quietOn takes the quiet hours line back in and removes the quiet_hours: [] that a
 // switched-off server keeps.
@@ -297,8 +301,6 @@ func (d *doc) quietOn(instance bool, at, idx int) ([]line, error) {
 	ls[at].text = strings.Repeat(" ", indent) + strings.TrimLeft(body, " ")
 	return ls, nil
 }
-
-// isEmptyList says whether a value is a list without entries, or nothing at all.
 
 // valueEnd is the index just behind the value that starts at col (1-based). In a
 // flow mapping the value ends at the comma or the brace that follows it.
@@ -329,8 +331,6 @@ func valueEnd(text string, col int, inFlow bool) int {
 }
 
 // quotedEnd is the index just behind the quoted scalar that starts at i.
-
-// quotedEnd is the index just behind the quoted scalar that starts at i.
 func quotedEnd(text string, i int) int {
 	q := text[i]
 	for j := i + 1; j < len(text); j++ {
@@ -349,8 +349,6 @@ func quotedEnd(text string, i int) int {
 	}
 	return len(text)
 }
-
-// flowEnd is the index just behind the flow value that starts at i.
 
 // flowEnd is the index just behind the flow value that starts at i.
 func flowEnd(text string, i int) int {
@@ -373,18 +371,12 @@ func flowEnd(text string, i int) int {
 
 // putValue puts a value where start:end is, with a space behind the colon of a key
 // that held none.
-
-// putValue puts a value where start:end is, with a space behind the colon of a key
-// that held none.
 func putValue(text string, start, end int, v string) string {
 	if start == end && (start == 0 || text[start-1] == ':') {
 		v = " " + v
 	}
 	return text[:start] + v + text[end:]
 }
-
-// emptyValueAt is where a value goes on a key line that has none: behind the colon,
-// with the spaces and the comment of the line where they are.
 
 // emptyValueAt is where a value goes on a key line that has none: behind the colon,
 // with the spaces and the comment of the line where they are.

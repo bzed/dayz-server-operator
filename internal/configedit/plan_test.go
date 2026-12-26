@@ -54,7 +54,7 @@ func wantEntries(was []Entry, want []Wanted) []Entry {
 				ref = site.ModRef{ID: id, Server: w.Add.Server}
 			}
 		}
-		out = append(out, Entry{Ref: ref, On: true, Note: notePlain(w.Add.Title)})
+		out = append(out, Entry{Ref: ref, On: w.On, Note: notePlain(w.Add.Title)})
 	}
 	renumberPlain(out)
 	return out
@@ -127,13 +127,30 @@ func TestPlan(t *testing.T) {
 
 		want := []Wanted{
 			{From: 0, On: true},
-			{From: -1, Add: &Edit{Mod: "9", Title: "Nine"}},
+			{From: -1, On: true, Add: &Edit{Mod: "9", Title: "Nine"}},
 			{From: 2, On: true},
 			{From: 1, On: false},
 		}
 		edits := Plan("a", was, want)
 		require.Contains(t, actionsOf(edits), ModAdd)
 		require.Contains(t, actionsOf(edits), ModMove)
+
+		out, err := EditMods([]byte(listOf(was)), edits)
+		require.NoError(t, err)
+		require.Equal(t, listOf(wantEntries(was, want)), string(out))
+	})
+
+	t.Run("an added row that is off is added and switched off", func(t *testing.T) {
+		t.Parallel()
+
+		want := []Wanted{
+			{From: 0, On: true},
+			{From: 1, On: false},
+			{From: 2, On: true},
+			{From: -1, On: false, Add: &Edit{Mod: "9", Title: "Nine"}},
+		}
+		edits := Plan("a", was, want)
+		require.Equal(t, []Action{ModAdd, ModOff}, actionsOf(edits))
 
 		out, err := EditMods([]byte(listOf(was)), edits)
 		require.NoError(t, err)
@@ -218,6 +235,7 @@ func randomWant(r *rand.Rand, was []Entry) []Wanted {
 	next := 100
 	for k := r.IntN(3); k > 0; k-- {
 		var add *Edit
+		state := r.IntN(3) != 0
 		if key := "dzo-admin"; r.IntN(4) == 0 && !on[key] {
 			add = &Edit{Mod: key, Local: true, Server: true, Title: "Admin"}
 			on[key] = true
@@ -230,7 +248,7 @@ func randomWant(r *rand.Rand, was []Entry) []Wanted {
 		at := r.IntN(len(out) + 1)
 		out = append(out, Wanted{})
 		copy(out[at+1:], out[at:])
-		out[at] = Wanted{From: -1, On: true, Add: add}
+		out[at] = Wanted{From: -1, On: state, Add: add}
 	}
 	return out
 }
@@ -278,6 +296,20 @@ func TestMessage(t *testing.T) {
 			{Instance: "a", Action: Set, Setting: "updates.apply_with_scheduled_restart", Value: []byte(`true`)},
 		}, title))
 
+	// A long value and a long name are cut, so that one change still says what it is.
+	longText := strings.Repeat("x", 400)
+	got := Message([]Edit{
+		{Instance: "a", Action: Set, Setting: "updates.restart_announce.text", Value: []byte(`"` + longText + `"`)},
+	}, title)
+	require.Equal(t, "a: set update restart announcement text to "+strings.Repeat("x", 79)+"…", got)
+	require.NotContains(t, got, "more change")
+
+	longName := strings.Repeat("y", 120)
+	got = Message([]Edit{{Instance: "a", Action: ModOff, Mod: "m"}},
+		func(instance, mod string) string { return longName })
+	require.Equal(t, "a: switch off "+strings.Repeat("y", 79)+"…", got)
+	require.NotContains(t, got, "more change")
+
 	// One line, at most 200 characters, the rest counted.
 	long := strings.Repeat("x", 80)
 	edits := []Edit{
@@ -287,7 +319,7 @@ func TestMessage(t *testing.T) {
 		{Instance: "d", Action: ModOff, Mod: "m4"},
 	}
 	longTitle := func(instance, mod string) string { return long }
-	got := Message(edits, longTitle)
+	got = Message(edits, longTitle)
 	require.LessOrEqual(t, len(got), 200)
 	require.Equal(t, "a: switch off "+long+" … and 3 more changes", got)
 	require.NotContains(t, got, "\n")

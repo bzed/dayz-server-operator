@@ -250,6 +250,22 @@ func TestConflicts(t *testing.T) {
 		require.Empty(t, got)
 	})
 
+	t.Run("a site without site.yaml is no missing file", func(t *testing.T) {
+		t.Parallel()
+
+		edited := []Edit{{Action: Set, Setting: "updates.policy", Value: []byte(`"notify"`)}}
+		bare := map[string]string{serverPath: modsFile, "instances/b/instance.yaml": "name: b\n"}
+		got, err := Conflicts(read(bare), read(bare), edited)
+		require.NoError(t, err)
+		require.Empty(t, got)
+
+		now := map[string]string{serverPath: modsFile, "instances/b/instance.yaml": "name: b\n",
+			sitePath: "defaults:\n  updates:\n    policy: notify\n"}
+		got, err = Conflicts(read(bare), read(now), edited)
+		require.NoError(t, err)
+		require.Equal(t, edited, got)
+	})
+
 	t.Run("the edited setting of the defaults changed is one", func(t *testing.T) {
 		t.Parallel()
 

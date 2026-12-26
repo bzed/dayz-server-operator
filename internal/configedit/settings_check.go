@@ -42,9 +42,6 @@ func checkSetting(old, next []byte, instance bool, path []string, want Value) er
 
 // prune takes the value at path out of a parsed document and drops the mappings
 // that nothing else is left in, so that the check can compare what is around it.
-
-// prune takes the value at path out of a parsed document and drops the mappings
-// that nothing else is left in, so that the check can compare what is around it.
 func prune(v any, path []string) any {
 	if len(path) == 0 {
 		return v
@@ -74,8 +71,6 @@ func prune(v any, path []string) any {
 }
 
 // emptyValue says whether a parsed value holds nothing.
-
-// emptyValue says whether a parsed value holds nothing.
 func emptyValue(v any) bool {
 	switch t := v.(type) {
 	case nil:
@@ -87,10 +82,6 @@ func emptyValue(v any) bool {
 	}
 	return false
 }
-
-// sameOtherSettingLines requires every line that does not belong to the setting to
-// be the same, in the same order. A line belongs to it when it is a line of its key,
-// of a parent key that the edit adds or removes, or a commented-out line of it.
 
 // sameOtherSettingLines requires every line that does not belong to the setting to
 // be the same, in the same order. A line belongs to it when it is a line of its key,
@@ -116,8 +107,6 @@ func sameOtherSettingLines(old, next []byte, instance bool, full []string) error
 }
 
 // linesLeft is the text of every line that is not one of touched.
-
-// linesLeft is the text of every line that is not one of touched.
 func linesLeft(d *doc, touched map[int]bool) []string {
 	out := make([]string, 0, len(d.lines))
 	for k, l := range d.lines {
@@ -134,9 +123,6 @@ func linesLeft(d *doc, touched map[int]bool) []string {
 	}
 	return out
 }
-
-// touched is the lines that belong to the setting at path: its key and value, the
-// parent keys that the other file does not have, and the commented-out lines of it.
 
 // touched is the lines that belong to the setting at path: its key and value, the
 // parent keys that the other file does not have, and the commented-out lines of it.
@@ -181,11 +167,6 @@ func (d *doc) touched(path []string, other *doc) map[int]bool {
 }
 
 // endsBlankLines says whether a file ends with a line that holds nothing.
-
-// endsBlankLines says whether a file ends with a line that holds nothing.
 func endsBlankLines(ls []line) bool {
 	return len(ls) == 0 || blank(ls[len(ls)-1].text)
 }
-
-// valueEnd is the index just behind the value that starts at col (1-based). In a
-// flow mapping the value ends at the comma or the brace that follows it.

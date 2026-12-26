@@ -16,6 +16,7 @@ import (
 	"unicode"
 
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 
 	"github.com/bzed/dayz-server-operator/internal/site"
 )
@@ -386,6 +387,60 @@ func fuzzSettings(t *testing.T, file []byte, seed uint64) {
 		}
 		require.Equal(t, string(next), string(same), "the second run of the same edits")
 	}
+
+	fuzzQuietChain(t, read, path, next, instance)
+}
+
+// fuzzQuietChain pins that the quiet hours edits work in every order: a file that
+// takes a set of the quiet hours takes the quiet_off behind it, the next set, and the
+// quiet_on that takes the newest commented-out line back.
+func fuzzQuietChain(t *testing.T, read func(string) ([]byte, error), path string, file []byte, instance bool) {
+	t.Helper()
+
+	inst := instOf(instance)
+	cur := file
+	run := func(e Edit) error {
+		reader := func(p string) ([]byte, error) {
+			if p == path {
+				return cur, nil
+			}
+			return read(p)
+		}
+		out, err := ApplyAll(reader, []Edit{e})
+		if err != nil {
+			return err
+		}
+		if b, ok := out[path]; ok {
+			cur = b
+		}
+		return nil
+	}
+
+	if err := run(Edit{Instance: inst, Action: Set, Setting: quietHours, Value: []byte(`["18:00-24:00"]`)}); err != nil {
+		return // the file is not one that the editor wrote, or cannot hold quiet hours
+	}
+	parent := append(basePath(instance), "updates")
+	d, err := parseDoc(cur)
+	require.NoError(t, err)
+	c := d.chain(parent)
+	if len(c) != len(parent) {
+		return
+	}
+	// Only a line of its own, in a block that is not in one line, and that starts with
+	// its key is one that quiet_off can comment out and read back as a comment.
+	line := strings.TrimLeft(d.lines[c[len(c)-1].key.Line-1].text, " ")
+	if c[len(c)-1].value.Style&yaml.FlowStyle != 0 || !strings.HasPrefix(line, "quiet_hours:") {
+		return
+	}
+	steps := []Edit{
+		{Instance: inst, Action: QuietOff},
+		{Instance: inst, Action: Set, Setting: quietHours, Value: []byte(`["20:00-22:00"]`)},
+		{Instance: inst, Action: QuietOff},
+		{Instance: inst, Action: QuietOn},
+	}
+	for _, e := range steps {
+		require.NoError(t, run(e), "the %s behind the edits before it", e.Action)
+	}
 }
 
 // instOf is the instance of an edit for a file that is site.yaml or an instance's.
@@ -396,14 +451,15 @@ func instOf(instance bool) string {
 	return ""
 }
 
-// fuzzSettingEdits draws one to three edits. changed is every setting that they name,
-// want the value that the last set of a setting leaves in it.
+// fuzzSettingEdits draws one to four edits, quiet_off, set and quiet_on mixed.
+// changed is every setting that they name, want the value that the last set of a
+// setting leaves in it.
 func fuzzSettingEdits(r *rand.Rand, instance bool) ([]Edit, map[string]bool, map[string]json.RawMessage) {
 	fields := Fields()
 	var edits []Edit
 	changed := map[string]bool{}
 	want := map[string]json.RawMessage{}
-	for n := 1 + r.IntN(3); n > 0; n-- {
+	for n := 1 + r.IntN(4); n > 0; n-- {
 		f := fields[r.IntN(len(fields))]
 		e := Edit{Instance: instOf(instance), Setting: f.Path}
 		switch r.IntN(5) {

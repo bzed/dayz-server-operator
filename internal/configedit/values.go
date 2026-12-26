@@ -5,11 +5,11 @@ package configedit
 
 import (
 	"encoding/json"
-	"fmt"
 	"strings"
-	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/bzed/dayz-server-operator/internal/site"
 )
 
 // Values is what a file says about the settings: Own for every setting that it
@@ -33,11 +33,11 @@ func Values(file []byte, instance bool) (map[string]Value, error) {
 			out[f.Path] = Value{Own: raw}
 		}
 	}
-	off, _, err := d.offQuietHours(instance)
+	vals, _, err := d.offQuietHours(instance)
 	if err != nil {
 		return nil, err
 	}
-	if off != nil {
+	if off := lastOff(vals); off != nil {
 		v := out[quietHours]
 		v.Off = off
 		out[quietHours] = v
@@ -46,10 +46,8 @@ func Values(file []byte, instance bool) (map[string]Value, error) {
 }
 
 // nodeJSON is the value of a node as Values reports the field, nil for a key that
-// holds nothing.
-
-// nodeJSON is the value of a node as Values reports the field, nil for a key that
-// holds nothing.
+// holds nothing. It decodes the node into the type that dzo reads it as, so that a
+// file that dzo loads never blocks an edit of another setting of the file.
 func nodeJSON(f Field, n *yaml.Node) (json.RawMessage, error) {
 	if n.Tag == "!!null" {
 		return nil, nil
@@ -57,54 +55,38 @@ func nodeJSON(f Field, n *yaml.Node) (json.RawMessage, error) {
 	not := unsafe(f.Path + " is not " + kindName(f.Kind))
 	switch f.Kind {
 	case KindTimes, KindRanges:
-		if n.Kind != yaml.SequenceNode {
+		var ls []string
+		if err := n.Decode(&ls); err != nil {
 			return nil, not
-		}
-		ls := make([]string, 0, len(n.Content))
-		for _, c := range n.Content {
-			if c.Tag != "!!str" {
-				return nil, not
-			}
-			ls = append(ls, c.Value)
 		}
 		return json.Marshal(ls)
 	case KindDuration:
-		if n.Tag != "!!str" {
-			return nil, not
+		var d site.Duration
+		if err := n.Decode(&d); err != nil {
+			return nil, unsafe(f.Path + ": " + strings.TrimPrefix(err.Error(), "site: "))
 		}
-		d, err := parseDuration(n.Value)
-		if err != nil {
-			return nil, unsafe(f.Path + ": " + err.Error())
-		}
-		return json.Marshal(durationText(d))
+		return json.Marshal(durationText(d.Std()))
 	case KindMinutes, KindMinute:
-		if n.Tag != "!!int" {
-			return nil, not
-		}
 		var v int
 		if err := n.Decode(&v); err != nil {
 			return nil, not
 		}
 		return json.Marshal(v)
 	case KindBool:
-		if n.Tag != "!!bool" {
-			return nil, not
-		}
 		var v bool
 		if err := n.Decode(&v); err != nil {
 			return nil, not
 		}
 		return json.Marshal(v)
 	case KindText, KindPolicy:
-		if n.Tag != "!!str" {
+		var v string
+		if err := n.Decode(&v); err != nil {
 			return nil, not
 		}
-		return json.Marshal(n.Value)
+		return json.Marshal(v)
 	}
 	return nil, unsafe(f.Path + " has a kind that this editor does not know")
 }
-
-// kindName is what a kind holds, for the message about a value of the wrong type.
 
 // kindName is what a kind holds, for the message about a value of the wrong type.
 func kindName(k Kind) string {
@@ -129,44 +111,36 @@ func kindName(k Kind) string {
 	return "a value of this kind"
 }
 
-// parseDuration reads a duration the way site reads one.
-
-// parseDuration reads a duration the way site reads one.
-func parseDuration(s string) (time.Duration, error) {
-	d, err := time.ParseDuration(s)
-	if err != nil {
-		return 0, fmt.Errorf("%q is not a duration", s)
-	}
-	return d, nil
-}
-
-// offQuietHours is the value of the last commented-out quiet_hours line of the
-// file's updates block, and the line of it; -1 when the file has none.
-
-// offQuietHours is the value of the last commented-out quiet_hours line of the
-// file's updates block, and the line of it; -1 when the file has none.
-func (d *doc) offQuietHours(instance bool) (json.RawMessage, int, error) {
+// offQuietHours are the values of the commented-out quiet_hours lines of the file's
+// updates block, and the line of each, in the order of the file.
+func (d *doc) offQuietHours(instance bool) ([]json.RawMessage, []int, error) {
 	full := append(basePath(instance), "updates")
 	c := d.chain(full)
 	if len(c) != len(full) {
 		// A block that the file does not have keeps no quiet hours line either.
-		return nil, -1, nil
+		return nil, nil, nil
 	}
-	var raw json.RawMessage
-	at := -1
+	var vals []json.RawMessage
+	var at []int
 	for k := c[len(c)-1].key.Line; k < d.end(c, len(c)-1) && k < len(d.lines); k++ {
 		v, ok, err := commentedQuietHours(d.lines[k].text)
 		if err != nil {
-			return nil, -1, err
+			return nil, nil, err
 		}
 		if ok {
-			raw, at = v, k
+			vals, at = append(vals, v), append(at, k)
 		}
 	}
-	return raw, at, nil
+	return vals, at, nil
 }
 
-// commentedQuietHours reads a comment line as a switched-off quiet_hours setting.
+// lastOff is the value of the last of these commented-out quiet hours, nil without one.
+func lastOff(vals []json.RawMessage) json.RawMessage {
+	if len(vals) == 0 {
+		return nil
+	}
+	return vals[len(vals)-1]
+}
 
 // commentedQuietHours reads a comment line as a switched-off quiet_hours setting.
 func commentedQuietHours(text string) (json.RawMessage, bool, error) {
@@ -193,12 +167,7 @@ func commentedQuietHours(text string) (json.RawMessage, bool, error) {
 	return raw, true, nil
 }
 
-// editSetting applies one setting edit to a file. idx is the place of the edit in
-// the list, def the values that the site defaults hold after this save.
-
 // isEmptyList says whether a value is a list without entries, or nothing at all.
 func isEmptyList(n *yaml.Node) bool {
 	return n.Tag == "!!null" || n.Kind == yaml.SequenceNode && len(n.Content) == 0
 }
-
-// bytes is the file again, with the terminator of every line as the file has it.
