@@ -408,6 +408,17 @@ func TestASaveSettlesARecordOfAKilledOne(t *testing.T) {
 	assert.Equal(t, id, x.record().ID)
 }
 
+// ended is the answer of a cancel. It may look at the record before the tick, and then nobody takes the tick.
+func (x *editEnv) ended(done <-chan error) error {
+	x.t.Helper()
+	select {
+	case x.saves <- x.now():
+	case err := <-done:
+		return err
+	}
+	return <-done
+}
+
 func TestCancelASave(t *testing.T) {
 	x := newEditEnv(t)
 	id, err := x.ed.Save(t.Context(), api.SaveBody{Edits: editsOf()}, "web:1", "P1")
@@ -423,8 +434,7 @@ func TestCancelASave(t *testing.T) {
 	}
 	x.putRecord(savejob.Record{Request: savejob.Request{ID: id}, Phase: savejob.PhaseCancelled,
 		Began: x.now(), Updated: x.now(), Ended: x.now()})
-	x.saves <- x.now()
-	require.NoError(t, <-done)
+	require.NoError(t, x.ended(done))
 
 	// A save that did not end in these ten seconds is no error: its state says how far it is.
 	x.saveUnit("")
@@ -434,8 +444,7 @@ func TestCancelASave(t *testing.T) {
 	go func() { done <- x.ed.CancelSave(t.Context(), id2) }()
 	require.Eventually(t, func() bool { return x.store().Cancelled(id2) }, patience, 5*time.Millisecond)
 	x.forward(saveWait)
-	x.saves <- x.now()
-	require.NoError(t, <-done, "the record says how far it is")
+	require.NoError(t, x.ended(done), "the record says how far it is")
 }
 
 func TestCancelRefuses(t *testing.T) {
@@ -574,8 +583,9 @@ func TestWatchNotesASaveThatEnded(t *testing.T) {
 	rec.Began, rec.Updated = x.now().Add(-time.Hour), x.now().Add(-time.Hour)
 	x.putRecord(rec)
 	x.watch()
-	require.Eventually(t, func() bool { x.round(); return len(x.audited()) == 1 }, patience, 5*time.Millisecond,
-		"no audit entry")
+	require.Eventually(t, func() bool { x.round(); return x.record().Audited }, patience, 5*time.Millisecond,
+		"the record does not say that it is noted")
+	require.Len(t, x.audited(), 1)
 	e := x.audited()[0]
 	assert.Equal(t, "config.saved", e.Action)
 	assert.Equal(t, "web:76561198000000001", e.Actor)
@@ -585,7 +595,6 @@ func TestWatchNotesASaveThatEnded(t *testing.T) {
 	assert.Contains(t, e.Result, "failed")
 	assert.Contains(t, e.Result, "in git")
 
-	assert.True(t, x.record().Audited, "the record says that it is noted")
 	for range 3 {
 		x.round()
 	}
@@ -616,7 +625,11 @@ func TestWatchFollowsASave(t *testing.T) {
 	rec.Phase, rec.Commit, rec.Pushed, rec.Updated = savejob.PhaseDone, "1a2b3c4", true, x.now()
 	x.putRecord(rec)
 	x.saveUnit("")
-	require.Eventually(t, func() bool { x.round(); return len(x.audited()) == 1 }, patience, 5*time.Millisecond)
+	require.Eventually(t, func() bool {
+		x.forward(saveEvery)
+		x.round()
+		return len(x.audited()) == 1
+	}, patience, 5*time.Millisecond)
 	assert.Equal(t, id, x.record().ID)
 }
 
@@ -733,7 +746,7 @@ func TestWatchNotesASaveWhoseUnitGoesLate(t *testing.T) {
 	require.Eventually(t, func() bool {
 		x.forward(saveEvery)
 		x.round()
-		return len(x.audited()) == 1
+		return x.trees.forgotten() > 0 // the last step of the look
 	}, patience, 5*time.Millisecond, "the record is never noted")
 
 	for range 3 {
@@ -851,6 +864,35 @@ func TestASaveWhoseServiceWroteItsRecord(t *testing.T) {
 	require.NotEmpty(t, id)
 	assert.Equal(t, id, x.record().ID)
 	assert.Equal(t, savejob.PhaseDownloading, x.record().Phase)
+}
+
+// The next save writes over the record of the last one: how that ended is in the audit log before, also when
+// Watch did not look in between.
+func TestASaveNotesTheLastOneFirst(t *testing.T) {
+	for name, phase := range map[string]savejob.Phase{"ended": savejob.PhaseDone, "killed": savejob.PhaseFetching} {
+		t.Run(name, func(t *testing.T) {
+			x := newEditEnv(t)
+			x.saveUnit("")
+			old := killedRecord(x.now())
+			old.Phase = phase
+			x.putRecord(old)
+			_, err := x.ed.Save(t.Context(), api.SaveBody{Edits: editsOf()}, "web:2", "P2")
+			require.NoError(t, err)
+			entries := x.audited()
+			require.Len(t, entries, 1)
+			assert.Equal(t, "config.saved", entries[0].Action)
+			assert.Equal(t, old.Actor, entries[0].Actor)
+			assert.Equal(t, phase == savejob.PhaseDone, entries[0].OK)
+
+			x = newEditEnv(t)
+			x.saveUnit("")
+			old.Phase, old.Audited = savejob.PhaseDone, true
+			x.putRecord(old)
+			_, err = x.ed.Save(t.Context(), api.SaveBody{Edits: editsOf()}, "web:2", "P2")
+			require.NoError(t, err)
+			assert.Empty(t, x.audited(), "it was noted already")
+		})
+	}
 }
 
 // A record that cannot be read is said once, and the next save replaces it. A file that is not a record is no

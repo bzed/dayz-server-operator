@@ -186,6 +186,7 @@ func (e *Editor) CancelSave(ctx context.Context, id string) error {
 		rec = e.ctl.quiet(rec)
 		return &api.EditError{Status: http.StatusConflict, Text: "it is too late to cancel", Save: &rec}
 	}
+	deadline := e.ctl.now().Add(saveWait)
 	if err := store.PutCancel(id); err != nil {
 		return e.ctl.editErr(err)
 	}
@@ -196,7 +197,6 @@ func (e *Editor) CancelSave(ctx context.Context, id string) error {
 		defer timer.Stop()
 		tick = timer.C
 	}
-	deadline := e.ctl.now().Add(saveWait)
 	for {
 		if rec, found, err := store.Load(); err == nil && (!found || rec.Final()) {
 			return nil
@@ -243,9 +243,13 @@ func (c *Control) startSave(ctx context.Context, b api.SaveBody, actor, author s
 	case found && !rec.Final():
 		// Its service is gone, and a new save on top of it would lose the question whether its commit is in
 		// git.
-		if _, err := c.settle(ctx); err != nil {
+		if rec, err = c.settle(ctx); err != nil {
 			return "", c.editErr(fmt.Errorf("%w: %w", ErrSettling, err))
 		}
+	}
+	if rec.Final() && !rec.Audited { // this save writes over the record, and Watch did not note it yet
+		c.problem("save", c.noteSave(rec))
+		c.afterSave()
 	}
 	id, err := newSaveID()
 	if err != nil {
