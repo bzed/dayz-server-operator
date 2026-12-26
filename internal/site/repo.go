@@ -4,12 +4,10 @@
 package site
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"strconv"
 	"strings"
 )
@@ -21,9 +19,12 @@ import (
 // already a hard package dependency (debian/control) and every operation
 // here is a plain, well-documented git command.
 type Repo struct {
-	Dir           string
-	RemoteURL     string
-	Branch        string
+	Dir       string
+	RemoteURL string
+	Branch    string
+	// Batch makes git and ssh never ask for anything: a clone that dzo owns answers
+	// for itself, and a question would wait for a person who is not there.
+	Batch         bool
 	DeployKeyPath string // optional SSH private key for git+ssh remotes
 	AutoPush      bool
 }
@@ -43,6 +44,9 @@ func shellQuote(s string) string {
 }
 
 func (r *Repo) env() []string {
+	if r.Batch {
+		return r.batchEnv()
+	}
 	env := os.Environ()
 	if r.DeployKeyPath == "" {
 		return env
@@ -59,17 +63,82 @@ func (r *Repo) env() []string {
 	return append(kept, "GIT_SSH_COMMAND="+ssh)
 }
 
-func (r *Repo) run(ctx context.Context, dir string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", args...) //nolint:gosec // args are fixed git subcommands with operator-configured paths/URLs, not raw external input
-	cmd.Dir = dir
-	cmd.Env = r.env()
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &out
-	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("site: git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(out.String()))
+// droppedFromBatchEnv are the variables that would point git at another repository
+// than the clone, or let it wait for a password.
+var droppedFromBatchEnv = map[string]bool{
+	"GIT_ASKPASS":                      true,
+	"SSH_ASKPASS":                      true,
+	"SSH_ASKPASS_REQUIRE":              true,
+	"GIT_TERMINAL_PROMPT":              true,
+	"LC_ALL":                           true,
+	"GIT_SSH":                          true,
+	"GIT_ALTERNATE_OBJECT_DIRECTORIES": true,
+	"GIT_CONFIG":                       true,
+	"GIT_CONFIG_PARAMETERS":            true,
+	"GIT_CONFIG_COUNT":                 true,
+	"GIT_OBJECT_DIRECTORY":             true,
+	"GIT_DIR":                          true,
+	"GIT_WORK_TREE":                    true,
+	"GIT_IMPLICIT_WORK_TREE":           true,
+	"GIT_GRAFT_FILE":                   true,
+	"GIT_INDEX_FILE":                   true,
+	"GIT_NO_REPLACE_OBJECTS":           true,
+	"GIT_REPLACE_REF_BASE":             true,
+	"GIT_PREFIX":                       true,
+	"GIT_SHALLOW_FILE":                 true,
+	"GIT_COMMON_DIR":                   true,
+	"GIT_NAMESPACE":                    true,
+	"GIT_CEILING_DIRECTORIES":          true,
+	"GIT_DISCOVERY_ACROSS_FILESYSTEM":  true,
+	"GIT_QUARANTINE_PATH":              true,
+	"GIT_INTERNAL_SUPER_PREFIX":        true,
+}
+
+// batchEnv is the environment of a git call that never asks and never reports in the
+// language of the host: only an explicit ssh command of the owner is kept.
+func (r *Repo) batchEnv() []string {
+	env := make([]string, 0, len(os.Environ())+3)
+	ssh := ""
+	for _, e := range os.Environ() {
+		name, value, ok := strings.Cut(e, "=")
+		if !ok {
+			continue
+		}
+		if name == "GIT_SSH_COMMAND" {
+			if r.DeployKeyPath == "" {
+				ssh = value
+			}
+			continue
+		}
+		if droppedFromBatchEnv[name] {
+			continue
+		}
+		env = append(env, e)
 	}
-	return out.String(), nil
+	if r.DeployKeyPath != "" {
+		ssh = fmt.Sprintf("ssh -i %s -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new", shellQuote(r.DeployKeyPath))
+	}
+	if ssh == "" {
+		ssh = "ssh"
+	}
+	return append(env,
+		"GIT_SSH_COMMAND="+ssh+" -o BatchMode=yes -o ConnectTimeout=10",
+		"GIT_TERMINAL_PROMPT=0",
+		"LC_ALL=C",
+	)
+}
+
+// run runs git in dir and returns its output, the standard error included. Its errors
+// name the user and the password of a URL after they were removed.
+func (r *Repo) run(ctx context.Context, dir string, args ...string) (string, error) {
+	res, err := r.call(ctx, dir, nil, nil, args...)
+	if err != nil {
+		return "", err
+	}
+	if res.code != 0 {
+		return "", failure(args, res)
+	}
+	return string(res.stdout) + string(res.stderr), nil
 }
 
 // Cloned reports whether Dir already holds a git checkout.
