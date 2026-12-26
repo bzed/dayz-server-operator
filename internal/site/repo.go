@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 )
 
@@ -158,6 +159,28 @@ func (r *Repo) Push(ctx context.Context) error {
 	}
 	_, err := r.run(ctx, r.Dir, "push", "origin", "HEAD:"+r.Branch)
 	return err
+}
+
+// Unpushed is how many commits of the checkout the remote branch does not have. A checkout
+// without that remote branch, one that was never pushed to, has no unpushed commit.
+func (r *Repo) Unpushed(ctx context.Context) (int, error) {
+	ref := "origin/" + r.Branch
+	have, err := r.run(ctx, r.Dir, "for-each-ref", "--format=%(refname)", "refs/remotes/"+ref)
+	if err != nil {
+		return 0, err
+	}
+	if strings.TrimSpace(have) == "" {
+		return 0, nil
+	}
+	out, err := r.run(ctx, r.Dir, "rev-list", "--count", ref+"..HEAD")
+	if err != nil {
+		return 0, err
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(out))
+	if err != nil {
+		return 0, fmt.Errorf("site: git rev-list --count: %w", err)
+	}
+	return n, nil
 }
 
 // HeadCommit returns the checkout's current commit hash.

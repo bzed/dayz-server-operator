@@ -854,7 +854,9 @@ Keys:
       the value applies at the next run; run ``dzo instance apply`` to change the timer.
    ``window``
       Time ranges (``HH:MM-HH:MM``, a range can span midnight) in which an automatic update
-      restart can happen. Default: any time.
+      restart can happen. Default: any time. The ranges count in the local time of the host, the
+      start included and the end excluded, as in ``quiet_hours``. A range that dzo cannot read
+      fails the check as a bad range of ``quiet_hours`` does.
    ``quiet_hours``
       Time ranges in which the update check starts no restart. Default: none. The form is that of
       ``window``: local time of the host, the start included, the end excluded, so ``23:00`` is outside of
@@ -864,8 +866,22 @@ Keys:
       The job begins shortly after the check and does not look at the key again. So a countdown that is planned
       to end just before ``20:00`` can end some seconds after it.
       ``max_delay`` does not override this key. Scheduled restarts and restarts by hand ignore it, and they
-      install the updates. A range that dzo cannot read makes the check report the server as failed
-      (``the update schedule is invalid``). The check reads the key on every run.
+      install the updates. The check reads the key on every run.
+
+      A range that dzo cannot read fails the check for the instance while a mod update waits:
+      ``livonia: failed (the update schedule is invalid): product: quiet_hours: invalid range
+      "18-24": invalid time "18", want "HH:MM"``. The instance then gets no update restart, and
+      ``dzo update check`` exits with an error and names the instances that failed. ``dzo serve``
+      runs the same check, so its log shows the same error. The mods are still downloaded, and the
+      failure repeats at every check until the range is right.
+
+      ``dzo site validate`` warns about every range of ``quiet_hours`` and ``window`` that dzo
+      cannot read, as ``warning: livonia: updates.quiet_hours: ...``. It exits with 0, because a
+      bad range stops no server. A value under ``defaults:`` in ``site.yaml`` gets its own
+      warning, ``warning: site.yaml: defaults.updates.quiet_hours: ...``, also when no instance
+      inherits it. An instance is not warned about a value that only comes from there.
+
+      ``24:00`` is the end of the day. A range whose end is not after its start spans midnight.
    ``min_restart_interval``
       No automatic update restart less than this after the last restart. Default: none. dzo takes the
       time from the restart history of the server. Every restart :ref:`job <jobs>` and start job that is done counts,

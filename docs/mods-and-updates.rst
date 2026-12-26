@@ -6,6 +6,8 @@ Mods, updates and server upgrades
 
 Mods update automatically. Server builds never do.
 
+.. _adding-mods:
+
 Adding and removing mods
 ------------------------
 
@@ -18,9 +20,35 @@ Adding and removing mods
    dzo mod remove <workshop id | local name> --instance deerisle
 
 ``dzo mod add`` installs the mod first, and only then adds it to the instance's
-``instance.yaml`` in the site repository. The file's comments are kept. The
-change stays uncommitted, so you can commit it. The change takes effect at the
-next restart :ref:`job <jobs>` or start job, for example ``dzo restart``.
+``instance.yaml`` in the site repository. The change stays uncommitted, so you
+can commit it. The change takes effect at the next restart :ref:`job <jobs>` or
+start job, for example ``dzo restart``.
+
+These commands change the file line by line, so the commit shows the change
+only. Every other line stays as you wrote it: the comments, the blank lines, the
+order of the settings, and the comment at the end of an entry.
+
+* ``dzo mod add`` writes ``- {id: 123}  # <title>`` behind the last mod that is
+  on. With ``--server`` the line is ``- {id: 123, server: true}  # <title>``, and
+  a local mod is ``- {local: name, server: true}``. The title comes from Steam.
+  dzo asks Steam for a few seconds. Without an answer the line has no comment,
+  and dzo says nothing else about it. A local mod has no title.
+* ``dzo mod remove`` deletes the entry of the mod.
+* ``dzo instance mods move`` moves the entry with its comment, right before or
+  behind the other mod.
+
+A mod that is switched off with a ``#`` is not in the mod list. ``dzo mod remove``
+removes the entry that is on, and the switched-off lines around it stay as they
+are. ``dzo instance mods move`` places the mod next to a mod that is on. To
+switch a mod on, take the ``#`` away in git: ``dzo mod add`` would write a second
+line for a mod that is only switched off.
+
+dzo rewrites the whole file when it cannot edit it line by line: a mods list in
+one line (``mods: [{id: 1}]``), an anchor, or a symbolic link. The command
+works, but the diff can be larger. Write the list in lines to keep the layout.
+
+These commands change the site checkout, so they wait for the lock of the
+checkout first, as ``dzo site pull`` does (:doc:`cli`).
 
 .. _debug-client-mods:
 

@@ -22,6 +22,7 @@ import (
 
 	"github.com/bzed/dayz-server-operator/internal/backup"
 	"github.com/bzed/dayz-server-operator/internal/config"
+	"github.com/bzed/dayz-server-operator/internal/configedit"
 	"github.com/bzed/dayz-server-operator/internal/instance"
 	"github.com/bzed/dayz-server-operator/internal/jobs"
 	"github.com/bzed/dayz-server-operator/internal/mission"
@@ -435,7 +436,7 @@ func newInstanceModsCmd() *cobra.Command {
 			if (before == "") == (after == "") {
 				return errors.New("give --before or --after, one of them")
 			}
-			_, tree, err := loadSite(configPath)
+			cfg, tree, err := loadSite(configPath)
 			if err != nil {
 				return err
 			}
@@ -446,7 +447,10 @@ func newInstanceModsCmd() *cobra.Command {
 			if after != "" {
 				other, isAfter = after, true
 			}
-			return site.MoveMod(filepath.Join(tree.Dir, "instances", args[0], "instance.yaml"), args[1], other, isAfter)
+			path := filepath.Join(tree.Dir, "instances", args[0], "instance.yaml")
+			return editModList(cmd.Context(), cfg, path, func(file []byte) (configedit.Edit, error) {
+				return moveEdit(path, file, args[1], other, isAfter)
+			}, func() error { return site.MoveMod(path, args[1], other, isAfter) })
 		},
 	}
 	move.Flags().StringVar(&before, "before", "", "put the mod right before this one")
@@ -466,14 +470,17 @@ func newModRemoveCmd() *cobra.Command {
 			"until nothing uses it (dzo update gc); the server drops it at the next dzo restart or dzo start.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			_, tree, err := loadSite(configPath)
+			cfg, tree, err := loadSite(configPath)
 			if err != nil {
 				return err
 			}
 			if _, err := tree.Instance(instName); err != nil {
 				return err
 			}
-			return site.RemoveMod(filepath.Join(tree.Dir, "instances", instName, "instance.yaml"), args[0])
+			path := filepath.Join(tree.Dir, "instances", instName, "instance.yaml")
+			return editModList(cmd.Context(), cfg, path, func(file []byte) (configedit.Edit, error) {
+				return removeEdit(path, file, args[0])
+			}, func() error { return site.RemoveMod(path, args[0]) })
 		},
 	}
 	configFlag(c, &configPath)

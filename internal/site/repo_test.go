@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -221,4 +222,40 @@ func TestNoDeployKeyKeepsEnv(t *testing.T) {
 	t.Setenv("GIT_SSH_COMMAND", "mine")
 	r := &Repo{}
 	assert.Contains(t, r.env(), "GIT_SSH_COMMAND=mine")
+}
+
+func TestUnpushedCountsTheCommitsAhead(t *testing.T) {
+	remote := newTestRemote(t)
+	dir := filepath.Join(t.TempDir(), "checkout")
+	r := &Repo{Dir: dir, RemoteURL: remote, Branch: "main", AutoPush: true}
+	require.NoError(t, r.Clone(t.Context()), "Clone")
+
+	n, err := r.Unpushed(t.Context())
+	require.NoError(t, err, "Unpushed of a fresh clone")
+	assert.Equal(t, 0, n, "a fresh clone is on the branch")
+
+	for i := range 3 {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "new.yaml"), []byte("x: "+strconv.Itoa(i)+"\n"), 0o600))
+		runGit(t, dir, "-c", "user.email=test@example.invalid", "-c", "user.name=Test", "add", "-A")
+		runGit(t, dir, "-c", "user.email=test@example.invalid", "-c", "user.name=Test", "commit", "-m", "change")
+		n, err = r.Unpushed(t.Context())
+		require.NoError(t, err, "Unpushed")
+		assert.Equal(t, i+1, n, "one commit more is one commit ahead")
+	}
+
+	require.NoError(t, r.Push(t.Context()), "Push")
+	n, err = r.Unpushed(t.Context())
+	require.NoError(t, err, "Unpushed after the push")
+	assert.Equal(t, 0, n, "pushed commits are not ahead")
+}
+
+// A checkout without the remote branch, or without a remote at all, has nothing to push.
+func TestUnpushedWithoutTheRemoteBranch(t *testing.T) {
+	dir := t.TempDir()
+	runGit(t, dir, "init", "--initial-branch=main", ".")
+	runGit(t, dir, "-c", "user.email=test@example.invalid", "-c", "user.name=Test", "commit", "--allow-empty", "-m", "initial")
+	r := &Repo{Dir: dir, Branch: "main"}
+	n, err := r.Unpushed(t.Context())
+	require.NoError(t, err, "Unpushed")
+	assert.Equal(t, 0, n)
 }

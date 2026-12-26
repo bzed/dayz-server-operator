@@ -15,6 +15,7 @@ import (
 	"github.com/bzed/dayz-server-operator/internal/config"
 	"github.com/bzed/dayz-server-operator/internal/instance"
 	"github.com/bzed/dayz-server-operator/internal/jobs"
+	"github.com/bzed/dayz-server-operator/internal/product"
 	"github.com/bzed/dayz-server-operator/internal/resolve"
 	"github.com/bzed/dayz-server-operator/internal/site"
 	"github.com/bzed/dayz-server-operator/internal/web"
@@ -281,6 +282,11 @@ func newSitePullCmd() *cobra.Command {
 			if branch == "" {
 				branch = "main"
 			}
+			unlock, err := site.Lock(cmd.Context(), cfg.Paths.DB)
+			if err != nil {
+				return err
+			}
+			defer unlock()
 			r := &site.Repo{Dir: cfg.Paths.Site, RemoteURL: cfg.Site.Remote, Branch: branch, DeployKeyPath: cfg.Site.DeployKeyPath, AutoPush: cfg.Site.AutoPush}
 			if r.Cloned() {
 				err = r.Pull(cmd.Context())
@@ -302,7 +308,7 @@ func newSiteValidateCmd() *cobra.Command {
 	var configPath string
 	c := &cobra.Command{
 		Use:   "validate",
-		Short: "Load the site repository and resolve every instance",
+		Short: "Load the site repository and resolve every instance; warn about update time ranges that dzo cannot read",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfg, tree, err := loadSite(configPath)
@@ -316,6 +322,16 @@ func newSiteValidateCmd() *cobra.Command {
 				return fmt.Errorf("read the Fork Awesome stylesheet: %w", err)
 			}
 			icons := admin.IconNames(css)
+			// A range that the update check cannot read makes it report the instance as failed and
+			// start no update restart for it, so it is named here.
+			for _, name := range tree.InstanceNames() {
+				for _, w := range rangeWarnings(name+": ", tree.Instances[name].Updates) {
+					_, _ = fmt.Fprintln(cmd.ErrOrStderr(), w)
+				}
+			}
+			for _, w := range rangeWarnings("site.yaml: defaults.", tree.Site.Defaults.Updates) {
+				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), w)
+			}
 			for _, name := range tree.InstanceNames() {
 				inst, err := resolve.Resolve(cfg, tree, name)
 				if err != nil {
@@ -341,10 +357,28 @@ func newSiteValidateCmd() *cobra.Command {
 	return c
 }
 
-func siteRepo(configPath string) (*site.Repo, error) {
+// rangeWarnings are the warnings for the time ranges of quiet_hours and window that the update
+// check cannot read. where is what stands in front of "updates.<key>": the instance with ": ", or
+// "site.yaml: defaults.".
+func rangeWarnings(where string, u site.UpdatesConfig) []string {
+	var out []string
+	for _, key := range []struct {
+		name   string
+		ranges []string
+	}{{"quiet_hours", u.QuietHours}, {"window", u.Window}} {
+		for _, r := range key.ranges {
+			if _, _, err := product.ParseRange(r); err != nil {
+				out = append(out, fmt.Sprintf("warning: %supdates.%s: %v", where, key.name, err))
+			}
+		}
+	}
+	return out
+}
+
+func siteRepo(configPath string) (*site.Repo, *config.Config, error) {
 	cfg, err := config.Load(configPath)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	branch := cfg.Site.Branch
 	if branch == "" {
@@ -352,9 +386,9 @@ func siteRepo(configPath string) (*site.Repo, error) {
 	}
 	r := &site.Repo{Dir: cfg.Paths.Site, RemoteURL: cfg.Site.Remote, Branch: branch, DeployKeyPath: cfg.Site.DeployKeyPath, AutoPush: cfg.Site.AutoPush}
 	if !r.Cloned() {
-		return nil, fmt.Errorf("the site checkout %s does not exist yet: dzo site pull", cfg.Paths.Site)
+		return nil, nil, fmt.Errorf("the site checkout %s does not exist yet: dzo site pull", cfg.Paths.Site)
 	}
-	return r, nil
+	return r, cfg, nil
 }
 
 func newSiteStatusCmd() *cobra.Command {
@@ -364,7 +398,7 @@ func newSiteStatusCmd() *cobra.Command {
 		Short: "Uncommitted changes in the site checkout (dzo mod add and friends edit it) and its place on the branch",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			r, err := siteRepo(configPath)
+			r, _, err := siteRepo(configPath)
 			if err != nil {
 				return err
 			}
@@ -388,31 +422,57 @@ func newSiteCommitCmd() *cobra.Command {
 		Short: "Commit the changes in the site checkout, and push them with --push (or site.auto_push)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			r, err := siteRepo(configPath)
+			r, cfg, err := siteRepo(configPath)
 			if err != nil {
 				return err
 			}
 			if push {
 				r.AutoPush = true
 			}
+			unlock, err := site.Lock(cmd.Context(), cfg.Paths.DB)
+			if err != nil {
+				return err
+			}
+			defer unlock()
+			out := cmd.OutOrStdout()
 			done, err := r.Commit(cmd.Context(), message, "")
 			if err != nil {
 				return err
 			}
-			if !done {
-				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "nothing to commit")
+			if done {
+				if err := r.Push(cmd.Context()); err != nil {
+					return err
+				}
+				_, _ = fmt.Fprintln(out, "committed")
+				return nil
+			}
+			if !r.AutoPush {
+				_, _ = fmt.Fprintln(out, "nothing to commit")
+				return nil
+			}
+			// A commit that an earlier run made, or one whose push failed, goes out now.
+			ahead, err := r.Unpushed(cmd.Context())
+			if err != nil {
+				return err
+			}
+			if ahead == 0 {
+				_, _ = fmt.Fprintln(out, "nothing to commit")
 				return nil
 			}
 			if err := r.Push(cmd.Context()); err != nil {
 				return err
 			}
-			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "committed")
+			commits := "commits"
+			if ahead == 1 {
+				commits = "commit"
+			}
+			_, _ = fmt.Fprintf(out, "pushed %d %s\n", ahead, commits)
 			return nil
 		},
 	}
 	configFlag(c, &configPath)
 	c.Flags().StringVarP(&message, "message", "m", "", "commit message")
-	c.Flags().BoolVar(&push, "push", false, "push the branch to the remote")
+	c.Flags().BoolVar(&push, "push", false, "push the branch to the remote, also the commits that the checkout has already")
 	_ = c.MarkFlagRequired("message")
 	return c
 }
