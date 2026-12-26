@@ -62,6 +62,97 @@ type Runner struct {
 	Poll           <-chan time.Time // looks for a cancel; nil: every 200 ms
 }
 
+// The refusals of a save about the checkout of the servers. A page that says why it
+// cannot be edited here uses the same words as the job that refuses to save.
+const (
+	missingText = "the checkout of the servers is not there: run `dzo site pull`"
+	splitText   = "the checkout of the servers and the branch have parted: only git by hand helps"
+)
+
+// ErrRewritten is why a save on top of a commit that the branch does not have any more
+// cannot run: the page was made from a history that is gone.
+var ErrRewritten = errors.New("the history of the repository was rewritten, load the current state")
+
+// MissingText is why a save cannot run without a checkout of the servers.
+func MissingText() string { return missingText }
+
+// SplitText is why only git by hand helps for a checkout that parted from the branch.
+func SplitText() string { return splitText }
+
+// DirtyText is why a checkout with changed files cannot be saved over, with the command
+// that solves it.
+func DirtyText(files []string) string {
+	return fmt.Sprintf("the checkout of the servers has changed files: %s; commit them with `dzo site commit -m \"...\" --push`",
+		namesInList(files))
+}
+
+// AheadText is why a checkout with commits of its own cannot be saved over, with the
+// command that solves it.
+func AheadText(commits []site.Commit) string {
+	return fmt.Sprintf("the checkout of the servers has commits that the branch does not have: %s; push them with `dzo site commit --push -m x`",
+		commitsInList(commits))
+}
+
+// Explain is one Conflict for each edit whose lines somebody else changed: the newest commit
+// of others that changed the file, and the lines of both sides. read gives the content of a
+// file of the site in a commit, and an error for a file that cannot be read.
+func Explain(read func(commit, path string) ([]byte, error), base, now string, along []site.Commit, all, changed []configedit.Edit) ([]Conflict, error) {
+	conflicting := map[string][]configedit.Edit{}
+	for _, e := range changed {
+		conflicting[fileOf(e)] = append(conflicting[fileOf(e)], e)
+	}
+	every := map[string][]configedit.Edit{}
+	for _, e := range all {
+		every[fileOf(e)] = append(every[fileOf(e)], e)
+	}
+	var out []Conflict
+	for _, path := range slices.Sorted(maps.Keys(conflicting)) {
+		before, err := fileAt(read, base, path)
+		if err != nil {
+			return nil, err
+		}
+		theirs, err := fileAt(read, now, path)
+		if err != nil {
+			return nil, err
+		}
+		mine, err := editedFile(read, base, path, every[path])
+		if err != nil {
+			mine = before // no lines to show for a change that cannot be made on that commit
+		}
+		by := newestCommit(along, path)
+		for _, e := range conflicting[path] {
+			out = append(out, Conflict{
+				Edit:   e,
+				By:     by,
+				Theirs: configedit.Lines(before, theirs),
+				Yours:  configedit.Lines(before, mine),
+			})
+		}
+	}
+	return out, nil
+}
+
+// fileAt is a file of the site in a commit; a file that the commit does not have is empty.
+func fileAt(read func(commit, path string) ([]byte, error), commit, path string) ([]byte, error) {
+	b, err := read(commit, path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	return b, err
+}
+
+// editedFile is one file of the site with these edits applied at commit.
+func editedFile(read func(commit, path string) ([]byte, error), commit, path string, edits []configedit.Edit) ([]byte, error) {
+	files, err := configedit.ApplyAll(func(name string) ([]byte, error) { return fileAt(read, commit, name) }, edits)
+	if err != nil {
+		return nil, err
+	}
+	if next, ok := files[path]; ok {
+		return next, nil
+	}
+	return fileAt(read, commit, path)
+}
+
 // errCancelled is how a save ends when the web interface asks for it.
 var errCancelled = errors.New("the save was cancelled in the web interface")
 
@@ -281,7 +372,7 @@ func (j *job) atTheTip() (string, error) {
 func (j *job) checkout() error {
 	s := j.r.Servers
 	if !s.Cloned() {
-		return errors.New("the checkout of the servers is not there: run `dzo site pull`")
+		return errors.New(MissingText())
 	}
 	tip, err := s.Fetch(j.ctx)
 	if err != nil {
@@ -292,8 +383,7 @@ func (j *job) checkout() error {
 		return err
 	}
 	if len(dirty) > 0 {
-		return fmt.Errorf("the checkout of the servers has changed files: %s; commit them with `dzo site commit -m \"...\" --push`",
-			namesInList(dirty))
+		return errors.New(DirtyText(dirty))
 	}
 	ahead, err := s.Ahead(j.ctx, tip)
 	if err != nil {
@@ -309,10 +399,9 @@ func (j *job) checkout() error {
 			return err
 		}
 		if !in {
-			return errors.New("the checkout of the servers and the branch have parted: only git by hand helps")
+			return errors.New(SplitText())
 		}
-		return fmt.Errorf("the checkout of the servers has commits that the branch does not have: %s; push them with `dzo site commit --push -m x`",
-			commitsInList(ahead))
+		return errors.New(AheadText(ahead))
 	}
 	if len(j.rec.Edits) == 0 {
 		return nil // a save that commits nothing tries no push
@@ -337,7 +426,7 @@ func (j *job) commitsWith(tip string) ([]site.Commit, error) {
 		return nil, err
 	}
 	if !in {
-		return nil, errors.New("the history of the repository was rewritten, load the current state")
+		return nil, ErrRewritten
 	}
 	along, err := j.r.Clone.Log(j.ctx, j.rec.Base, tip, 0)
 	if err != nil {
@@ -395,61 +484,8 @@ func (j *job) conflicts(tip string, along []site.Commit) error {
 
 // explain is one Conflict for each edit that cannot be made.
 func (j *job) explain(tip string, along []site.Commit, changed []configedit.Edit) ([]Conflict, error) {
-	conflicting := map[string][]configedit.Edit{}
-	for _, e := range changed {
-		conflicting[fileOf(e)] = append(conflicting[fileOf(e)], e)
-	}
-	all := map[string][]configedit.Edit{}
-	for _, e := range j.rec.Edits {
-		all[fileOf(e)] = append(all[fileOf(e)], e)
-	}
-	var out []Conflict
-	for _, path := range slices.Sorted(maps.Keys(conflicting)) {
-		before, err := j.file(j.rec.Base, path)
-		if err != nil {
-			return nil, err
-		}
-		now, err := j.file(tip, path)
-		if err != nil {
-			return nil, err
-		}
-		mine, err := j.editFile(before, path, all[path])
-		if err != nil {
-			mine = before // no lines to show for a change that cannot be made on that commit
-		}
-		by := newestCommit(along, path)
-		for _, e := range conflicting[path] {
-			out = append(out, Conflict{
-				Edit:   e,
-				By:     by,
-				Theirs: configedit.Lines(before, now),
-				Yours:  configedit.Lines(before, mine),
-			})
-		}
-	}
-	return out, nil
-}
-
-// file is the content of a file of the site in a commit; a file that the commit does not
-// have is empty.
-func (j *job) file(commit, path string) ([]byte, error) {
-	b, err := j.r.Clone.File(j.ctx, commit, path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
-	return b, err
-}
-
-// editFile is the content of one file with the edits of this save applied.
-func (j *job) editFile(before []byte, path string, edits []configedit.Edit) ([]byte, error) {
-	files, err := configedit.ApplyAll(func(name string) ([]byte, error) { return j.file(j.rec.Base, name) }, edits)
-	if err != nil {
-		return nil, err
-	}
-	if next, ok := files[path]; ok {
-		return next, nil
-	}
-	return before, nil
+	read := func(commit, path string) ([]byte, error) { return j.r.Clone.File(j.ctx, commit, path) }
+	return Explain(read, j.rec.Base, tip, along, j.rec.Edits, changed)
 }
 
 // edits applies the edits to the files of the tip and returns them.

@@ -223,7 +223,7 @@ func TestNewestFetchesAtMostEvery30Seconds(t *testing.T) {
 	release()
 	require.True(t, fetch.fetched(t), "the page waited for the 30 seconds")
 	one := mock.calls(t) - before
-	require.Greater(t, one, 0)
+	require.Positive(t, one)
 
 	// Ten callers at once make one fetch, and all see the same commit.
 	second := rem.commit(t, "second")
@@ -237,7 +237,7 @@ func TestNewestFetchesAtMostEvery30Seconds(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			c, _, rel, err := m.Newest(context.Background())
+			c, _, rel, err := m.Newest(t.Context())
 			rel()
 			got[i], fail[i] = c, err
 		}()
@@ -312,7 +312,7 @@ func TestARemoteThatDoesNotAnswer(t *testing.T) {
 		_, _, release, err := m.Newest(t.Context())
 		release()
 		require.Error(t, err, "Newest")
-		assert.ErrorIs(t, err, ErrNoAnswer)
+		require.ErrorIs(t, err, ErrNoAnswer)
 		assert.Less(t, time.Since(start), 5*time.Second, "a page does not wait for a remote")
 		assert.Equal(t, 1, mock.calls(t))
 
@@ -331,7 +331,7 @@ func TestARemoteThatDoesNotAnswer(t *testing.T) {
 		_, _, release, err := m.Newest(t.Context())
 		release()
 		require.Error(t, err, "Newest")
-		assert.NotErrorIs(t, err, ErrNoAnswer, "the machine answered, git did not")
+		require.NotErrorIs(t, err, ErrNoAnswer, "the machine answered, git did not")
 
 		assert.Empty(t, names(t, dir), "no tree of a fetch that failed")
 
@@ -395,6 +395,9 @@ func TestAMirrorOfAHalfMadeClone(t *testing.T) {
 	release()
 	assert.Equal(t, first, commit)
 }
+
+// treeDirOf is the tree of one commit.
+func (m *Mirror) treeDirOf(commit string) string { return m.treeDir(commit) }
 
 // readAt is the content of a file that a test's page read.
 func readAt(t *testing.T, path string) string {

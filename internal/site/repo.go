@@ -252,6 +252,16 @@ func (r *Repo) Unpushed(ctx context.Context) (int, error) {
 	return n, nil
 }
 
+// Upstream is the commit that the clone's remote-tracking branch of Branch points at, and ""
+// when it never fetched it. It reads the clone, and changes nothing.
+func (r *Repo) Upstream(ctx context.Context) (string, error) {
+	have, err := r.run(ctx, r.Dir, "for-each-ref", "--format=%(objectname)", "refs/remotes/origin/"+r.Branch)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(have), nil
+}
+
 // HeadCommit returns the checkout's current commit hash.
 func (r *Repo) HeadCommit(ctx context.Context) (string, error) {
 	out, err := r.run(ctx, r.Dir, "rev-parse", "HEAD")

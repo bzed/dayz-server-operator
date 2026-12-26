@@ -45,10 +45,10 @@ const (
 // Field is one setting that the web interface shows: where it is in the file, and
 // what it holds.
 type Field struct {
-	Path string // the key path below the settings, e.g. "updates.restart_announce.kick"
-	Kind Kind
+	Path string `json:"path"` // the key path below the settings, e.g. "updates.restart_announce.kick"
+	Kind Kind   `json:"kind"`
 	// Advanced marks the settings behind the details of the page.
-	Advanced bool
+	Advanced bool `json:"advanced,omitempty"`
 }
 
 // fields are the settings in the order of the page: the restarts first, then the

@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -101,21 +103,8 @@ func LoadTree(dir string) (*Tree, error) {
 	if _, err := readStrict(filepath.Join(dir, "site.yaml"), &t.Site, true); err != nil {
 		wrong("", err)
 	}
-	for _, w := range t.Site.Defaults.AdminMap.Watch {
-		if err := w.Validate(); err != nil {
-			wrong("", fmt.Errorf("site.yaml defaults.admin_map: %w", err))
-		}
-	}
-	if err := ValidateMessages(t.Site.Defaults.Messages); err != nil {
-		wrong("", fmt.Errorf("site.yaml defaults.%w", err))
-	}
-	if err := ValidateWelcome(t.Site.Defaults.Welcome); err != nil {
-		wrong("", fmt.Errorf("site.yaml defaults.%w", err))
-	}
-	for name, l := range t.Site.LocalMods {
-		if err := l.Validate(name); err != nil {
-			wrong("", err)
-		}
+	for _, err := range checkSite(t.Site) {
+		wrong("", err)
 	}
 
 	maps, _ := filepath.Glob(filepath.Join(dir, "integrations", "maps", "*.yaml"))
@@ -137,27 +126,13 @@ func LoadTree(dir string) (*Tree, error) {
 	files, _ := filepath.Glob(filepath.Join(dir, "instances", "*", "instance.yaml"))
 	for _, path := range files {
 		dirName := filepath.Base(filepath.Dir(path))
-		var inst Instance
-		if _, err := readStrict(path, &inst, false); err != nil {
-			wrong(dirName, err)
+		data, err := os.ReadFile(path) //nolint:gosec // path is inside the operator's site checkout
+		if err != nil {
+			wrong(dirName, fmt.Errorf("site: read %s: %w", path, err))
 			continue
 		}
-		if inst.Name != dirName {
-			wrong(dirName, fmt.Errorf("%s: name %q does not match directory %q", path, inst.Name, dirName))
-			continue
-		}
-		// The unit of the first would be dzo-job@<name>.service, the job of another server, and that of the
-		// second dzo-apply@site.service, which applies the configuration. Commands read the third as a flag.
-		if strings.HasPrefix(inst.Name, "job@") || strings.HasPrefix(inst.Name, "apply@") || strings.HasPrefix(inst.Name, "-") {
-			wrong(dirName, fmt.Errorf("%s: name %q must not start with \"job@\", \"apply@\" or \"-\"", path, inst.Name))
-			continue
-		}
-		// Its unit would be dzo-watchdog.service, the watchdog of the restart jobs.
-		if inst.Name == "watchdog" {
-			wrong(dirName, fmt.Errorf("%s: name %q must not be \"watchdog\"", path, inst.Name))
-			continue
-		}
-		if err := inst.Validate(); err != nil {
+		inst, err := oneInstance(dirName, path, data)
+		if err != nil {
 			wrong(dirName, err)
 			continue
 		}
@@ -231,6 +206,123 @@ func readStrict(path string, v any, optional bool) (bool, error) {
 		return false, fmt.Errorf("site: parse %s: %w", path, err)
 	}
 	return true, nil
+}
+
+// checkSite checks what the site defaults and the local mod sources of site.yaml say.
+func checkSite(s Site) []error {
+	var errs []error
+	for _, w := range s.Defaults.AdminMap.Watch {
+		if err := w.Validate(); err != nil {
+			errs = append(errs, fmt.Errorf("site.yaml defaults.admin_map: %w", err))
+		}
+	}
+	if err := ValidateMessages(s.Defaults.Messages); err != nil {
+		errs = append(errs, fmt.Errorf("site.yaml defaults.%w", err))
+	}
+	if err := ValidateWelcome(s.Defaults.Welcome); err != nil {
+		errs = append(errs, fmt.Errorf("site.yaml defaults.%w", err))
+	}
+	for name, l := range s.LocalMods {
+		if err := l.Validate(name); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errs
+}
+
+// oneInstance reads the file of the server in dirName from data. path says where the content
+// comes from, for the messages; the file does not have to be there.
+func oneInstance(dirName, path string, data []byte) (Instance, error) {
+	var inst Instance
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	if err := dec.Decode(&inst); err != nil && !errors.Is(err, io.EOF) {
+		return Instance{}, fmt.Errorf("site: parse %s: %w", path, err)
+	}
+	if inst.Name != dirName {
+		return Instance{}, fmt.Errorf("%s: name %q does not match directory %q", path, inst.Name, dirName)
+	}
+	// The unit of the first would be dzo-job@<name>.service, the job of another server, and that of the
+	// second dzo-apply@site.service, which applies the configuration. Commands read the third as a flag.
+	if strings.HasPrefix(inst.Name, "job@") || strings.HasPrefix(inst.Name, "apply@") || strings.HasPrefix(inst.Name, "-") {
+		return Instance{}, fmt.Errorf("%s: name %q must not start with \"job@\", \"apply@\" or \"-\"", path, inst.Name)
+	}
+	// Its unit would be dzo-watchdog.service, the watchdog of the restart jobs.
+	if inst.Name == "watchdog" {
+		return Instance{}, fmt.Errorf("%s: name %q must not be \"watchdog\"", path, inst.Name)
+	}
+	if err := inst.Validate(); err != nil {
+		return Instance{}, err
+	}
+	return inst, nil
+}
+
+// With returns a copy of the tree in which these files have this content: paths below the
+// site as the editor writes them, site.yaml and instances/<name>/instance.yaml. It parses and
+// checks them as LoadTree does, with the same errors, and t itself is not changed.
+func (t *Tree) With(files map[string][]byte) (*Tree, error) {
+	out := &Tree{
+		Dir:                  t.Dir,
+		Site:                 t.Site,
+		Instances:            maps.Clone(t.Instances),
+		Maps:                 t.Maps,
+		Integrations:         t.Integrations,
+		InstanceIntegrations: maps.Clone(t.InstanceIntegrations),
+	}
+	if out.Instances == nil {
+		out.Instances = map[string]Instance{}
+	}
+	var errs []error
+	wrong := func(instance string, err error) { errs = append(errs, &ScopeError{Instance: instance, Err: err}) }
+	rest := make([]string, 0, len(files))
+	for _, path := range slices.Sorted(maps.Keys(files)) {
+		if path == "site.yaml" {
+			var s Site
+			dec := yaml.NewDecoder(bytes.NewReader(files[path]))
+			dec.KnownFields(true)
+			if err := dec.Decode(&s); err != nil && !errors.Is(err, io.EOF) {
+				wrong("", fmt.Errorf("site: parse %s: %w", filepath.Join(t.Dir, path), err))
+				continue
+			}
+			for _, err := range checkSite(s) {
+				wrong("", err)
+			}
+			out.Site = s
+			continue
+		}
+		rest = append(rest, path)
+	}
+	slices.Sort(rest) // the servers in the order of their names
+	for _, path := range rest {
+		name, ok := instanceFile(path)
+		if !ok {
+			wrong("", fmt.Errorf("site: %s is not a file of the site that an edit changes", path))
+			continue
+		}
+		inst, err := oneInstance(name, filepath.Join(t.Dir, filepath.FromSlash(path)), files[path])
+		if err != nil {
+			wrong(name, err)
+			continue
+		}
+		out.Instances[inst.Name] = inst
+	}
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// instanceFile is the name of the server whose file path is, false for any other path.
+func instanceFile(path string) (string, bool) {
+	rest, ok := strings.CutPrefix(path, "instances/")
+	if !ok {
+		return "", false
+	}
+	name, ok := strings.CutSuffix(rest, "/instance.yaml")
+	if !ok || name == "" || strings.Contains(name, "/") {
+		return "", false
+	}
+	return name, true
 }
 
 // Instance returns the named instance or an error listing what exists.
