@@ -444,6 +444,8 @@ func TestCommitNames(t *testing.T) {
 		{"a name and an address", "Bernd <web@dzo.invalid>", "Bernd"},
 		{"only angle brackets", "<>", "dzo web"},
 		{"nothing", "", "dzo web"},
+		{"only what git drops", " .,; ", "dzo web"},
+		{"characters that nobody sees", "An\u0085n\u2028\u200b", "Ann"},
 		{"spaces around", "  Ann  ", "Ann"},
 		{"line breaks and control characters", "Ann\tX\nY", "AnnXY"},
 		{"umlauts and quotes", "Zoë \"quoted\" Ann", "Zoë \"quoted\" Ann"},
@@ -478,12 +480,29 @@ func TestTheConfigOfTheUserDoesNotReachTheCommit(t *testing.T) {
 	require.NoError(t, os.MkdirAll(hookDir, 0o750))
 	require.NoError(t, os.WriteFile(filepath.Join(hookDir, "pre-commit"), []byte("#!/bin/sh\nexit 1\n"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(hookDir, "post-checkout"), []byte("#!/bin/sh\nexit 1\n"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(hookDir, "pre-push"), []byte("#!/bin/sh\nexit 1\n"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(home, ".gitconfig"), []byte(
-		"[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = /nonexistent-gpg\n[core]\n\thooksPath = "+hookDir+"\n"), 0o600))
+		"[log]\n\tshowSignature = true\n[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = /nonexistent-gpg\n[core]\n\thooksPath = "+hookDir+"\n"), 0o600))
 
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "a.yaml"), []byte("a: 2\n"), 0o600))
 	id := commitFiles(t, r, []string{"a.yaml"}, "Ann", "a commit")
 	assert.Len(t, id, 40)
+	require.NoError(t, r.TryPush(t.Context()), "TryPush must not run the hook")
+	require.NoError(t, r.PushCommit(t.Context(), id), "PushCommit must not run the hook")
+
+	// A signed commit, with a verifier that writes something: only the commit is in the list.
+	verify := filepath.Join(home, "gpg")
+	require.NoError(t, os.WriteFile(verify, []byte("#!/bin/sh\necho 'gpg: a signature' >&2\nexit 1\n"), 0o755))
+	raw := runGit(t, dir, "cat-file", "commit", id)
+	head, body, _ := strings.Cut(raw, "\n\n")
+	signed := filepath.Join(home, "signed")
+	require.NoError(t, os.WriteFile(signed, []byte(head+"\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n x\n -----END PGP SIGNATURE-----\n\n"+body), 0o600))
+	sid := strings.TrimSpace(runGit(t, dir, "hash-object", "-t", "commit", "-w", signed))
+	runGit(t, dir, "config", "gpg.program", verify)
+	log, err := r.Log(t.Context(), "", sid, 1)
+	require.NoError(t, err, "Log of a signed commit")
+	require.Len(t, log, 1)
+	assert.Equal(t, sid, log[0].ID)
 
 	require.NoError(t, r.SetTo(t.Context(), tip), "SetTo must not run the hook")
 	assert.Equal(t, "a: 1\n", readFile(t, filepath.Join(dir, "a.yaml")))
@@ -937,4 +956,50 @@ func TestACancelledContextEndsTheCall(t *testing.T) {
 	require.Error(t, err, "Fetch with a cancelled context")
 	require.Error(t, r.SetTo(ctx, strings.Repeat("0", 40)), "SetTo with a cancelled context")
 	assert.Less(t, time.Since(start), 10*time.Second, "a cancelled context ends the call")
+}
+
+// A child of git that lives on, as the shared connection of ssh does, holds the output of
+// git. The call that went through still counts as one.
+func TestAChildThatHoldsTheOutputIsNoFailure(t *testing.T) {
+	t.Parallel()
+
+	r := &Repo{Dir: t.TempDir(), Batch: true}
+	out, err := r.output(t.Context(), r.Dir, "-c", "alias.x=!sleep 7 & echo ok", "x")
+	require.NoError(t, err)
+	assert.Equal(t, "ok\n", string(out))
+}
+
+// A directory without a repository of its own, inside the checkout of another one: git
+// would find that one, and Ensure must not take it for the clone.
+func TestEnsureInsideAnotherCheckout(t *testing.T) {
+	rem := newRemote(t)
+	rem.write(t, "a.yaml", "a: 1\n")
+	rem.commit(t, "first")
+	outer := newCloneDir(t)
+	cloneOf(t, rem, outer)
+
+	r := &Repo{Dir: filepath.Join(outer, "cache", "save"), RemoteURL: rem.bare, Branch: "main", Batch: true}
+	require.NoError(t, os.MkdirAll(r.Dir, 0o750))
+	require.NoError(t, r.Ensure(t.Context(), false), "Ensure")
+	assert.DirExists(t, filepath.Join(r.Dir, ".git"))
+	assert.FileExists(t, filepath.Join(r.Dir, "a.yaml"))
+}
+
+// Two exports of one commit at the same time: both succeed.
+func TestTwoExportsAtOnce(t *testing.T) {
+	rem := newRemote(t)
+	rem.write(t, "a.yaml", "a: 1\n")
+	tip := rem.commit(t, "first")
+	r := cloneOf(t, rem, newCloneDir(t))
+	dir := filepath.Join(t.TempDir(), "tree-"+tip)
+
+	errs := make(chan error)
+	for range 4 {
+		go func() { errs <- r.Export(t.Context(), tip, dir) }()
+	}
+	for range 4 {
+		require.NoError(t, <-errs)
+	}
+	assert.Equal(t, "a: 1\n", readFile(t, filepath.Join(dir, "a.yaml")))
+	onlyEntries(t, filepath.Dir(dir), "tree-"+tip)
 }

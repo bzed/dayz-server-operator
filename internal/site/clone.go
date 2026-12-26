@@ -16,7 +16,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
+	"unicode"
 )
 
 const (
@@ -26,6 +28,8 @@ const (
 	// gitWait is how long git may hold its output open after the context ended.
 	// An ssh child of git can hold it.
 	gitWait = 5 * time.Second
+	// noHooks is the git setting that keeps the hooks of the user out of a clone of dzo.
+	noHooks = "core.hooksPath=/dev/null"
 )
 
 // Commit is one commit of the repository, as the web interface shows it.
@@ -100,6 +104,11 @@ func (r *Repo) call(ctx context.Context, dir string, env []string, stdin []byte,
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return res, fmt.Errorf("site: git %s: %w", redact(strings.Join(args, " ")), ctxErr)
+	}
+	if errors.Is(err, exec.ErrWaitDelay) {
+		// git ended well, and only a child that lives on (the shared connection of ssh) held
+		// its output.
+		return res, nil
 	}
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) {
@@ -232,7 +241,14 @@ func (r *Repo) goodClone(ctx context.Context, bare bool) bool {
 	if err != nil {
 		return false
 	}
-	for _, name := range dirEntries(strings.TrimSpace(string(out))) {
+	gitDir, own := strings.TrimSpace(string(out)), r.Dir
+	if !bare {
+		own = filepath.Join(r.Dir, ".git")
+	}
+	if !sameDir(gitDir, own) {
+		return false // git found a repository around Dir
+	}
+	for _, name := range dirEntries(gitDir) {
 		if strings.HasSuffix(name, ".lock") {
 			return false
 		}
@@ -245,6 +261,13 @@ func (r *Repo) goodClone(ctx context.Context, bare bool) bool {
 	}
 	out, err = r.output(ctx, r.Dir, "symbolic-ref", "--short", "HEAD")
 	return err == nil && strings.TrimSpace(string(out)) == r.Branch
+}
+
+// sameDir reports whether two paths are the same directory.
+func sameDir(a, b string) bool {
+	ai, aErr := os.Stat(a)
+	bi, bErr := os.Stat(b)
+	return aErr == nil && bErr == nil && os.SameFile(ai, bi)
 }
 
 // dirEntries is what a directory holds, and nothing for a directory that is not there.
@@ -296,7 +319,7 @@ func (r *Repo) SetTo(ctx context.Context, commit string) error {
 	if _, err := r.branchRef(); err != nil {
 		return err
 	}
-	if _, err := r.output(ctx, r.Dir, "-c", "core.hooksPath=/dev/null", "checkout", "-f", "-B", r.Branch, commit); err != nil {
+	if _, err := r.output(ctx, r.Dir, "-c", noHooks, "checkout", "-f", "-B", r.Branch, commit); err != nil {
 		return err
 	}
 	_, err := r.output(ctx, r.Dir, "clean", "-ffdxq")
@@ -419,6 +442,9 @@ func (r *Repo) Export(ctx context.Context, commit, dir string) error {
 		return err
 	}
 	if err := os.Rename(tmp, dir); err != nil {
+		if errors.Is(err, fs.ErrExist) || errors.Is(err, syscall.ENOTEMPTY) {
+			return nil // another export of the same commit was faster
+		}
 		return fmt.Errorf("site: %w", err)
 	}
 	return nil
@@ -439,7 +465,7 @@ func (r *Repo) Log(ctx context.Context, from, to string, limit int) ([]Commit, e
 	}
 	// The id, the time and the parents cannot hold the separator, and the subject is
 	// the last field, which takes the rest of the line.
-	args := []string{"log", "-z", "--no-renames", "--format=%H\x1f%at\x1f%P\x1f%an\x1f%s"}
+	args := []string{"log", "-z", "--no-show-signature", "--no-renames", "--format=%H\x1f%at\x1f%P\x1f%an\x1f%s"}
 	if limit > 0 {
 		args = append(args, "--max-count="+strconv.Itoa(limit))
 	}
@@ -536,7 +562,7 @@ func (r *Repo) CommitFiles(ctx context.Context, paths []string, author, message 
 			return "", err
 		}
 	}
-	quiet := []string{"-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false"}
+	quiet := []string{"-c", noHooks, "-c", "commit.gpgsign=false"}
 	stage := append(append([]string{}, quiet...), "--literal-pathspecs", "add", "--")
 	stage = append(stage, paths...)
 	if _, err := r.output(ctx, r.Dir, stage...); err != nil {
@@ -570,17 +596,18 @@ func (r *Repo) CommitFiles(ctx context.Context, paths []string, author, message 
 }
 
 // authorName is the display name of a commit: an address in angle brackets is not part
-// of it, and the characters that git would read as one, a line break or a control
-// character are dropped. A name that is empty is "dzo web".
+// of it, and the characters that git would read as one, a line break or a character
+// that nobody sees are dropped. A name that says nothing is "dzo web".
 func authorName(author string) string {
 	name, _, _ := strings.Cut(author, "<")
 	name = strings.Map(func(c rune) rune {
-		if c == '<' || c == '>' || c < ' ' || c == 0x7f {
+		if c == '<' || c == '>' || !unicode.IsPrint(c) {
 			return -1
 		}
 		return c
 	}, name)
-	if name = strings.TrimSpace(name); name == "" {
+	// git refuses a name of nothing but these characters.
+	if name = strings.TrimSpace(name); strings.Trim(name, " .,:;\"\\'") == "" {
 		return "dzo web"
 	}
 	return name
@@ -592,7 +619,7 @@ func (r *Repo) TryPush(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	args := []string{"push", "--dry-run", "--porcelain", "origin", ref + ":" + ref}
+	args := []string{"-c", noHooks, "push", "--dry-run", "--porcelain", "origin", ref + ":" + ref}
 	res, err := r.call(ctx, r.Dir, nil, nil, args...)
 	if err != nil {
 		return err
@@ -614,7 +641,7 @@ func (r *Repo) PushCommit(ctx context.Context, commit string) error {
 	if err != nil {
 		return err
 	}
-	args := []string{"push", "--porcelain", "origin", commit + ":" + ref}
+	args := []string{"-c", noHooks, "push", "--porcelain", "origin", commit + ":" + ref}
 	res, err := r.call(ctx, r.Dir, nil, nil, args...)
 	if err != nil {
 		return err
