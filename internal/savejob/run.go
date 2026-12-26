@@ -134,21 +134,27 @@ func (r Runner) Run(ctx context.Context, id string) error {
 	run, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil) // the context ends with the save
 	j := &job{
-		r: r, ctx: run, parent: ctx, stop: make(chan struct{}),
+		r: r, ctx: run, cancel: cancel, parent: ctx,
 		rec: Record{Request: req, Phase: PhaseFetching, Began: now, Updated: now},
 	}
 	if err := j.save(); err != nil {
 		return err
 	}
-	watching := make(chan struct{})
+	return j.end(j.work())
+}
+
+// watch looks for a cancel until the returned function is called, which waits for the look
+// that is under way: after it, no cancel ends the context any more.
+func (j *job) watch() (stop func()) {
+	done, watching := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(watching)
-		r.lookCancel(j.stop, run, cancel, req.ID)
+		j.r.lookCancel(done, j.ctx, j.cancel, j.rec.ID)
 	}()
-	err = j.work()
-	j.watch.Do(func() { close(j.stop) })
-	<-watching
-	return j.end(err)
+	return sync.OnceFunc(func() {
+		close(done)
+		<-watching
+	})
 }
 
 // lookCancel ends a save when the web interface asks for it. It stops looking once the push
@@ -179,9 +185,8 @@ func (r Runner) lookCancel(stop <-chan struct{}, run context.Context, cancel con
 type job struct {
 	r      Runner
 	ctx    context.Context // ends when the save is cancelled
+	cancel context.CancelCauseFunc
 	parent context.Context // the context of Run: ends when the process is stopped
-	stop   chan struct{}   // closed when the cancel file counts no more
-	watch  sync.Once
 	rec    Record
 	edited map[string][]byte // the files of the edits, as they are written
 	pushes bool              // whether the edits go to the branch
@@ -191,7 +196,7 @@ type job struct {
 func (j *job) work() error {
 	for j.rec.Round = 0; j.rec.Round < maxRounds; j.rec.Round++ {
 		if j.rec.Round > 0 {
-			j.rec.Phase, j.rec.Commit = PhaseFetching, ""
+			j.rec.Phase, j.rec.Commit, j.rec.Download, j.rec.Warnings = PhaseFetching, "", nil, nil
 			j.edited, j.pushes = nil, false
 			if err := j.save(); err != nil {
 				return err
@@ -209,6 +214,8 @@ func (j *job) work() error {
 
 // round is one try at the save: fetch, edit, download, check, push and apply.
 func (j *job) round() error {
+	unwatch := j.watch()
+	defer unwatch()
 	tip, err := j.atTheTip()
 	if err != nil {
 		return err
@@ -240,7 +247,7 @@ func (j *job) round() error {
 	if err := j.check(tip, along); err != nil {
 		return err
 	}
-	return j.push(tip)
+	return j.push(tip, unwatch)
 }
 
 // atTheTip puts the clone on the tip of the branch and returns it. A clone that cannot be
@@ -254,8 +261,8 @@ func (j *job) atTheTip() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := c.SetTo(j.ctx, tip); err == nil {
-		return tip, nil
+	if err := c.SetTo(j.ctx, tip); err == nil || j.ctx.Err() != nil {
+		return tip, err
 	}
 	if err := os.RemoveAll(c.Dir); err != nil {
 		return "", fmt.Errorf("savejob: %w", err)
@@ -353,7 +360,7 @@ func (j *job) gone(tip string) error {
 		if errors.Is(err, fs.ErrNotExist) {
 			return &configedit.MissingError{Name: e.Instance}
 		}
-		if err != nil {
+		if err != nil && !errors.Is(err, site.ErrLink) { // conflicts says what to do about a link
 			return err
 		}
 	}
@@ -562,19 +569,19 @@ func (j *job) blame(along []site.Commit, failure error) error {
 }
 
 // push takes the lock of the servers' checkout, commits the edited files, pushes them and
-// brings the checkout to what was pushed.
-func (j *job) push(tip string) error {
+// brings the checkout to what was pushed. unwatch ends the look for a cancel.
+func (j *job) push(tip string, unwatch func()) error {
 	unlock, err := j.lock()
 	if err != nil {
 		return err
 	}
 	// The last look at the cancel file: a save whose push has begun counts no cancel.
+	unwatch()
 	if j.r.Store.Cancelled(j.rec.ID) {
 		unlock()
 		return errCancelled
 	}
 	j.rec.Phase = PhasePushing
-	j.watch.Do(func() { close(j.stop) })
 	if err := j.save(); err != nil {
 		unlock()
 		return err

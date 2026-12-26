@@ -802,6 +802,7 @@ func TestSomebodyPushedBeforeTheDownload(t *testing.T) {
 func TestSomebodyPushedAfterTheDownload(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
+	e.warnings = []string{"Steam does not answer"}
 	var other string
 	var once sync.Once
 	e.onDownload = func(string) {
@@ -815,6 +816,7 @@ func TestSomebodyPushedAfterTheDownload(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, savejob.PhaseDone, rec.Phase)
 	assert.Equal(t, 1, rec.Round, "the save worked a second time")
+	assert.Equal(t, e.warnings, rec.Warnings, "a warning of the first try is not there twice")
 	assert.Equal(t, 2, count(e.called(), "download"), "the mods are downloaded again")
 	assert.Equal(t, 2, count(e.called(), "check"), "the site is checked again")
 	require.Len(t, rec.Along, 1)
@@ -1095,6 +1097,62 @@ func TestCancelUntilThePush(t *testing.T) {
 			e.assertServers(t)
 		})
 	}
+}
+
+// A save that starts again on a branch that moved can be cancelled like in its first try.
+func TestCancelInTheSecondRound(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.poll = make(chan time.Time, 1)
+	rounds := 0
+	e.onDownload = func(string) {
+		rounds++
+		if rounds == 1 {
+			e.repo.write(t, "instances/chernarus/notes.txt", "a note\n")
+			e.repo.commit(t, "chernarus: a note")
+			return
+		}
+		require.NoError(t, e.store.PutCancel("0123456789abcdef"))
+		e.poll <- time.Now()
+		e.block = "download"
+	}
+	ctx, cancel := context.WithTimeout(e.ctx, 20*time.Second)
+	defer cancel()
+	e.ctx = ctx
+
+	rec, err := e.save(e.request(off()))
+	require.NoError(t, err)
+	assert.Equal(t, savejob.PhaseCancelled, rec.Phase)
+	assert.Equal(t, 2, rounds)
+	assert.False(t, rec.Pushed)
+	assert.False(t, e.applied)
+}
+
+// A cancel does not touch the clone: the next save uses it.
+func TestACancelKeepsTheClone(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	marker := filepath.Join(e.clone.Dir, ".git", "marker")
+	require.NoError(t, os.WriteFile(marker, []byte("x"), 0o600))
+	e.cancel()
+
+	_, err := e.save(e.request(off()))
+	require.Error(t, err)
+	assert.FileExists(t, marker)
+}
+
+// A server whose file is reached through a symbolic link: the text says what to do.
+func TestALinkIsLeftToGit(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.repo.remove(t, "instances/livonia")
+	require.NoError(t, os.Symlink("chernarus", filepath.Join(e.repo.work, "instances", "livonia")))
+	e.repo.commit(t, "livonia is a link")
+
+	rec, err := e.save(e.request(off()))
+	require.Error(t, err)
+	assert.Contains(t, rec.Error, "has to be made in git")
+	assert.Empty(t, e.called())
 }
 
 func TestACancelAfterThePushCountsNoMore(t *testing.T) {
