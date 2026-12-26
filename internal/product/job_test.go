@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -301,4 +302,16 @@ esac
 	mods, err = RunWorkshopDownload(t.Context(), WorkshopDownloadOptions{Command: script, Account: "bob", WorkshopAppID: 1, ItemIDs: []uint64{1}, OnLogin: see})
 	require.NoError(t, err)
 	return seen, app, mods
+}
+
+func TestTheLoginCheckDoesNotWaitForAnotherJob(t *testing.T) {
+	in := &Installer{CacheRoot: t.TempDir(), Command: writeFakeSteamcmd(t, ""), Account: "bob"}
+	unlock, err := in.lockSteam()
+	require.NoError(t, err)
+	done := make(chan error, 1)
+	go func() { done <- in.CheckLogin(t.Context()) }()
+	require.Eventually(t, func() bool { return len(done) > 0 }, 10*time.Second, 10*time.Millisecond, "CheckLogin waits for the other job")
+	require.ErrorIs(t, <-done, ErrSteamBusy)
+	unlock()
+	require.NoError(t, in.CheckLogin(t.Context()))
 }

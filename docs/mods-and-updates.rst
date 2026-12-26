@@ -268,6 +268,9 @@ dzo never retries a failed password or code automatically, so it cannot lock
 the account. The update check also tests the session when no mod has an update,
 so an expired login is noticed before an update needs it. It does this when the
 ``check_interval`` of a server is due and a server that is due has a workshop mod.
+It also tests the session when the lookup of the mod versions fails. If another
+steamcmd job runs, for example a long ``dzo product update``, the check does not
+wait to test the session: that job tests it at its start.
 
 Every command that runs steamcmd records the result of its login: the update
 check, ``dzo product install``, ``dzo product update``, ``dzo mod add``,

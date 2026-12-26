@@ -10,6 +10,7 @@
 package cache
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -59,11 +60,27 @@ func (s *Store) withLock(fn func() error) error {
 // Flock takes an exclusive advisory lock on path (created if missing) and
 // returns the function that releases it. It blocks until the lock is free.
 func Flock(path string) (unlock func(), err error) {
+	return flock(path, syscall.LOCK_EX)
+}
+
+// ErrLocked: another process, or another part of this one, holds the lock.
+var ErrLocked = errors.New("cache: the lock is held")
+
+// TryFlock is Flock without the wait: it returns ErrLocked when the lock is not free.
+func TryFlock(path string) (unlock func(), err error) {
+	unlock, err = flock(path, syscall.LOCK_EX|syscall.LOCK_NB)
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		return nil, ErrLocked
+	}
+	return unlock, err
+}
+
+func flock(path string, how int) (unlock func(), err error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // path is a dzo-configured cache dir + a constant filename
 	if err != nil {
 		return nil, fmt.Errorf("cache: open lock file: %w", err)
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+	if err := syscall.Flock(int(f.Fd()), how); err != nil {
 		_ = f.Close()
 		return nil, fmt.Errorf("cache: acquire lock: %w", err)
 	}

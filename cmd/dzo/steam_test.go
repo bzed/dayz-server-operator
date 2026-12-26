@@ -5,14 +5,19 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/bzed/dayz-server-operator/internal/cache"
+	"github.com/bzed/dayz-server-operator/internal/product"
 	"github.com/bzed/dayz-server-operator/internal/steam"
 )
 
@@ -242,4 +247,50 @@ func TestTheUpdateCheckTestsTheLoginOnce(t *testing.T) {
 	require.NoError(t, err, out)
 	assert.Equal(t, 1, logins(), "the login of the download is enough")
 	assert.NotNil(t, e.loginState(t).LastSuccessAt)
+}
+
+func TestTheUpdateCheckTestsTheLoginAfterAFailedLookup(t *testing.T) {
+	e := newInstallEnv(t)
+	out, err := e.run(t, "mod", "update")
+	require.NoError(t, err, out)
+	details := steamDetails
+	t.Cleanup(func() { steamDetails = details })
+	steamDetails = func(context.Context, []uint64) (map[uint64]product.FileDetails, error) {
+		return nil, errors.New("the Web API is down")
+	}
+
+	before := e.loginState(t).LastSuccessAt
+	out, err = e.run(t, "update", "check") // a login that works does not hide the failed lookup
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "the Web API is down")
+	assert.NotEqual(t, before, e.loginState(t).LastSuccessAt)
+}
+
+func TestTheUpdateCheckSeesAnExpiredLoginAfterAFailedLookup(t *testing.T) {
+	e := newInstallEnv(t)
+	details := steamDetails
+	t.Cleanup(func() { steamDetails = details })
+	steamDetails = func(context.Context, []uint64) (map[uint64]product.FileDetails, error) {
+		return nil, errors.New("the Web API is down")
+	}
+	e.steamSays(t, noSession)
+	out, err := e.run(t, "update", "check")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "paused: Steam wants a login")
+	assert.True(t, e.loginState(t).AuthRequired)
+}
+
+func TestTheUpdateCheckDoesNotWaitForAnotherSteamcmd(t *testing.T) {
+	e := newInstallEnv(t)
+	out, err := e.run(t, "mod", "update")
+	require.NoError(t, err, out)
+	unlock, err := cache.Flock(filepath.Join(e.data, "cache", "steamcmd", ".lock"))
+	require.NoError(t, err)
+	timer := time.AfterFunc(20*time.Second, unlock) // without the fix the check waits: let it end
+	out, err = e.run(t, "update", "check")
+	require.True(t, timer.Stop(), "the update check waited for the other job")
+	unlock()
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "another steamcmd job runs")
+	assert.NotContains(t, out, "refresh failed")
 }

@@ -24,6 +24,7 @@ import (
 	"github.com/bzed/dayz-server-operator/internal/instance"
 	"github.com/bzed/dayz-server-operator/internal/jobs"
 	"github.com/bzed/dayz-server-operator/internal/notify"
+	"github.com/bzed/dayz-server-operator/internal/product"
 	"github.com/bzed/dayz-server-operator/internal/resolve"
 	"github.com/bzed/dayz-server-operator/internal/safefs"
 	"github.com/bzed/dayz-server-operator/internal/site"
@@ -256,16 +257,28 @@ func newUpdateCheckCmd() *cobra.Command {
 					set = mergeSets(set, s)
 				}
 				f.loginTested = false
-				if err := installMods(cmd, &f, cfg, tree, set, false); err != nil || f.loginTested || len(set.workshop) == 0 {
-					return err
+				installErr := installMods(cmd, &f, cfg, tree, set, false)
+				if f.loginTested || len(set.workshop) == 0 {
+					return installErr
 				}
-				// Nothing was to download, so steamcmd did not run. Test the login anyway: an expired one
-				// shall show before an update needs it.
+				// steamcmd did not run: nothing was to download, or something failed before. Test the login
+				// anyway: an expired one shall show before an update needs it.
 				in, err := f.installer(cmd, cfg)
 				if err != nil {
 					return err
 				}
-				return in.CheckLogin(ctx)
+				err = in.CheckLogin(ctx)
+				if errors.Is(err, product.ErrSteamBusy) {
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "the Steam login is not tested now: another steamcmd job runs, which tests it\n")
+					err = nil
+				}
+				switch {
+				case installErr == nil:
+					return err
+				case err == nil:
+					return installErr
+				}
+				return fmt.Errorf("%w; %w", installErr, err)
 			}
 			e.Launch = func(ctx context.Context, inst *resolve.Instance, mods []string, t jobs.Timeline) error {
 				t.Text = jobs.OneLine(t.Text, jobs.MaxText)
