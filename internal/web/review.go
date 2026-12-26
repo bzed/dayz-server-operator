@@ -122,13 +122,16 @@ type saveRow struct {
 // reviewForm is what a review or a save carries: the body of the page, the offers with the ones that are
 // ticked, and the message.
 type reviewForm struct {
-	Body     api.SaveBody
-	HasBody  bool // the form carried the body of a review, which a save needs
-	Offers   []api.AlsoIn
-	Ticked   []int
-	Message  string
-	Proposed string
-	From     string // the server of the page, for the page that it loads again after a save
+	Body    api.SaveBody
+	HasBody bool // the form carried the body of a review, which a save needs
+	// SiteDefaults says that the form named the page of the site defaults: a page named and
+	// left empty. A form that names no page is a dialog.
+	SiteDefaults bool
+	Offers       []api.AlsoIn
+	Ticked       []int
+	Message      string
+	Proposed     string
+	From         string // the server of the page, for the page that it loads again after a save
 }
 
 // readReview reads the form of a review: the rows of a settings page, or the hidden body of a review that is
@@ -163,6 +166,7 @@ func readRounds(r *http.Request) (reviewForm, error) {
 	var f reviewForm
 	// The page comes first: every answer says where the person goes back to, also one that is a refusal.
 	f.From = r.PostFormValue("from")
+	f.SiteDefaults = r.PostForm.Has("from") && strings.TrimSpace(f.From) == ""
 	raw := r.PostFormValue("body")
 	if raw == "" {
 		return f, nil
@@ -371,12 +375,25 @@ func (s *Server) reviewPost(w http.ResponseWriter, r *http.Request, b *Backend, 
 		return
 	}
 	body := f.saved()
+	if !f.HasBody && len(body.Edits) == 0 {
+		// A page whose form says what the repository says: a save would write nothing, and
+		// there is nothing to ask the API about.
+		s.render(w, "review", reviewNothingToSave(b.Name, inst, f))
+		return
+	}
 	p, err := c.Preview(r.Context(), body)
 	if err != nil {
 		s.reviewRefused(w, r, c, b, inst, view, f, err)
 		return
 	}
 	s.render(w, "review", reviewOf(b.Name, inst, jsonOf(f.Body), f, p, s.now()))
+}
+
+// reviewNothingToSave is the dialog of a form that would change nothing.
+func reviewNothingToSave(backend, instance string, f reviewForm) reviewView {
+	return reviewView{Backend: backend, Instance: instance, Title: "There is nothing to save",
+		Err:  "There is nothing to save: the page says the same as the repository.",
+		Body: jsonOf(f.Body), From: cmp.Or(plainName(f.From), instance)}
 }
 
 // configOf is the page that a review is about: those of the site defaults without a server,
@@ -409,7 +426,7 @@ func (s *Server) configSave(w http.ResponseWriter, r *http.Request, b *Backend, 
 		s.reviewRefused(w, r, c, b, instanceOfEdits(body.Edits), api.ConfigView{}, f, err)
 		return
 	}
-	s.saved(w, backTo(b.Name, f.From, body.Edits), id)
+	s.saved(w, backTo(b.Name, f, body.Edits), id)
 }
 
 // saved answers a save that began: the page that the form came from loads itself again, and says how far
@@ -423,15 +440,18 @@ func (s *Server) saved(w http.ResponseWriter, page, id string) {
 
 // backTo is the page that a save was begun from: the settings of the server of the page, else those of the
 // server of its first edit, else the dashboard. It is built here, never taken as a path from the form.
-func backTo(backend, from string, edits []configedit.Edit) string {
-	if name := plainName(from); name != "" {
+func backTo(backend string, f reviewForm, edits []configedit.Edit) string {
+	if name := plainName(f.From); name != "" {
 		return "/b/" + backend + "/i/" + name + "/settings"
+	}
+	if f.SiteDefaults {
+		return "/b/" + backend + "/settings" // the site defaults have a page of their own
 	}
 	if name := instanceOfEdits(edits); name != "" {
 		return "/b/" + backend + "/i/" + name + "/settings"
 	}
 	if len(edits) > 0 {
-		return "/b/" + backend + "/settings" // the site defaults have a page of their own
+		return "/b/" + backend + "/settings"
 	}
 	return "/b/" + backend + "/"
 }
@@ -835,7 +855,11 @@ func (s *Server) afterOf(r *http.Request, b *Backend, inst string, st admin.Stat
 	}
 	// The changes of a save come back on a page that can change the list, and on no other.
 	if canEdit && rec.Final() && !rec.Pushed && (rec.Phase == savejob.PhaseFailed || rec.Phase == savejob.PhaseCancelled) {
-		first := cmp.Or(instanceOfEdits(rec.Edits), inst)
+		// The page of the first edit, also when that edit is about the site defaults.
+		first := inst
+		if len(rec.Edits) > 0 {
+			first = rec.Edits[0].Instance
+		}
 		after.Again = pageBase(b.Name, first) + "/settings?again=" + url.QueryEscape(rec.ID)
 	}
 	after.Others = otherPages(b.Name, rec.Edits, inst)

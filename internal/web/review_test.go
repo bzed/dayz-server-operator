@@ -447,19 +447,24 @@ func TestSaveLoadsThePageOfItsForm(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, from string
+		noFrom     bool // the form names no page at all, as a save of a dialog does
 		edits      []configedit.Edit
 		want       string
 	}{
-		{"the server of the page", "alpha", withInstance("alpha"), "/b/main/i/alpha/settings"},
-		{"no server in the form", "", withInstance("beta"), "/b/main/i/beta/settings"},
-		{"no server at all", "", nil, "/b/main/"},
-		{"a path in the form", "../../etc", withInstance("beta"), "/b/main/i/beta/settings"},
-		{"a host in the form", "//evil.example", nil, "/b/main/"},
+		{"the server of the page", "alpha", false, withInstance("alpha"), "/b/main/i/alpha/settings"},
+		{"the site defaults, named by an empty page", "", false, withInstance("beta"), "/b/main/settings"},
+		{"no page in the form", "", true, withInstance("beta"), "/b/main/i/beta/settings"},
+		{"no page and no server at all", "", true, nil, "/b/main/"},
+		{"a path in the form", "../../etc", false, withInstance("beta"), "/b/main/i/beta/settings"},
+		{"a host in the form", "//evil.example", false, nil, "/b/main/"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e, p := reviewEnv(t)
 			p.with(func(p *papers) { p.saveID = "1a2b3c4d" })
-			form := url.Values{"body": {jsonOf(api.SaveBody{Base: "9f2c41d", Edits: tc.edits})}, "from": {tc.from}}
+			form := url.Values{"body": {jsonOf(api.SaveBody{Base: "9f2c41d", Edits: tc.edits})}}
+			if !tc.noFrom {
+				form.Set("from", tc.from)
+			}
 			resp := e.send(t, savePath, form, e.csrf)
 			defer func() { _ = resp.Body.Close() }()
 			assert.Equal(t, http.StatusNoContent, resp.StatusCode)

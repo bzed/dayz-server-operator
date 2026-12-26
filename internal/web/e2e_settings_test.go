@@ -7,6 +7,7 @@ package web
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os/exec"
 	"strconv"
@@ -431,10 +432,11 @@ func TestE2ESettingsSwitchesQuietHoursOffAndOn(t *testing.T) {
 	before := s.file(t, "instances/alpha/instance.yaml")
 	require.Contains(t, before, `quiet_hours: ["18:00-24:00"]`)
 
-	// A file with quiet hours of its own: the page says so, and offers no way back to the defaults.
+	// A file with quiet hours of its own: the page says so, and the way back to the defaults of
+	// the site is one of the choices, also when they are none.
 	b.shows(t, `[data-path="updates.quiet_hours"] .setval`, "18:00-24:00, own value", "the value of the file")
-	assert.Equal(t, 0, b.count(`[data-path="updates.quiet_hours"] input[value="default"]`),
-		"nothing above a server for a setting that has no default of dzo or of the site")
+	b.shows(t, `[data-path="updates.quiet_hours"]`, "As the site defaults: none", "the way back to the defaults")
+	assert.Equal(t, 1, b.count(`[data-path="updates.quiet_hours"] input[value="default"]`), "one choice for the defaults")
 
 	s.saver.steps.let() // a save of the times downloads nothing
 	b.radioOf(t, "off")
@@ -562,4 +564,179 @@ func TestE2ESettingsTimesOnAPhone(t *testing.T) {
 	b.click(t, `[data-path="updates.quiet_hours"] input[value="off"]`)
 	require.Eventually(t, func() bool { return !b.barHidden() }, 10*time.Second, 20*time.Millisecond, "the bar is there")
 	require.Equal(t, 0, b.scrollX(), "the field of the ranges does not widen the page")
+}
+
+// The changes of a save of the times that failed come back on the page, and count as changes
+// again: a save of a time and of "No quiet hours" is not lost.
+func TestE2ESettingsOpensTheChangesOfAFailedSave(t *testing.T) {
+	t.Parallel()
+	s := newSavesAt(t, quietSite())
+	s.saver.steps.let() // nothing waits
+	s.saver.steps.checkErr = errors.New("the render of alpha failed")
+	b := s.settingsReady(t, alpha+"/settings")
+
+	// One time of the server, and the quiet hours switched off.
+	const block = `[data-path="restarts.schedule"]`
+	b.run(t, chromedp.Focus(block+" .setchange", chromedp.ByQuery))
+	b.key(t, kb.Enter)
+	b.key(t, "06:00")
+	b.radioOf(t, "off")
+	require.Eventually(t, func() bool { return !b.barHidden() }, 10*time.Second, 20*time.Millisecond, "the changes wait")
+	assert.Equal(t, "2 changes, not saved", b.textOf(".setcount"))
+
+	s.review(t, b)
+	b.run(t, chromedp.Focus("#review button[type=submit]", chromedp.ByQuery))
+	b.key(t, kb.Enter)
+	b.shows(t, "#savestate", "The save failed. Nothing was changed.", "what came of it")
+
+	// The changes of the save come back, and the page counts them again.
+	b.click(t, afterBox+" a[href*='again=']")
+	require.Eventually(t, func() bool { return b.truth(`location.search.indexOf("again=") >= 0`) },
+		10*time.Second, 20*time.Millisecond, "the page that holds the changes")
+	require.Eventually(t, func() bool {
+		return b.truth(`document.readyState === 'complete' && !!document.querySelector('.setform.live')`)
+	}, 20*time.Second, 50*time.Millisecond, "the script has the form")
+	require.Eventually(t, func() bool { return !b.barHidden() }, 15*time.Second, 50*time.Millisecond,
+		"the changes are on the page again")
+	assert.Equal(t, "2 changes, not saved", b.textOf(".setcount"))
+	assert.Equal(t, "off", b.valueOf(`input[type=radio][name="use.updates.quiet_hours"]:checked`), "the choice of the save")
+	assert.Equal(t, 1, b.count(block+" .setone"), "the entry of the save")
+
+	// The review holds exactly these two changes.
+	s.review(t, b)
+	assert.Contains(t, b.textOf("#review"), "Review 2 changes", "both changes of the save")
+	assert.Contains(t, b.textOf("#review"), "06:00")
+}
+
+// A countdown is one setting: one Change shows its three numbers, and a number that a person
+// types is a change of that number only.
+func TestE2ESettingsEditsTheCountdownAtOnce(t *testing.T) {
+	t.Parallel()
+	s := newSavesAt(t, quietSite())
+	b := s.settingsReady(t, alpha+"/settings")
+	const block = `[data-path="restarts.announce.minutes"]`
+
+	assert.Equal(t, 1, b.count(block+" .setchange"), "one Change for the whole countdown")
+	assert.Equal(t, 0, b.count(block+" .setctl[style*='display: block']"), "the numbers are closed")
+	b.run(t, chromedp.Focus(block+" .setchange", chromedp.ByQuery))
+	b.key(t, kb.Enter)
+	b.focusOn(t, block+` input[name="set.restarts.announce.minutes"]`, "the first number has the focus")
+	assert.Equal(t, 3, b.count(block+" input[type=number]"), "three numbers")
+	assert.True(t, b.truth(`(function(){
+	  var t = Array.prototype.map.call(document.querySelectorAll('`+block+` input[type=number]'), function (i) {
+	    return Math.round(i.getBoundingClientRect().top); });
+	  return t.length === 3 && t[0] === t[1] && t[1] === t[2];
+	})()`), "the three numbers stand in one row")
+
+	b.key(t, "30")
+	require.Eventually(t, func() bool { return !b.barHidden() }, 10*time.Second, 20*time.Millisecond, "a change waits")
+	assert.Equal(t, "1 change, not saved", b.textOf(".setcount"), "the countdown counts once")
+
+	// The review sends the one number, not three.
+	s.review(t, b)
+	assert.Contains(t, b.textOf("#review"), "Review 1 change")
+	assert.Contains(t, b.textOf("#review"), "announce:")
+}
+
+// A value that was refused is marked at its field, and the mark goes with the next answer or
+// with the next letter that the person types.
+func TestE2ESettingsForgetsAMark(t *testing.T) {
+	t.Parallel()
+	s := newSavesAt(t, quietSite())
+	b := s.settingsReady(t, alpha+"/settings")
+	const block = `[data-path="updates.min_restart_interval"]`
+
+	b.run(t, chromedp.Focus(block+" .setchange", chromedp.ByQuery))
+	b.key(t, kb.Enter)
+	b.key(t, "banana")
+	s.review(t, b)
+	b.shows(t, "#review", "is not a duration", "what is wrong with the value")
+	b.click(t, "#review [data-goto-field]")
+	require.Eventually(t, func() bool {
+		return b.truth(`document.querySelector('[data-path="updates.min_restart_interval"] input[name="set.updates.min_restart_interval"]').getAttribute('aria-invalid') === 'true'`)
+	}, 10*time.Second, 20*time.Millisecond, "the field of the refused value is marked")
+
+	// A letter that the person types takes the mark away: the value is being corrected.
+	b.run(t, chromedp.Focus(block+` input[name="set.updates.min_restart_interval"]`, chromedp.ByQuery),
+		chromedp.Evaluate(`document.activeElement.select()`, nil))
+	b.key(t, "1h")
+	require.Eventually(t, func() bool {
+		return b.truth(`!document.querySelector('[data-path="updates.min_restart_interval"] input[name="set.updates.min_restart_interval"]').hasAttribute('aria-invalid')`)
+	}, 10*time.Second, 20*time.Millisecond, "the mark is gone with the correction")
+
+	// A good review with Back leaves no mark and no error for the next one.
+	s.review(t, b)
+	b.shows(t, "#review", "Review 1 change", "a change that can be saved")
+	b.key(t, kb.Escape)
+	require.Eventually(t, func() bool { return b.truth(`!document.querySelector('#review').open`) },
+		10*time.Second, 20*time.Millisecond, "the dialog is closed")
+	assert.True(t, b.truth(`!document.querySelector('.setprob') &&
+		!document.querySelector('[data-path="updates.min_restart_interval"] input[aria-invalid]')`),
+		"no mark and no error of an answer before")
+}
+
+// The text of the value stands only while the fields are away: with a value of its own the page
+// shows the fields, and the way back to the default says that it is one.
+func TestE2ESettingsHidesTheValueThatItShows(t *testing.T) {
+	t.Parallel()
+	s := newSavesAt(t, quietSite())
+	b := s.settingsReady(t, alpha+"/settings")
+	const block = `[data-path="updates.min_restart_interval"]`
+
+	// The value of the default as text, the fields away, no way back to a default that counts.
+	assert.True(t, b.truth(shownAt(block, ".setval")), "the text of the value")
+	was := strings.TrimSpace(b.textOf(block + " .setval"))
+	require.NotEmpty(t, was, "the text of the value says something")
+	assert.False(t, b.truth(shownAt(block, ".setreset")), "no way back without a value of its own")
+	assert.False(t, b.truth(`document.querySelector('`+block+`').hasAttribute('data-open')`), "the fields are away")
+
+	// A value of its own: the fields stand there, the text of the value is away, and the way back
+	// to the default says that it is one.
+	b.run(t, chromedp.Focus(block+" .setchange", chromedp.ByQuery))
+	b.key(t, kb.Enter)
+	b.key(t, "1h")
+	require.Eventually(t, func() bool {
+		return b.truth(`document.querySelector('` + block + `').hasAttribute('data-open')`)
+	}, 10*time.Second, 20*time.Millisecond, "the fields of the value of its own")
+	assert.False(t, b.truth(shownAt(block, ".setval")), "no text of the value beside the fields")
+	assert.True(t, b.truth(shownAt(block, ".setreset")), "the way back to the default")
+
+	// Back at the default, the text of the value stands there instead.
+	b.run(t, chromedp.Focus(block+" .setreset", chromedp.ByQuery))
+	b.key(t, kb.Enter)
+	require.Eventually(t, func() bool {
+		return b.truth(shownAt(block, ".setval")) && !b.truth(`document.querySelector('`+block+`').hasAttribute('data-open')`)
+	}, 10*time.Second, 20*time.Millisecond, "the value of the default as text")
+	assert.Equal(t, was, strings.TrimSpace(b.textOf(block+" .setval")), "the text of the value, as it stood")
+	assert.True(t, b.barHidden(), "the value that the page showed is back")
+}
+
+// The ranges of the quiet hours stand while they are the value of the server; the way back to
+// the defaults of the site takes them away again, and the page says which choice that is.
+func TestE2ESettingsTakesTheQuietHoursBackToTheSiteDefaults(t *testing.T) {
+	t.Parallel()
+	s := newSavesAt(t, quietSite())
+	b := s.settingsReady(t, alpha+"/settings")
+	const block = `[data-path="updates.quiet_hours"]`
+
+	require.True(t, b.truth(`document.querySelector('`+block+`').hasAttribute('data-open')`),
+		"a value of its own shows its fields")
+	b.run(t, chromedp.Focus(block+" .setreset", chromedp.ByQuery))
+	b.key(t, kb.Enter)
+	require.Eventually(t, func() bool {
+		return b.truth(`!document.querySelector('` + block + `').hasAttribute('data-open')`)
+	}, 10*time.Second, 20*time.Millisecond, "the ranges are away")
+	assert.Equal(t, "default", b.valueOf(`input[type=radio][name="use.updates.quiet_hours"]:checked`),
+		"the choice of the defaults of the site")
+	assert.Equal(t, "1 change, not saved", b.textOf(".setcount"), "the way back is a change")
+
+	// The review takes the line away, and the site defaults count again.
+	s.review(t, b)
+	assert.Contains(t, b.textOf("#review"), "Review 1 change")
+	assert.Contains(t, b.textOf("#review"), "quiet_hours")
+}
+
+// shownAt is script that says whether the element of a setting is on the page and shown.
+func shownAt(block, sel string) string {
+	return `(function(){ var e = document.querySelector('` + block + ` ` + sel + `'); return !!(e && e.offsetParent); })()`
 }

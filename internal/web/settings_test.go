@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io/fs"
 	"net/http"
 	"net/url"
@@ -584,6 +585,9 @@ func timePage(own, def map[string]string) api.ConfigView {
 		Ways: []string{"chat", "notification"}, Settings: settingsOfPage(own, def, "dzo")}
 }
 
+// stateOf is what a page of this view carries of its settings, as its form sends it.
+func stateOf(view api.ConfigView) string { return jsonOf(carriedSettings(view.Settings)) }
+
 // setIn is the part of a page that holds one setting, empty without one.
 func setIn(body, path string) string {
 	_, rest, ok := strings.Cut(body, `data-path="`+path+`"`)
@@ -592,6 +596,132 @@ func setIn(body, path string) string {
 	}
 	part, _, _ := strings.Cut(rest, `data-path="`)
 	return part
+}
+
+// carriedOf is the state that the page rendered of its settings, as the form of it sends it back.
+func carriedOf(t *testing.T, body string) string {
+	t.Helper()
+	_, rest, ok := strings.Cut(body, `name="settings" value="`)
+	require.True(t, ok, "the page carries what it rendered")
+	raw, _, _ := strings.Cut(rest, `"`)
+	return html.UnescapeString(raw)
+}
+
+// The page carries what it rendered of every setting, so that a review plans the settings
+// against that, not against the state of the repository now.
+func TestThePageCarriesWhatItRendered(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	e.settings(&papers{view: timePage(map[string]string{"updates.min_restart_interval": `"1h30m"`},
+		map[string]string{"updates.policy": `"auto"`})})
+	code, body, _ := e.get("/b/main/i/alpha/settings")
+	require.Equal(t, 200, code, body)
+
+	var got map[string]struct {
+		Use string          `json:"use"`
+		Own json.RawMessage `json:"own"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(carriedOf(t, body)), &got))
+	require.NotEmpty(t, got)
+	assert.Equal(t, "own", got["updates.min_restart_interval"].Use)
+	assert.JSONEq(t, `"1h30m"`, string(got["updates.min_restart_interval"].Own))
+	assert.Equal(t, "default", got["updates.policy"].Use)
+	assert.Empty(t, got["updates.policy"].Own)
+}
+
+// A setting that nobody touched gives no edit, also when somebody else changed the same lines
+// since the page was made: the review plans against what the page showed.
+func TestAnUntouchedSettingIsNoEditWhenSomebodyElseChangedIt(t *testing.T) {
+	page := timePage(map[string]string{"restarts.schedule": `["18:00"]`, "updates.policy": `"notify"`},
+		map[string]string{"updates.min_restart_interval": `"1h"`})
+	cases := []struct {
+		name  string
+		now   api.ConfigView
+		forms map[string][]string
+	}{{
+		name:  "the value of the server changed in the meantime",
+		now:   timePage(map[string]string{"restarts.schedule": `["20:00"]`, "updates.policy": `"notify"`}, nil),
+		forms: map[string][]string{"use.restarts.schedule": {"own"}, "set.restarts.schedule": {"18:00"}},
+	}, {
+		name:  "the value of the server is gone in the meantime",
+		now:   timePage(map[string]string{"updates.policy": `"notify"`}, nil),
+		forms: map[string][]string{"use.restarts.schedule": {"own"}, "set.restarts.schedule": {"18:00"}},
+	}, {
+		name: "the value of the server came in the meantime",
+		now: timePage(map[string]string{"restarts.schedule": `["18:00"]`, "updates.policy": `"notify"`,
+			"updates.min_restart_interval": `"4h"`}, nil),
+		forms: map[string][]string{"use.updates.min_restart_interval": {"default"},
+			"set.updates.min_restart_interval": {"1h"}},
+	}}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t, api.RoleAdmin)
+			e.settings(&papers{view: page})
+			_, body, _ := e.get("/b/main/i/alpha/settings")
+			form := url.Values{"settings": {carriedOf(t, body)}}
+			for name, values := range tc.forms {
+				for _, v := range values {
+					form.Add(name, v)
+				}
+			}
+			got, err := editsOf(form, tc.now, "alpha")
+			require.NoError(t, err)
+			assert.Empty(t, got.Edits, "a setting that nobody touched is no edit")
+		})
+	}
+}
+
+// What the person changes is an edit, also when somebody else changed the same lines.
+func TestATouchedSettingIsAnEditWhenSomebodyElseChangedIt(t *testing.T) {
+	page := timePage(map[string]string{"updates.min_restart_interval": `"1h"`}, nil)
+	e := newEnv(t, api.RoleAdmin)
+	e.settings(&papers{view: page})
+	_, body, _ := e.get("/b/main/i/alpha/settings")
+
+	now := timePage(map[string]string{"updates.min_restart_interval": `"4h"`}, nil)
+	form := url.Values{"settings": {carriedOf(t, body)},
+		"use.updates.min_restart_interval": {"own"}, "set.updates.min_restart_interval": {"2h30m"}}
+	got, err := editsOf(form, now, "alpha")
+	require.NoError(t, err)
+	require.Len(t, got.Edits, 1)
+	assert.Equal(t, configedit.Set, got.Edits[0].Action)
+	assert.JSONEq(t, `"2h30m"`, string(got.Edits[0].Value))
+}
+
+// What the page does not carry is no page of the settings: the form says which setting it is
+// about, and only the settings of a page are taken.
+func TestACarriedStateThatIsNoPage(t *testing.T) {
+	view := timePage(nil, nil)
+	for _, raw := range []string{`{"updates.policy":{"use":"own"}}`, `not json`, `[]`,
+		`{"updates.policy":{"use":"maybe","own":"auto"}}`, `{"updates.policy":{"use":"own","own":"auto"},"x":1}`} {
+		form := url.Values{"settings": {raw}}
+		_, err := editsOf(form, view, "alpha")
+		require.Error(t, err, raw)
+	}
+	// A setting that the page does not show is no setting of the form.
+	form := url.Values{"settings": {`{"updates.policy":{"use":"own","own":"notify"}}`},
+		"use.updates.max_delay": {"own"}, "set.updates.max_delay": {"12h"}}
+	_, err := editsOf(form, view, "alpha")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "updates.max_delay")
+	// And a state that is bigger than the page ever sends is refused.
+	big := `{"updates.policy":{"use":"own","own":"` + strings.Repeat("x", 256*1024) + `"}}`
+	_, err = editsOf(url.Values{"settings": {big}}, view, "alpha")
+	require.Error(t, err)
+}
+
+// wholeBlock is the whole block of one setting, a countdown with all of its numbers.
+func wholeBlock(body, path string) string {
+	_, rest, ok := strings.Cut(body, `data-path="`+path+`"`)
+	if !ok {
+		return ""
+	}
+	end := len(rest)
+	for _, mark := range []string{"\n<div class=\"set ", "<details", "</section>"} {
+		if i := strings.Index(rest, mark); i >= 0 && i < end {
+			end = i
+		}
+	}
+	return rest[:end]
 }
 
 func TestSettingsShowsTheTimesOfAServer(t *testing.T) {
@@ -608,11 +738,11 @@ func TestSettingsShowsTheTimesOfAServer(t *testing.T) {
 	assert.Contains(t, text, "Times are those of the host, Europe/Berlin (CET).")
 	// Every setting has a label and one sentence that says what it does.
 	assert.Contains(t, text, "Restarts at")
-	assert.Contains(t, text, "Wait at least")
+	assert.Contains(t, text, "Time between two restarts")
 	assert.Contains(t, text, "An update that comes in this time installs at the next restart.")
 	// Where the value comes from is on the page: its own, the site defaults, or dzo.
-	assert.Contains(t, setIn(body, "restarts.schedule"), `value="own"`)
-	assert.Contains(t, setIn(body, "updates.min_restart_interval"), `value="default"`)
+	assert.Contains(t, wholeBlock(body, "restarts.schedule"), `data-use="own"`)
+	assert.Contains(t, wholeBlock(body, "updates.min_restart_interval"), `data-use="default"`)
 	assert.Contains(t, text, "1h, the default of dzo")
 	// The value that counts is in the field, so that a click on Change needs no second step.
 	assert.Contains(t, body, `name="set.updates.min_restart_interval" value="1h"`)
@@ -626,7 +756,7 @@ func TestSettingsShowsTheTimesOfAServer(t *testing.T) {
 	assert.Contains(t, body, `<h3>Scheduled restarts</h3>`)
 	assert.Contains(t, body, `<h3>Restarts for mod updates</h3>`)
 	// The countdown of a restart is one line of three numbers.
-	assert.Contains(t, body, `class="cdnums"`)
+	assert.Contains(t, body, `class="setctl cdnums"`)
 }
 
 // The advanced settings are behind a summary, and open when one of them has a value of its own.
@@ -646,6 +776,16 @@ func TestSettingsFoldsTheAdvancedSettings(t *testing.T) {
 	e.settings(&papers{view: timePage(map[string]string{"updates.max_delay": `"12h"`}, nil)})
 	_, body, _ = e.get("/b/main/i/alpha/settings")
 	require.Contains(t, body, `<details class="setgroup setmore" open>`)
+}
+
+// The way back to the defaults of the site is one of the three choices, also when they are none:
+// the page of a server says so, and the page of the defaults themselves has nothing above it.
+func TestSettingsShowsTheWayBackToTheSiteDefaults(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	e.settings(&papers{view: timePage(map[string]string{"updates.quiet_hours": `["18:00-24:00"]`}, nil)})
+	_, body, _ := e.get("/b/main/i/alpha/settings")
+	assert.Contains(t, strip(body), "As the site defaults: none")
+	assert.Equal(t, `value="default"`, strings.TrimSpace(radioIn(body, "default")), "the choice is not the one of the page")
 }
 
 // "No quiet hours", "own ranges" and "as the site defaults" are three different things.
@@ -883,6 +1023,19 @@ func TestEditsOfTheSettings(t *testing.T) {
 			want: []configedit.Edit{{Instance: "alpha", Action: configedit.QuietOff, Setting: "updates.quiet_hours"}},
 		},
 		{
+			name: "quiet hours off with a range that no field reads",
+			own:  off,
+			form: url.Values{"use.updates.quiet_hours": {"off"}, "set.updates.quiet_hours": {"18-24"}},
+			want: []configedit.Edit{{Instance: "alpha", Action: configedit.QuietOff, Setting: "updates.quiet_hours"}},
+		},
+		{
+			name: "the ranges of the site defaults with a range that no field reads",
+			own:  off,
+			def:  map[string]string{"updates.quiet_hours": `["20:00-23:00"]`},
+			form: url.Values{"use.updates.quiet_hours": {"default"}, "set.updates.quiet_hours": {"18-24"}},
+			want: []configedit.Edit{{Instance: "alpha", Action: configedit.Reset, Setting: "updates.quiet_hours"}},
+		},
+		{
 			name: "quiet hours off against a site default",
 			def:  off,
 			form: url.Values{"use.updates.quiet_hours": {"off"}},
@@ -931,7 +1084,7 @@ func TestEditsOfTheSettings(t *testing.T) {
 					view.Settings[i].Off = tc.off
 				}
 			}
-			form := url.Values{"commit": {"9f2c41d"}}
+			form := url.Values{"commit": {"9f2c41d"}, "settings": {stateOf(view)}}
 			for k, v := range tc.form {
 				form[k] = v
 			}
@@ -960,7 +1113,7 @@ func TestEditsOfKeepsAnUntouchedSetting(t *testing.T) {
 		"updates.quiet_hours":          `["18:00-24:00","00:00-02:00"]`,
 		"updates.check_interval":       `"banana"`,
 	}, nil, "dzo")}
-	form := url.Values{
+	form := url.Values{"settings": {stateOf(view)},
 		"use.updates.min_restart_interval": {"own"}, "set.updates.min_restart_interval": {"90m"},
 		"use.updates.quiet_hours": {"own"},
 		"set.updates.quiet_hours": {" 18:00-24:00 ", "", "00:00-02:00"},
@@ -974,11 +1127,12 @@ func TestEditsOfKeepsAnUntouchedSetting(t *testing.T) {
 
 // More entries of a list than dzo takes is an error of the form, before anything is sent.
 func TestEditsOfRefusesTooManyEntries(t *testing.T) {
-	form := url.Values{"use.restarts.schedule": {"own"}}
+	view := api.ConfigView{Settings: settingsOfPage(nil, nil, "dzo")}
+	form := url.Values{"settings": {stateOf(view)}, "use.restarts.schedule": {"own"}}
 	for i := range 49 {
 		form.Add("set.restarts.schedule", fmt.Sprintf("%02d:00", i))
 	}
-	_, err := editsOf(form, api.ConfigView{Settings: settingsOfPage(nil, nil, "dzo")}, "alpha")
+	_, err := editsOf(form, view, "alpha")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "48")
 }
@@ -1014,6 +1168,7 @@ func TestAReviewAtASettingThatCannotBeRead(t *testing.T) {
 	p := e.settings(&papers{view: timePage(map[string]string{"updates.min_restart_interval": `"1h"`}, nil)})
 	code, body := e.post("/b/main/i/alpha/settings/review", url.Values{
 		"commit":                           {"9f2c41d"},
+		"settings":                         {stateOf(p.view)},
 		"use.updates.min_restart_interval": {"own"},
 		"set.updates.min_restart_interval": {"banana"},
 	}, nil)
@@ -1023,7 +1178,7 @@ func TestAReviewAtASettingThatCannotBeRead(t *testing.T) {
 	assert.Contains(t, text, "The change cannot be saved")
 	assert.Contains(t, text, "banana")
 	assert.Contains(t, body, `data-field="updates.min_restart_interval"`, "the dialog names the field")
-	assert.Contains(t, text, "Go to Wait at least", "the way from the dialog to the field")
+	assert.Contains(t, text, "Go to Time between two restarts", "the way from the dialog to the field")
 	// No Save: nothing was lost, and nothing will be sent.
 	assert.NotContains(t, text, "Saving. This takes as long as the downloads.")
 	// What the API was asked for is nothing: the form was refused before that.
@@ -1045,7 +1200,8 @@ func TestAConflictAtASetting(t *testing.T) {
 			}}}
 	})
 	code, body := e.post("/b/main/i/alpha/settings/review", url.Values{
-		"commit": {"9f2c41d"}, "use.updates.policy": {"own"}, "set.updates.policy": {"manual"},
+		"commit": {"9f2c41d"}, "settings": {stateOf(p.view)},
+		"use.updates.policy": {"own"}, "set.updates.policy": {"manual"},
 	}, nil)
 	require.Equal(t, 200, code, body)
 	text := strip(body)
@@ -1104,7 +1260,8 @@ func TestTheReviewOfTheDefaultsNamesTheServers(t *testing.T) {
 			Warnings: []api.Scoped{{Instance: "alpha", Text: "its own 0 does not count against the new default 30"}}}
 	})
 	code, body := e.post("/b/main/settings/review", url.Values{
-		"commit": {"9f2c41d"}, "use.updates.quiet_hours": {"own"}, "set.updates.quiet_hours": {"18:00-23:00"},
+		"commit": {"9f2c41d"}, "settings": {stateOf(p.defaults)},
+		"use.updates.quiet_hours": {"own"}, "set.updates.quiet_hours": {"18:00-23:00"},
 	}, nil)
 	require.Equal(t, 200, code, body)
 	text := strip(body)
@@ -1128,4 +1285,198 @@ func TestTheChangesOfASaveAgainIncludeTheSettings(t *testing.T) {
 	_, body, _ := e.get("/b/main/i/alpha/settings?again=s1")
 	assert.Contains(t, body, `name="set.updates.min_restart_interval" value="2h30m"`)
 	assert.Contains(t, strip(body), "2h30m, own value")
+}
+
+// The countdown of a restart is one setting for a person: one label, one value, one Change
+// and one way back to the default.
+func TestTheCountdownIsOneSetting(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	e.settings(&papers{view: timePage(map[string]string{
+		"restarts.announce.minutes": `30`, "restarts.announce.lock": `10`, "restarts.announce.kick": `1`,
+	}, nil)})
+	code, body, _ := e.get("/b/main/i/alpha/settings")
+	require.Equal(t, 200, code, body)
+
+	block := wholeBlock(body, "restarts.announce.minutes")
+	require.NotEmpty(t, block)
+	assert.Contains(t, block, `class="setctl cdnums"`)
+	for _, path := range []string{"restarts.announce.minutes", "restarts.announce.lock", "restarts.announce.kick"} {
+		assert.Contains(t, block, `name="set.`+path+`"`, "the field of %s", path)
+		assert.Contains(t, block, `name="use.`+path+`"`, "the way of %s", path)
+	}
+	// One change, one default for the whole line.
+	assert.Equal(t, 1, strings.Count(block, `class="quiet setchange"`))
+	assert.Equal(t, 1, strings.Count(block, `class="quiet setreset"`))
+	// The value is one sentence for a person, not three numbers.
+	assert.Contains(t, strip(block), "30 minutes, nobody can join from 10, players leave at 1, own value")
+	assert.Contains(t, strip(block), "Players are told this many minutes before the restart.")
+	// Beside the numbers their own short names stand: the name of the line is above them.
+	for _, short := range []string{`>Countdown</span>`, `>Lock</span>`, `>Kick</span>`} {
+		assert.Contains(t, block, short, "the short name of a number")
+	}
+	assert.Equal(t, 1, strings.Count(block, `>Countdown, scheduled restarts</span>`), "the name of the line, once")
+	// The way back is the default of the whole line, not the default of one number.
+	assert.Contains(t, block, `>Use the default</button>`)
+}
+
+// A dzo serve that does not send all three numbers is no panic: the line shows what it sends.
+func TestTheCountdownWithoutTwoOfThree(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	view := timePage(nil, nil)
+	kept := view.Settings[:0]
+	for _, s := range view.Settings {
+		if s.Field.Path != "restarts.announce.lock" && s.Field.Path != "restarts.announce.kick" &&
+			s.Field.Path != "updates.restart_announce.lock" && s.Field.Path != "updates.restart_announce.kick" {
+			kept = append(kept, s)
+		}
+	}
+	view.Settings = kept
+	e.settings(&papers{view: view})
+	code, body, _ := e.get("/b/main/i/alpha/settings")
+	require.Equal(t, 200, code, body)
+	require.NotContains(t, body, "template error")
+	block := wholeBlock(body, "restarts.announce.minutes")
+	require.NotEmpty(t, block)
+	assert.Contains(t, block, `name="set.restarts.announce.minutes"`)
+	assert.NotContains(t, block, "restarts.announce.lock")
+	assert.Contains(t, strip(body), "none, the default of dzo")
+}
+
+// What the page calls a setting.
+func TestTheLabelsOfTheSettings(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	e.settings(&papers{view: timePage(nil, nil)})
+	_, body, _ := e.get("/b/main/i/alpha/settings")
+	text := strip(body)
+	for _, label := range []string{"Restarts at", "Countdown", "Quiet hours", "Time between two restarts",
+		"Update restarts only at", "Longest wait", "Minute of the hour", "Wait for the scheduled restart",
+		"Message, scheduled restarts", "Message, update restarts", "When an update comes"} {
+		assert.Contains(t, text, label)
+	}
+	assert.NotContains(t, text, "Update restarts at night", "quiet hours can be at noon")
+	assert.NotContains(t, text, "planned", "the schedule is the scheduled restart")
+}
+
+// What the page says that a setting does.
+func TestTheSentencesOfTheSettings(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	e.settings(&papers{view: timePage(nil, nil)})
+	_, body, _ := e.get("/b/main/i/alpha/settings")
+	text := strip(body)
+	// A restart has a countdown, and the sentence says so.
+	assert.Contains(t, text, "The server restarts at these times, and installs the mod updates that wait.")
+	// One sentence for the countdown of a restart and of an update.
+	assert.Equal(t, 2, strings.Count(text, "Players are told this many minutes before the restart."))
+	// What notify and manual do, as the code does it.
+	assert.Contains(t, text, "dzo tells the people who watch the server, and installs the update at the next restart.")
+	assert.Contains(t, text, "dzo only records the update; the next restart installs it.")
+	// The minute of the restart counts only for a restart that dzo starts by itself.
+	assert.Contains(t, text, "It counts only with auto.")
+}
+
+// A fault of the form names the setting first, so that a person knows which line it is about.
+func TestAnErrorNamesTheSetting(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	p := e.settings(&papers{view: timePage(nil, nil)})
+	for _, tc := range []struct{ path, value, want string }{
+		{"updates.max_delay", "banana", "Longest wait: "},
+		{"updates.restart_announce.minutes", "x", "Countdown, update restarts: "},
+	} {
+		code, body := e.post("/b/main/i/alpha/settings/review", url.Values{
+			"commit": {"9f2c41d"}, "settings": {stateOf(p.view)},
+			"use." + tc.path: {"own"}, "set." + tc.path: {tc.value},
+		}, nil)
+		require.Equal(t, 200, code, body)
+		assert.Contains(t, strip(body), tc.want)
+	}
+}
+
+// A form whose value is the value of the page is no change: a review of it says so, and
+// nothing is sent to the API.
+func TestAReviewWithNothingToSave(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	p := e.settings(&papers{view: timePage(map[string]string{"updates.min_restart_interval": `"1h30m"`}, nil)})
+	code, body := e.post("/b/main/i/alpha/settings/review", url.Values{
+		"commit": {"9f2c41d"}, "settings": {stateOf(p.view)},
+		"use.updates.min_restart_interval": {"own"}, "set.updates.min_restart_interval": {"90m"},
+	}, nil)
+	require.Equal(t, 200, code, body)
+	text := strip(body)
+	assert.Contains(t, text, "There is nothing to save: the page says the same as the repository.")
+	assert.Contains(t, body, "data-dialog-close", "the way back to the page")
+	assert.NotContains(t, text, "Saving. This takes as long as the downloads.")
+	previews, _ := p.asked()
+	assert.Empty(t, previews, "a review of no change asks the API nothing")
+}
+
+// A save that began on the page of the site defaults comes back there, also one that writes
+// nothing of its own.
+func TestThePageAfterASaveOnTheDefaults(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	e.settings(&papers{defaults: api.ConfigView{Commit: "9f2c41d", Editable: true,
+		Settings: settingsOfPage(nil, nil, "dzo")}})
+	code, _, hdr := e.postAnswer("/b/main/config/save", url.Values{"from": {""}, "body": {`{"base":"9f2c41d","edits":[]}`}})
+	require.Equal(t, http.StatusNoContent, code)
+	assert.True(t, strings.HasPrefix(hdr.Get("HX-Redirect"), "/b/main/settings?saved="),
+		"the page of the site defaults is where the person goes back to, not the dashboard")
+}
+
+// The changes of a save that ended without a push come back on the page of the first edit,
+// also when that is the site defaults.
+func TestThePageOfTheFirstEditOfASaveAgain(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	view := timePage(nil, nil)
+	view.Mods = modsOf()
+	p := e.settings(&papers{view: view})
+	p.with(func(p *papers) {
+		p.state = api.SaveState{Record: savejob.Record{ID: "s1", Phase: savejob.PhaseFailed, Ended: time.Now(),
+			Edits: []configedit.Edit{{Instance: "", Action: configedit.Set, Setting: "updates.policy"}}}}
+	})
+	_, body, _ := e.get("/b/main/i/alpha/settings")
+	assert.Contains(t, body, `href="/b/main/settings?again=s1"`)
+}
+
+// A person who may not change the times sees the value, and no choice that does nothing.
+func TestTheQuietHoursOfAPersonWhoCannotChangeThem(t *testing.T) {
+	e := newEnv(t, api.RoleOperator)
+	e.settings(&papers{view: api.ConfigView{Commit: "9f2c41d", Editable: true, Zone: "Europe/Berlin (CET)",
+		Settings: settingsOfPage(nil, map[string]string{"updates.quiet_hours": `["18:00-24:00"]`}, "site")}})
+	code, body, _ := e.get("/b/main/i/alpha/settings")
+	require.Equal(t, 200, code, body)
+	block := setIn(body, "updates.quiet_hours")
+	require.NotEmpty(t, block)
+	assert.NotContains(t, block, `type="radio"`)
+	assert.Contains(t, strip(block), "18:00-24:00, from the site defaults")
+	assert.Contains(t, strip(block), "An update that comes in this time installs at the next restart.")
+}
+
+// The clock of the host is below the heading that it is about.
+func TestTheClockOfTheHostStandsBelowTheHeading(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	e.settings(&papers{view: timePage(nil, nil)})
+	_, body, _ := e.get("/b/main/i/alpha/settings")
+	heading := strings.Index(body, "<h2>Restarts and updates</h2>")
+	clock := strings.Index(body, "Times are those of the host")
+	require.Positive(t, heading)
+	require.Positive(t, clock)
+	assert.Less(t, heading, clock)
+}
+
+// Every field of a setting has a name, and every button says which setting it is about.
+func TestTheNamesForScreenReaders(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	e.settings(&papers{view: timePage(map[string]string{"updates.min_restart_interval": `"4h"`}, nil)})
+	_, body, _ := e.get("/b/main/i/alpha/settings")
+	// A label with an id, and the field points at it.
+	assert.Contains(t, body, `id="l-updates.min_restart_interval"`)
+	assert.Contains(t, body, `aria-labelledby="l-updates.min_restart_interval"`)
+	assert.Contains(t, body, `aria-label="Countdown, scheduled restarts"`)
+	// The two choices of a list have their own legend.
+	assert.Contains(t, body, `<legend class="sr">When an update comes</legend>`)
+	assert.Contains(t, body, `<legend class="sr">Quiet hours</legend>`)
+	// The buttons name the setting that they change.
+	assert.Contains(t, body, `aria-label="Change: Time between two restarts"`)
+	assert.Contains(t, body, `aria-label="Use the default: Time between two restarts"`)
+	// A box says what it is.
+	assert.Contains(t, body, `aria-labelledby="l-updates.apply_with_scheduled_restart"`)
 }
