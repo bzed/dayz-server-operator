@@ -170,6 +170,9 @@ type Info struct {
 	Role Role `json:"role"`
 	// User is set when the request acts for a logged-in person: what they may do where.
 	User *UserInfo `json:"user,omitempty"`
+	// Settings says that this dzo serve offers the settings of the servers: everything under
+	// /instances/{instance}/config and /config. An older one does not send it.
+	Settings bool `json:"settings,omitempty"`
 }
 
 // UserInfo is the person behind a request and what they may do: their effective role per instance (the
@@ -553,7 +556,8 @@ func (s *Server) info(w http.ResponseWriter, _ *http.Request, c *call) {
 	if c.who.User != nil {
 		name = c.actor
 	}
-	info := Info{Installation: s.Installation, Version: s.Version, APIVersion: APIVersion, Principal: name, Role: c.who.TopRole()}
+	info := Info{Installation: s.Installation, Version: s.Version, APIVersion: APIVersion, Principal: name, Role: c.who.TopRole(),
+		Settings: s.Editor != nil}
 	if u := c.who.User; u != nil {
 		info.User = &UserInfo{SteamID: u.SteamID, Name: u.Name, Username: u.Username, Roles: map[string]Role{}, Installation: []string{}}
 		for _, n := range s.Hubs.Names() {

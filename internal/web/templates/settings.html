@@ -1,0 +1,99 @@
+{{/* SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de> */}}
+{{/* SPDX-License-Identifier: AGPL-3.0-or-later */}}
+
+{{/* The Settings tab of a server. The state of the page is the form: every row carries its place in the list
+   that the page shows, so the script only moves the rows and writes those fields. */}}
+{{define "settings"}}{{template "head" .}}
+{{with .Data}}
+<h1><i class="fa fa-sliders" aria-hidden="true"></i>Settings</h1>
+<div id="flash" class="toast"></div>
+{{if .Err}}<p class="flash err" role="alert">{{.Err}}</p>{{end}}
+{{with .Why}}<section class="cfg" aria-label="{{.Title}}">
+  <p class="cfghead"><i class="fa fa-exclamation-triangle" aria-hidden="true"></i>{{.Title}}</p>
+  {{range .Text}}<p>{{.}}</p>{{end}}
+</section>{{end}}
+<form class="setform" method="post" autocomplete="off" action="/b/{{.Backend}}/i/{{.Instance}}/settings">
+  <input type="hidden" name="commit" value="{{.Commit}}">
+  <div class="shead">
+    <h2>Mods</h2>
+    <div class="modtop"><span class="mute">{{.Count}}</span>
+      {{if .Ctl}}<button type="button" class="quiet" data-dialog="addmod"><i class="fa fa-plus" aria-hidden="true"></i>Add mod…</button>{{end}}</div>
+  </div>
+  {{if .OnlyAdmin}}<p class="mute">Only an admin of all servers can change this list.</p>{{end}}
+  {{with .ModsWhy}}<p class="mute">This list can only be changed in git: {{.}}</p>{{end}}
+  {{if .Rows}}<ol class="mods{{if .Ctl}} edit{{end}}" role="list">{{range .Rows}}{{template "modrow" .}}{{end}}</ol>
+  {{else}}<p class="empty">No mods yet.{{if .Ctl}} <button type="button" class="quiet" data-dialog="addmod">Add the first one.</button>{{end}}</p>{{end}}
+  {{if .Ctl}}<p class="sr" role="status"></p>
+  <div class="setbar" hidden><span class="setcount"></span><button type="button" class="quiet discard">Discard</button></div>{{end}}
+</form>
+{{if .Ctl}}{{template "adddialog" .}}{{template "newmod" .}}
+<script src="/static/settings.js" defer></script>{{end}}
+{{end}}
+{{template "foot" .}}{{end}}
+
+{{/* One entry of the list. The controls are there for the script to show: without it the list is read. */}}
+{{define "modrow"}}<li class="mod{{if .On}} on{{else}} off{{end}}" data-was="{{.Field}}" data-key="{{.Key}}">
+  {{if .Ctl}}<span class="grip" aria-hidden="true"><i class="fa fa-bars"></i></span>{{end}}
+  <span class="place">{{if .On}}{{.Place}}{{end}}</span>
+  <span class="mname"><span class="title">{{if .ShowName}}{{.Name}}{{end}}</span>{{with .Running}} <span class="run">{{.}}</span>{{end}}</span>
+  <span class="cmds">
+    {{if .Link}}<a class="wid" href="{{.Link}}" target="_blank" rel="noopener noreferrer" aria-label="{{.Name}} in the workshop, opens in a new tab">{{.ID}}</a>
+    {{else}}<span class="widrepos mute">in the repository</span>{{end}}
+    {{with .Words}}<span class="words mute">{{.}}</span>{{end}}
+    {{if .Ctl}}{{template "rowctl" .}}{{end}}
+  </span>
+  <input type="hidden" name="mod" value="{{.Field}}">
+</li>{{end}}
+
+{{define "rowctl"}}<span class="mv">
+    <button type="button" class="quiet up" aria-label="Move {{.Name}} up"{{if .First}} disabled{{end}}><i class="fa fa-chevron-up" aria-hidden="true"></i></button>
+    <button type="button" class="quiet down" aria-label="Move {{.Name}} down"{{if .Last}} disabled{{end}}><i class="fa fa-chevron-down" aria-hidden="true"></i></button>
+  </span>
+  <label class="check"><input type="checkbox" role="switch"{{if .On}} checked{{end}} aria-label="{{.Name}}"> <span class="onoff">{{if .On}}On{{else}}Off{{end}}</span></label>
+  <button type="button" class="quiet rm" aria-label="Remove {{.Name}}"><i class="fa fa-trash" aria-hidden="true"></i><span class="rmw">Remove</span></button>{{end}}
+
+{{/* The dialog that adds a mod: a workshop item, or one of the repository. The part of an item comes from the
+   server, so that a title from Steam stays text. */}}
+{{define "adddialog"}}<dialog id="addmod" aria-labelledby="add-h">
+  <h2 id="add-h">Add a mod</h2>
+  <form class="lookup" data-lookup>
+    <label>Workshop link or ID<input name="q" autocomplete="off" spellcheck="false" aria-describedby="add-err"></label>
+    <p id="add-err" class="flash err" role="alert" hidden></p>
+    <div class="btns"><button>Look up</button><button type="button" class="quiet" data-dialog-close>Cancel</button></div>
+  </form>
+  <div class="found"></div>
+  {{if .Locals}}<form class="localadd" data-local>
+    <h3>Or from the repository</h3>
+    <label>Mod<select name="local">{{range .Locals}}<option value="{{.}}">{{.}}</option>{{end}}</select></label>
+    <div class="btns"><button>Add</button></div>
+  </form>{{end}}
+</dialog>{{end}}
+
+{{/* What the server answers for one workshop item. An item that Steam does not list gets a field for its name:
+   that name becomes the comment of the line in the file. */}}
+{{define "modpart"}}<div class="item" data-id="{{.ID}}" data-title="{{.Title}}">
+  {{if .Title}}<p class="ititle">{{.Title}}</p>{{end}}
+  <p class="mute">{{with .Size}}{{.}} {{end}}{{with .Updated}}updated {{.}}{{end}}</p>
+  {{if not .Listed}}<p class="flash open">Steam does not list this item. It can be hidden, or the ID is wrong. You can add it all the same.</p>
+  <label>Name<input name="title" autocomplete="off" maxlength="80"></label>{{end}}
+  <form data-add>
+    <label class="check"><input type="radio" name="server" value="0" checked>Players need it too</label>
+    <label class="check"><input type="radio" name="server" value="1">Server only</label>
+    <p class="hint mute">Players do not download it. Only for mods that say so.</p>
+    <div class="btns"><button>Add</button></div>
+  </form>
+</div>{{end}}
+
+{{/* A row that the script fills for a mod that is added, with textContent, value and setAttribute. */}}
+{{define "newmod"}}<template id="newmod"><li class="mod on new" data-was="" data-key="">
+  <span class="grip" aria-hidden="true"><i class="fa fa-bars"></i></span>
+  <span class="place"></span>
+  <span class="mname"><span class="title"></span> <span class="tag">new</span></span>
+  <span class="cmds"><a class="wid" target="_blank" rel="noopener noreferrer"></a><span class="widrepos mute" hidden>in the repository</span>
+    <span class="words mute"></span>
+    <span class="mv"><button type="button" class="quiet up"><i class="fa fa-chevron-up" aria-hidden="true"></i></button><button type="button" class="quiet down"><i class="fa fa-chevron-down" aria-hidden="true"></i></button></span>
+    <label class="check"><input type="checkbox" role="switch" checked> <span class="onoff">On</span></label>
+    <button type="button" class="quiet rm"><i class="fa fa-trash" aria-hidden="true"></i><span class="rmw">Remove</span></button>
+  </span>
+  <input type="hidden" name="mod" value="">
+</li></template>{{end}}

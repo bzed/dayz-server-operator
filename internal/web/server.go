@@ -176,6 +176,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc(streamRoute, s.stream)
 	mux.HandleFunc("GET "+inst+"/restart/bar", s.restartBar)
 	mux.HandleFunc("GET "+inst+"/restart/full", s.restartFull)
+	mux.HandleFunc("GET "+inst+"/settings", s.settingsPage)
+	mux.HandleFunc("GET /b/{backend}/config/mods/{id}", s.modLookup)
 	s.controlRoutes(mux)
 	mux.HandleFunc("POST "+inst+"/message", s.act(actMessage))
 	mux.HandleFunc("POST "+inst+"/players/{steamid}/message", s.act(actMessage))
@@ -256,16 +258,17 @@ type page struct {
 	Class    string // body class; "map" makes the page fill the window
 	Data     any
 
-	Nav        []navBackend // the instances of every backend, for the switcher
-	Instance   string       // the instance the page is about, "" outside instance pages
-	Section    string       // overview, map, events, players, bans, audit or dashboard
-	Home       string       // the backend the Bans and Audit log links go to
-	Now        time.Time    // when the page was made, for the facts
-	Facts      *factsView   // the facts of Instance, in the instance bar
-	Restart    *restartView // its restarts, beside them
-	HasPlayers bool         // the player database is served: the header links it
-	UserName   string       // the person logged in, for the header
-	CanUsers   bool         // the person may manage people: the header links the users page
+	Nav         []navBackend // the instances of every backend, for the switcher
+	Instance    string       // the instance the page is about, "" outside instance pages
+	Section     string       // overview, map, events, players, bans, audit or dashboard
+	Home        string       // the backend the Bans and Audit log links go to
+	Now         time.Time    // when the page was made, for the facts
+	Facts       *factsView   // the facts of Instance, in the instance bar
+	Restart     *restartView // its restarts, beside them
+	HasPlayers  bool         // the player database is served: the header links it
+	CanSettings bool         // dzo serve offers the settings, and the person has the rank to see them
+	UserName    string       // the person logged in, for the header
+	CanUsers    bool         // the person may manage people: the header links the users page
 }
 
 func (s *Server) page(r *http.Request, title, backend, instance, section string, data any) page {
@@ -282,6 +285,8 @@ func (s *Server) page(r *http.Request, title, backend, instance, section string,
 	if u := infoOf(r).User; u != nil {
 		pg.UserName = cmp.Or(u.Username, u.Name, u.SteamID)
 	}
+	info := infoOf(r)
 	pg.CanUsers = holds(r, api.PermUsersManage)
+	pg.CanSettings = info.Settings && instance != "" && roleOn(info, instance).Rank() >= api.RoleOperator.Rank()
 	return pg
 }

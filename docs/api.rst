@@ -310,7 +310,8 @@ All paths start with ``/api/v1``. Responses are JSON. The one exception is ``GET
    * - Request
      - Answer
    * - ``GET /``
-     - installation name, dzo version, API version, your role
+     - installation name, dzo version, API version, your role. ``settings`` is ``true`` when this ``dzo serve``
+       offers the settings of the servers (:ref:`config-routes`). An older one does not send the field
    * - ``GET /instances``
      - instances you can see, each with the mod's connection state and counts, and the state of its restarts
        (see :ref:`restart-state`)

@@ -1,0 +1,484 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+// The Settings tab of a server: the mods of its list. The state of the page is the form itself, so this script
+// only moves the rows, writes the field of a row, counts the changes against what the page rendered, and asks
+// before the page goes. Nothing here fetches the list again: nothing may replace the form while somebody edits.
+// A title comes from Steam, from anybody: it is set as text, never as markup.
+(function () {
+  'use strict';
+
+  var form = document.querySelector('.setform');
+  if (!form) { return; }
+  form.classList.add('live'); // the controls of a row are shown for the script
+
+  var list = form.querySelector('.mods');
+  var bar = form.querySelector('.setbar');
+  var count = bar && bar.querySelector('.setcount');
+  var status = form.querySelector('.sr');
+  var dialog = document.getElementById('addmod');
+  var found = dialog && dialog.querySelector('.found');
+  var tpl = document.getElementById('newmod');
+  var backend = form.getAttribute('action').split('/b/')[1].split('/')[0];
+  var discarding = false; // a reload that the person asked for asks nothing
+
+  function rows() {
+    return list ? Array.prototype.slice.call(list.children) : [];
+  }
+
+  // newList is the list of rows of a server that has no mod yet: the page says so instead of an empty list.
+  function newList() {
+    if (list) { return list; }
+    list = document.createElement('ol');
+    list.className = 'mods edit';
+    list.setAttribute('role', 'list');
+    var empty = form.querySelector('.empty');
+    if (empty) { form.replaceChild(list, empty); } else { form.appendChild(list); }
+    return list;
+  }
+
+  function moving() { // the rows that a move passes over: those that are not going away
+    return rows().filter(function (r) { return !r.classList.contains('going'); });
+  }
+
+  // state is what the form says about a row: the place in the list of the page, and whether it is on. A row
+  // that the page added carries the JSON of its edit instead.
+  function state(row) {
+    var field = row.querySelector('input[name=mod]');
+    var value = field ? field.value : '';
+    var m = /^(\d+):([01])$/.exec(value);
+    if (m) { return {from: parseInt(m[1], 10), on: m[2] === '1', add: null, field: field}; }
+    var add = null;
+    try { add = JSON.parse(value); } catch (e) { add = null; }
+    return {from: -1, on: !add || add.on !== false, add: add, field: field};
+  }
+
+  function setState(row, on) {
+    var st = state(row);
+    if (!st.field) { return; }
+    if (!st.add) {
+      st.field.value = st.from + ':' + (on ? '1' : '0');
+      return;
+    }
+    st.add.on = on;
+    st.field.value = JSON.stringify(st.add);
+  }
+
+  // was is the row as the page rendered it, and null for a row that was added.
+  function was(row) {
+    var m = /^(\d+):([01])$/.exec(row.getAttribute('data-was') || '');
+    return m ? {from: parseInt(m[1], 10), on: m[2] === '1'} : null;
+  }
+
+  // nameOf is the name of a row as the page shows it, and for a mod whose name is its ID the ID itself.
+  function nameOf(row) {
+    var title = row.querySelector('.title');
+    var name = title ? title.textContent.trim() : '';
+    if (name) { return name; }
+    var link = row.querySelector('.wid');
+    return link && link.textContent.trim() || row.getAttribute('data-key') || '';
+  }
+
+  function say(text) {
+    if (status) { status.textContent = text; }
+  }
+
+  // kept is the length of the longest part of the order that the page still has: those rows need no move.
+  function kept(order) {
+    var best = [], out = 0;
+    order.forEach(function (v, i) {
+      best[i] = 1;
+      for (var j = 0; j < i; j++) {
+        if (order[j] < v && best[j] + 1 > best[i]) { best[i] = best[j] + 1; }
+      }
+      if (best[i] > out) { out = best[i]; }
+    });
+    return out;
+  }
+
+  // changes is how many changes the form has against what the page rendered: the rows that are added, switched
+  // off or on, or removed, and those outside the longest part of the order that is still in it.
+  function changes() {
+    var n = 0, order = [];
+    rows().forEach(function (row) {
+      if (row.classList.contains('going')) { n++; return; }
+      var st = state(row), before = was(row);
+      if (!before) { n++; return; }
+      if (st.on !== before.on) { n++; }
+      order.push(before.from);
+    });
+    return n + order.length - kept(order);
+  }
+
+  // draw writes what follows from the form: the places in the load order count again, the switches show their
+  // state, the ends of the list have their button disabled, and the bar says how many changes wait.
+  function draw() {
+    var place = 0;
+    rows().forEach(function (row) {
+      var st = state(row), going = row.classList.contains('going'), before = was(row);
+      var at = row.querySelector('.place');
+      if (at) { at.textContent = st.on && !going ? String(++place) : ''; }
+      row.classList.toggle('on', st.on && !going);
+      row.classList.toggle('off', !st.on && !going);
+      row.classList.toggle('changed', going || !before || before.on !== st.on);
+      var box = row.querySelector('input[role=switch]'), word = row.querySelector('.onoff');
+      if (box) { box.checked = st.on; }
+      if (word) { word.textContent = st.on ? 'On' : 'Off'; }
+    });
+    var move = moving();
+    move.forEach(function (row, i) {
+      var up = row.querySelector('.up'), down = row.querySelector('.down');
+      if (up) { up.disabled = i === 0; }
+      if (down) { down.disabled = i === move.length - 1; }
+    });
+    var n = changes();
+    if (bar) { bar.hidden = n === 0; }
+    if (count) { count.textContent = n === 1 ? '1 change, not saved' : n + ' changes, not saved'; }
+  }
+
+  // ---- the rows ----
+
+  function move(row, by) {
+    var all = moving(), i = all.indexOf(row) + by;
+    if (i < 0 || i >= all.length) { return; }
+    list.insertBefore(row, by < 0 ? all[i] : all[i].nextSibling);
+    draw();
+    keepFocus(row, by);
+    said(row);
+  }
+
+  // said tells a screen reader where the row is now: the places count again after a move.
+  function said(row) {
+    var on = rows().filter(function (r) { return !r.classList.contains('going') && state(r).on; });
+    var at = on.indexOf(row);
+    if (at < 0) { return; }
+    say(nameOf(row) + ' is number ' + (at + 1) + ' of ' + on.length);
+  }
+
+  // keepFocus stays on the button that was used, or on the other one when that is disabled at the end now.
+  function keepFocus(row, by) {
+    var b = row.querySelector(by < 0 ? '.up' : '.down');
+    if (b && b.disabled) { b = row.querySelector(by < 0 ? '.down' : '.up'); }
+    if (b && !b.disabled) { b.focus({preventScroll: true}); }
+  }
+
+  function remove(row) {
+    if (!was(row)) { // a mod that was added goes at once
+      row.parentNode.removeChild(row);
+      draw();
+      var add = form.querySelector('[data-dialog=addmod]');
+      if (add) { add.focus(); }
+      say('');
+      return;
+    }
+    row.classList.add('going');
+    var field = row.querySelector('input[name=mod]');
+    if (field) { field.disabled = true; }
+    var gone = document.createElement('span');
+    gone.className = 'gone';
+    var text = document.createElement('span');
+    text.textContent = nameOf(row) + ' will be removed';
+    var undo = document.createElement('button');
+    undo.type = 'button';
+    undo.className = 'quiet';
+    undo.setAttribute('data-undo', '');
+    undo.textContent = 'Undo';
+    gone.appendChild(text);
+    gone.appendChild(undo);
+    row.appendChild(gone);
+    draw();
+    undo.focus();
+    say(text.textContent);
+  }
+
+  function undo(row) {
+    row.classList.remove('going');
+    var gone = row.querySelector('.gone');
+    if (gone) { row.removeChild(gone); }
+    var field = row.querySelector('input[name=mod]');
+    if (field) { field.disabled = false; }
+    draw();
+    var bin = row.querySelector('.rm');
+    if (bin) { bin.focus({preventScroll: true}); }
+    say('');
+  }
+
+  form.addEventListener('click', function (e) {
+    var b = e.target.closest ? e.target.closest('button') : null;
+    if (b && b.hasAttribute('data-undo')) { undo(b.closest('.mod')); return; }
+    if (!b || !list || !list.contains(b)) { return; }
+    var row = b.closest('.mod');
+    if (!row) { return; }
+    if (b.classList.contains('up')) { move(row, -1); return; }
+    if (b.classList.contains('down')) { move(row, 1); return; }
+    if (b.classList.contains('rm')) { remove(row); }
+  });
+
+  form.addEventListener('change', function (e) {
+    var box = e.target;
+    if (!box || box.getAttribute('role') !== 'switch') { return; }
+    var row = box.closest('.mod');
+    setState(row, box.checked);
+    draw();
+    say(nameOf(row) + ' is ' + (box.checked ? 'on' : 'off'));
+  });
+
+  // Nothing sends this form yet: the bar has Discard alone.
+  form.addEventListener('submit', function (e) { e.preventDefault(); });
+
+  var discard = bar && bar.querySelector('.discard');
+  if (discard) {
+    discard.addEventListener('click', function () {
+      discarding = true;
+      window.location.reload();
+    });
+  }
+
+  window.addEventListener('beforeunload', function (e) {
+    if (discarding || changes() === 0) { return; }
+    e.preventDefault();
+    e.returnValue = '';
+  });
+
+  // ---- dragging a row by its grip ----
+
+  var drag = null;
+  function motionless() {
+    return window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  }
+
+  // over is the row under this height of the window, without the row that follows the pointer: that one lies over
+  // its neighbours while it is dragged.
+  function over(y) {
+    var out = null;
+    rows().forEach(function (r) {
+      if (drag && r === drag.row) { return; }
+      var b = r.getBoundingClientRect();
+      if (y >= b.top && y <= b.bottom) { out = r; }
+    });
+    return out;
+  }
+
+  function putBack() {
+    if (!drag) { return; }
+    if (drag.at) { list.insertBefore(drag.row, drag.at); } else { list.appendChild(drag.row); }
+  }
+
+  function endDrag() {
+    if (!drag) { return; }
+    drag.row.classList.remove('dragging');
+    drag.row.style.transform = '';
+    drag = null;
+    draw();
+  }
+
+  form.addEventListener('pointerdown', function (e) {
+    if (!list) { return; }
+    var grip = e.target.closest ? e.target.closest('.grip') : null;
+    if (!grip || e.button !== 0 || e.isPrimary === false) { return; }
+    var row = grip.closest('.mod');
+    if (!row || row.classList.contains('going')) { return; }
+    e.preventDefault();
+    drag = {row: row, grip: grip, at: row.nextElementSibling, y: e.clientY, id: e.pointerId};
+    row.classList.add('dragging');
+    if (grip.setPointerCapture) { grip.setPointerCapture(e.pointerId); }
+  });
+
+  form.addEventListener('pointermove', function (e) {
+    if (!list) { return; }
+    if (!drag || e.pointerId !== drag.id) { return; }
+    var row = drag.row, dy = e.clientY - drag.y;
+    if (e.clientY < 40) { window.scrollBy(0, -12); }
+    else if (e.clientY > window.innerHeight - 40) { window.scrollBy(0, 12); }
+    var under = over(e.clientY);
+    if (under && under !== row && !under.classList.contains('going')) {
+      var b = under.getBoundingClientRect();
+      var before = e.clientY > b.top + b.height / 2 ? under.nextSibling : under;
+      if (before !== row && row.nextSibling !== before) {
+        var top = row.getBoundingClientRect().top;
+        list.insertBefore(row, before);
+        // the row stays under the pointer: what the move did to it is no part of the finger's way
+        drag.y += row.getBoundingClientRect().top - top;
+        draw();
+      }
+    }
+    if (motionless()) { return; }
+    dy = e.clientY - drag.y;
+    row.style.transform = dy ? 'translateY(' + dy + 'px)' : '';
+  });
+
+  form.addEventListener('pointerup', function (e) {
+    if (!drag || e.pointerId !== drag.id) { return; }
+    var row = drag.row;
+    endDrag();
+    said(row);
+  });
+
+  form.addEventListener('pointercancel', function (e) {
+    if (!drag || e.pointerId !== drag.id) { return; }
+    putBack();
+    endDrag();
+  });
+
+  document.addEventListener('keydown', function (e) {
+    if (!drag || e.key !== 'Escape') { return; }
+    putBack();
+    endDrag();
+    e.preventDefault();
+  });
+
+  // ---- the dialog that adds a mod ----
+
+  function reason(text) {
+    var box = dialog.querySelector('#add-err');
+    if (!box) { return; }
+    box.textContent = text || '';
+    box.hidden = !text;
+  }
+
+  // workshopID is the number in what somebody typed: the ID itself, or a link of the workshop.
+  function workshopID(v) {
+    var s = (v || '').replace(/\s+/g, '');
+    if (/^\d+$/.test(s)) { return s; }
+    if (!/^https?:\/\/(www\.)?steamcommunity\.com\//.test(s)) { return ''; }
+    var m = /[?&]id=(\d+)/.exec(s);
+    return m ? m[1] : '';
+  }
+
+  // rowOf is the row of the mod with this key, whether the page rendered it or somebody added it.
+  function rowOf(key) {
+    var out = null;
+    rows().forEach(function (row) {
+      var st = state(row);
+      if (row.getAttribute('data-key') === key || (st.add && st.add.mod === key)) { out = row; }
+    });
+    return out;
+  }
+
+  // showRow puts the row of a mod that is in the list already before the person: no second entry for it.
+  function showRow(row) {
+    if (dialog.open) { dialog.close(); }
+    row.classList.add('hl');
+    row.scrollIntoView({block: 'center'});
+    window.setTimeout(function () { row.classList.remove('hl'); }, 5000);
+    var name = nameOf(row);
+    if (row.classList.contains('going')) {
+      var undoButton = row.querySelector('[data-undo]');
+      if (undoButton) { undoButton.focus({preventScroll: true}); }
+      say(name + ' is in the list already, and will be removed');
+      return;
+    }
+    var box = row.querySelector('input[role=switch]');
+    if (box) { box.focus({preventScroll: true}); }
+    say(name + ' is in the list already');
+  }
+
+  var looking = 0;
+  function lookUp(id) {
+    var n = ++looking;
+    window.fetch('/b/' + backend + '/config/mods/' + encodeURIComponent(id), {headers: {'Accept': 'text/html'}})
+      .then(function (r) { return r.text().then(function (text) { return {ok: r.ok, text: text}; }); })
+      .then(function (answer) {
+        // an answer of a dialog that was closed, or of a lookup that another one replaced, is dropped
+        if (n !== looking || !dialog.open) { return; }
+        if (!answer.ok) {
+          reason(answer.text.replace(/^The item cannot be read:\s*/, '').trim() || 'The item cannot be read.');
+          return;
+        }
+        var doc = new window.DOMParser().parseFromString(answer.text, 'text/html');
+        while (found.firstChild) { found.removeChild(found.firstChild); }
+        Array.prototype.forEach.call(doc.body.childNodes, function (node) {
+          found.appendChild(document.importNode(node, true));
+        });
+        reason('');
+      })
+      .catch(function () {
+        if (n === looking && dialog.open) { reason('There was no answer, so the item cannot be read.'); }
+      });
+  }
+
+  // add is the row of a mod that somebody adds: built from the template, with text only.
+  function add(m) {
+    if (!tpl) { return; }
+    var row = document.importNode(tpl.content.firstElementChild, true);
+    var name = m.title || m.mod;
+    row.querySelector('input[name=mod]').value = JSON.stringify({action: 'mod_add', mod: m.mod, local: m.local,
+      server: m.server, title: m.title, on: true});
+    row.setAttribute('data-key', m.mod);
+    row.querySelector('.title').textContent = name;
+    var link = row.querySelector('.wid');
+    if (m.local) {
+      link.hidden = true;
+      row.querySelector('.widrepos').hidden = false;
+    } else {
+      link.textContent = m.mod;
+      link.setAttribute('href', 'https://steamcommunity.com/sharedfiles/filedetails/?id=' + encodeURIComponent(m.mod));
+      link.setAttribute('aria-label', name + ' in the workshop, opens in a new tab');
+    }
+    row.querySelector('.words').textContent = m.server ? 'server only' : '';
+    row.querySelector('.up').setAttribute('aria-label', 'Move ' + name + ' up');
+    row.querySelector('.down').setAttribute('aria-label', 'Move ' + name + ' down');
+    row.querySelector('.rm').setAttribute('aria-label', 'Remove ' + name);
+    row.querySelector('input[role=switch]').setAttribute('aria-label', name);
+    // behind the last mod that is on, as the file gets it
+    var at = null;
+    rows().forEach(function (r) {
+      if (!r.classList.contains('going') && state(r).on) { at = r; }
+    });
+    var into = newList();
+    into.insertBefore(row, at ? at.nextSibling : into.firstChild);
+    if (dialog.open) { dialog.close(); }
+    draw();
+    var box = row.querySelector('input[role=switch]');
+    if (box) { box.focus({preventScroll: true}); }
+    row.scrollIntoView({block: 'nearest'});
+    say(name + ' added');
+  }
+
+  if (dialog) {
+    // the button that opens it is outside of it
+    document.addEventListener('click', function (e) {
+      var open = e.target.closest ? e.target.closest('[data-dialog=addmod]') : null;
+      if (!open) { return; }
+      reason('');
+      if (found) { while (found.firstChild) { found.removeChild(found.firstChild); } }
+      var field = dialog.querySelector('input[name=q]');
+      if (field) { field.value = ''; }
+    });
+    dialog.addEventListener('close', function () {
+      looking++; // an answer that comes now is of no dialog any more
+      reason('');
+    });
+    dialog.addEventListener('submit', function (e) {
+      var f = e.target;
+      if (f.hasAttribute('data-lookup')) {
+        e.preventDefault();
+        var id = workshopID(f.querySelector('input[name=q]').value);
+        if (!id) { reason('That is no workshop link and no ID.'); return; }
+        var row = rowOf(id);
+        if (row) { showRow(row); return; }
+        reason('');
+        lookUp(id);
+        return;
+      }
+      if (f.hasAttribute('data-add')) {
+        e.preventDefault();
+        var item = f.closest('.item');
+        var title = item.getAttribute('data-title') || '';
+        var name = item.querySelector('input[name=title]');
+        if (name && name.value.trim()) { title = name.value.trim(); }
+        var server = f.querySelector('input[name=server]:checked');
+        add({mod: item.getAttribute('data-id'), local: false, server: !!server && server.value === '1', title: title});
+        return;
+      }
+      if (f.hasAttribute('data-local')) {
+        e.preventDefault();
+        var pick = f.querySelector('select[name=local]');
+        if (!pick || !pick.value) { return; }
+        add({mod: pick.value, local: true, server: true, title: ''});
+      }
+    });
+  }
+
+  draw();
+})();

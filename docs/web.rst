@@ -281,7 +281,7 @@ is the lower of the person's grant and the role of the web token. The roles are:
    * - ``admin``
      - everything, including destroying a base, the audit log, the people page, global bans, the history of IP
        addresses and markers that are admin-only. An admin on every instance (``*``) can also stop and start all
-       servers together (``server.control_all``)
+       servers together (``server.control_all``) and change the mods and the times of every server (``config.edit``)
 
 A person or a token that has the role ``operator`` or ``admin`` already gets the new permissions with the update to this
 version. The buttons are described in :ref:`web-restart-buttons`, the routes of the API in :ref:`control-routes`.
@@ -293,9 +293,10 @@ Every page reaches every other page in one click. The header has the **instance 
 the installation's instances, with a dot for the connection state of the mod. Escape or a click
 outside closes it. The header also has the links **Players**, **Bans**,
 **Audit log**, **People** (admins on every instance only) and **docs**, and your account. Pages of an
-instance (**Overview**, **Map**, **Events**) share an *instance bar* under the header. It shows the
-instance's name, its live facts, the restarts (see :ref:`web-restarts`) and the three tabs. The current tab is
-underlined. When the
+instance (**Overview**, **Map**, **Events** and **Settings**) share an *instance bar* under the header. It shows the
+instance's name, its live facts, the restarts (see :ref:`web-restarts`) and the tabs. The current tab is
+underlined. **Settings** is there for the role ``operator`` and above, and only when ``dzo serve`` offers the
+settings of the servers (see :ref:`web-settings`). When the
 installation cannot be reached, the switcher marks it ``unreachable``; the page still works.
 The list in the switcher is kept for 15 seconds.
 
@@ -476,6 +477,96 @@ writes the units and the timers, and ``dzo serve`` reads the configuration again
 cannot apply a configuration that has an error. A server with a mod that is not downloaded yet keeps its old mod list
 until you run ``dzo mod update <name>`` and restart it (see :doc:`mods-and-updates`). If an apply fails, the notice shows its output (see
 :ref:`config-routes`). The notice refreshes itself and goes away when nothing is left to apply.
+
+.. _web-settings:
+
+The mods of a server
+--------------------
+
+The tab **Settings** of a server shows its mods. It needs the role ``operator`` and above. To change the list you
+also need ``config.edit``: that is an admin on every instance (``*``). Everyone else reads the list, and one line
+says who can change it. The tab is not there when ``dzo serve`` is older than this page: such a serve has no routes
+for the settings, so another serve must be installed.
+
+The heading says how many mods are on and how many are off, for example ``29 on, 7 off``. The number before a mod is
+its place in the load order of the server. Only a mod that is on has a place, and the places count again as rows move
+or switch. A row shows:
+
+* the name: the comment in the file, else the title from Steam, else the ID;
+* the ID as a link to the Steam Workshop, which opens in a new tab. A mod of the repository says ``in the
+  repository`` instead;
+* ``server only`` for a mod that the players do not download, ``debug client`` for a local client mod;
+* ``from the next start`` when the file lists the mod and the running server does not have it yet, and ``still
+  loaded until the next start`` when the server runs a mod that the file no longer lists.
+
+.. note::
+
+   A change on this page is not saved by itself. The bar at the bottom of the window says how many changes wait,
+   for example ``3 changes, not saved``. It goes away when nothing differs from the configuration any more, also when
+   you move a row and move it back; removed rows do not count in it and moves pass over them.
+   **Discard** loads the page again and throws the changes away, without asking.
+
+How to change the list
+~~~~~~~~~~~~~~~~~~~~~~
+
+**Move a row** with the grip at its left, by dragging it. By keyboard and on a phone, use the two buttons of the row:
+the accessible names are ``Move <name> up`` and ``Move <name> down``. The first row cannot move up and the last one
+cannot move down. The focus stays on the button that you used, or on the other one when it is at the end now.
+
+**Switch a mod off or on** with the switch of its row. A mod that is off stays where it is in the list: it keeps its
+line in the file, commented out.
+
+**Remove a row** with the bin at its right. The row stays in its place and says ``<name> will be removed``, with
+**Undo**. A mod that you added goes at once. Everything is only in the page until somebody saves it.
+
+**Add a mod** with **Add mod…**. Type the ID of a workshop item or a link to it, then press Enter or **Look up**. The
+dialog shows the title, the size and the last update of the item, and asks ``Players need it too`` or ``Server only``.
+Choose ``Server only`` only for a mod that the players do not download. An item that Steam does not list can still be
+added: type its name, which becomes the comment of the line in the file. Below that, **Or from the repository** adds
+a local mod of the site repository; those are server mods.
+
+A mod that the list has already, on or off, or one that you just added, is not added twice: the dialog closes and the
+page shows that row. What is no ID and no link to the workshop is refused at the field, before dzo asks Steam.
+
+.. _web-settings-blocked:
+
+Why the list cannot be changed
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A box above the list says why nobody can change the list here. It is text of ``dzo serve``: the reason is in
+backquotes, so are files, commands and values. Solve the reason on the host of ``dzo serve``:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 35 65
+
+   * - Title of the box
+     - What to do
+   * - ``Editing is switched off``
+     - ``site.auto_push`` is ``false`` in ``config.yaml``. Set it to ``true`` and reload ``dzo serve``
+       (see :doc:`configuration`)
+   * - ``This installation has no site repository to save to``
+     - ``site.remote`` is not set. A save has to push the commit somewhere, so set the remote of the site repository
+   * - ``The site on the host has changes that are not in git``
+     - The reason names the files. Commit them on the host, with ``dzo site commit --push`` or with git
+   * - ``The site on the host has commits that are not pushed``
+     - The reason names the commits. Push them: ``dzo site commit --push`` pushes commits that exist already
+   * - ``The site on the host and the repository went separate ways``
+     - Only git by hand helps here. Merge or rebase the two, then push
+   * - ``The repository does not answer``
+     - Check the network and the address of ``site.remote``, and whether the credentials of the host are still good
+   * - ``The settings cannot be changed here at the moment``
+     - This ``dzo web`` does not know the reason that ``dzo serve`` gave: it is newer. The list can be changed
+       on the host
+
+A box titled ``Not everything could be read`` is a warning: some of the settings could not be read, and a change to
+those would be a guess. The list itself can be changed when the box is a warning.
+
+.. note::
+
+   The list is one line per mod in ``instances/<server>/instance.yaml`` (see :doc:`mods-and-updates`). A list that
+   the web interface cannot change safely, for example one in a single line, is only read here: the page says
+   ``This list can only be changed in git``.
 
 Pages
 -----
@@ -957,6 +1048,11 @@ Bans
       :alt: The list of bans
 
       The bans of an installation.
+
+Settings
+   The mods of one server, and what the server does about them (see :ref:`web-settings`). It needs the role
+   ``operator`` and is there only when ``dzo serve`` offers the settings of the servers. An operator sees the list
+   and cannot change it: that needs ``config.edit``, an admin on every instance.
 
 Audit log
    Who did what, when, from where (web, CLI or API), and the result. Needs the
