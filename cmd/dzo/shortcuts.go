@@ -263,7 +263,7 @@ func newLogsCmd() *cobra.Command {
 
 func newSiteCmd() *cobra.Command {
 	c := &cobra.Command{Use: "site", Short: "The site repository: pull, validate, status, commit"}
-	c.AddCommand(newSitePullCmd(), newSiteValidateCmd(), newSiteStatusCmd(), newSiteCommitCmd())
+	c.AddCommand(newSitePullCmd(), newSiteValidateCmd(), newSiteStatusCmd(), newSiteCommitCmd(), newSiteSaveCmd())
 	return c
 }
 

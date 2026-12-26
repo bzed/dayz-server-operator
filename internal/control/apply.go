@@ -350,7 +350,7 @@ func (c *Control) Apply(ctx context.Context, actor string) error {
 	if len(f.errs) > 0 {
 		return failed(&api.ConfigError{Text: f.text()})
 	}
-	if err := began.write(c.applyPath()); err != nil {
+	if err := BeginApply(c.applyPath(), began.Time, actor); err != nil {
 		return err
 	}
 	// From here on it is not given up half way: nobody would know whether it runs.
@@ -414,7 +414,11 @@ func (c *Control) applyRuns(ctx context.Context) (bool, error) {
 	return err == nil && !instance.Down(state), err
 }
 
-func (c *Control) applyPath() string { return filepath.Join(c.o.Cfg.Paths.DB, applyFile) }
+func (c *Control) applyPath() string { return ApplyPath(c.o.Cfg.Paths.DB) }
+
+// ApplyPath is where the result of the last apply is, below paths.db. An apply of dzo serve writes it,
+// and so does a save that applies its own commit: the last one shows in the web interface.
+func ApplyPath(dbDir string) string { return filepath.Join(dbDir, applyFile) }
 
 // applyRecord is the content of the result file.
 type applyRecord struct {
@@ -470,6 +474,13 @@ func (r applyRecord) write(path string) error {
 		return fmt.Errorf("control: %w", err)
 	}
 	return nil
+}
+
+// BeginApply writes the record that says that an apply is running, before its service starts. The
+// command of the service writes the result over it, with this actor: its command line is for
+// everybody on the host.
+func BeginApply(path string, now time.Time, actor string) error {
+	return applyRecord{ApplyResult: api.ApplyResult{Time: now, Actor: actor}, Running: true}.write(path)
 }
 
 // FinishApply writes the result of dzo units sync --result to the file that Apply has given it. The output is

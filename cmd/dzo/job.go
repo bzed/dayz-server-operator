@@ -19,8 +19,10 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
+	"gopkg.in/yaml.v3"
 
 	"github.com/bzed/dayz-server-operator/internal/backup"
 	"github.com/bzed/dayz-server-operator/internal/config"
@@ -651,10 +653,12 @@ func scrubber(cfg *config.Config, name string) func(string) string {
 			return nil
 		}
 		return []string{name}
-	})
+	}, nil)
 }
 
-// scrubberOfAll is scrubber for the output of a command that works on every server.
+// scrubberOfAll is scrubber for the output of a command that works on every server, and it hides the
+// values of container.env of the site too: they are secrets of the servers, and a command that works
+// on the whole site shows its files.
 func scrubberOfAll(cfg *config.Config) func(string) string {
 	return scrubberOf(cfg, func() (names []string) {
 		es, _ := os.ReadDir(filepath.Join(cfg.Paths.Secrets, "rcon")) // no directory, no password
@@ -662,15 +666,23 @@ func scrubberOfAll(cfg *config.Config) func(string) string {
 			names = append(names, e.Name())
 		}
 		return names
-	})
+	}, func(add func(string)) { addEnvValues(cfg, add) })
 }
 
-func scrubberOf(cfg *config.Config, servers func() []string) func(string) string {
+// envEvery is how often the values of container.env are read again: a log line must not read files.
+const envEvery = time.Second
+
+// scrubberOf is the scrubber of the secrets of one server or of all of them. site != nil adds the
+// values of container.env of the site to what is hidden.
+func scrubberOf(cfg *config.Config, servers func() []string, site func(add func(string))) func(string) string {
 	var mu sync.Mutex
-	var hide []string // guarded by mu
+	var hide []string  // guarded by mu
+	var read time.Time // guarded by mu: when the values of the site were read last
+	// add hides a value; the longer values are replaced first, so that one that holds another goes.
 	add := func(s string) {
 		if s = strings.TrimSpace(s); s != "" && !slices.Contains(hide, s) {
 			hide = append(hide, s)
+			slices.SortStableFunc(hide, func(a, b string) int { return len(b) - len(a) })
 		}
 	}
 	readPasswords := func() {
@@ -688,10 +700,78 @@ func scrubberOf(cfg *config.Config, servers func() []string) func(string) string
 		mu.Lock()
 		defer mu.Unlock()
 		readPasswords()
+		if site != nil && time.Since(read) >= envEvery {
+			read = time.Now()
+			site(add)
+		}
 		for _, secret := range hide {
 			s = strings.ReplaceAll(s, secret, "***")
 		}
 		return urlUser.ReplaceAllString(s, "$1***@")
+	}
+}
+
+// addEnvValues tells add the values of container.env of the site: of every server, of the defaults and
+// of the clone that the web interface edits.
+func addEnvValues(cfg *config.Config, add func(string)) {
+	for _, dir := range []string{cfg.Paths.Site, saveCloneDir(cfg)} {
+		for _, pattern := range []string{"site.yaml", filepath.Join("instances", "*", "instance.yaml")} {
+			paths, err := filepath.Glob(filepath.Join(dir, pattern))
+			if err != nil {
+				continue
+			}
+			for _, path := range paths {
+				b, err := os.ReadFile(path) //nolint:gosec // dzo's own site checkout and clone
+				if err != nil {
+					continue
+				}
+				envValues(b, add)
+			}
+		}
+	}
+}
+
+// envValues tells add the values of container.env of one file of the site. It walks the YAML tree and
+// not the settings of dzo, so that a file with a field that dzo refuses still gives them; a file that
+// is not YAML gives what was read before the error.
+func envValues(file []byte, add func(string)) {
+	var doc yaml.Node
+	_ = yaml.Unmarshal(file, &doc) // the values of a file that does not load are worth hiding as well
+	walkEnv(&doc, add)
+}
+
+// walkEnv takes the values of every `container: {env: {...}}` of a YAML tree.
+func walkEnv(n *yaml.Node, add func(string)) {
+	if n.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			key, value := n.Content[i], n.Content[i+1]
+			if key.Value == "container" {
+				takeEnv(value, add)
+			}
+			walkEnv(value, add)
+		}
+		return
+	}
+	for _, c := range n.Content {
+		walkEnv(c, add)
+	}
+}
+
+// takeEnv takes the values of the env map of a container.
+func takeEnv(n *yaml.Node, add func(string)) {
+	if n.Kind != yaml.MappingNode {
+		return
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		value := n.Content[i+1]
+		if n.Content[i].Value != "env" || value.Kind != yaml.MappingNode {
+			continue
+		}
+		for j := 1; j < len(value.Content); j += 2 {
+			if v := value.Content[j].Value; utf8.RuneCountInString(v) >= 4 {
+				add(v)
+			}
+		}
 	}
 }
 

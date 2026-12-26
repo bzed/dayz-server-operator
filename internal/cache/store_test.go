@@ -4,6 +4,7 @@
 package cache
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -203,4 +204,31 @@ func TestFlock(t *testing.T) {
 	unlock2()
 	_, err = Flock(filepath.Join(t.TempDir(), "no", "such", "dir", "lock"))
 	assert.Error(t, err, "an uncreatable lock file must fail")
+}
+
+func TestFlockContext(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lock")
+
+	// A free lock is taken without saying that anyone waits.
+	said := 0
+	unlock, err := FlockContext(t.Context(), path, func() { said++ })
+	require.NoError(t, err)
+	assert.Zero(t, said, "a free lock is no wait")
+	unlock()
+
+	// A lock that another process holds is waited for, and the wait ends with the context.
+	held, err := Flock(path)
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	_, err = FlockContext(ctx, path, func() { said++ })
+	require.ErrorIs(t, err, context.DeadlineExceeded, "a lock that stays taken ends with the context")
+	assert.Equal(t, 1, said, "the caller is told once that it waits")
+
+	// The lock is taken once the other one is gone.
+	held()
+	unlock2, err := FlockContext(t.Context(), path, func() { said++ })
+	require.NoError(t, err, "the lock is free again")
+	assert.Equal(t, 1, said, "no second wait")
+	unlock2()
 }

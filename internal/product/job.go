@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -38,6 +39,8 @@ type WorkshopDownloadOptions struct {
 	InstallDir    string // +force_install_dir: items land in <dir>/steamapps/workshop/content/<app>/<id>
 	Validate      bool
 	OnLogin       func(steam.Result) // optional; see Installer.OnLogin
+	// OnItem, if set, gets the id of every item whose download begins, from steamcmd's own output.
+	OnItem func(id uint64)
 }
 
 // JobResult is the outcome of one non-interactive steamcmd job.
@@ -135,7 +138,7 @@ func RunAppUpdate(ctx context.Context, opts AppUpdateOptions) (JobResult, error)
 	}
 	args = append(args, "+quit")
 
-	log, err := runNonInteractive(ctx, command, args)
+	log, err := runNonInteractive(ctx, command, args, nil)
 	result := JobResult{Log: log}
 	if err != nil {
 		return result, err
@@ -184,7 +187,7 @@ func RunWorkshopDownload(ctx context.Context, opts WorkshopDownloadOptions) (Job
 	}
 	args = append(args, "+quit")
 
-	log, err := runNonInteractive(ctx, command, args)
+	log, err := runNonInteractive(ctx, command, args, opts.OnItem)
 	result := JobResult{Log: log}
 	if err != nil {
 		return result, err
@@ -266,8 +269,10 @@ func containsFold(s, substr string) bool {
 
 // runNonInteractive runs steamcmd expecting no interactivity at all (the
 // login phase was already verified by ensureLoggedIn): a plain
-// exec.CommandContext with captured combined output, no pty required.
-func runNonInteractive(ctx context.Context, command string, args []string) (string, error) {
+// exec.CommandContext with captured combined output, no pty required. It keeps
+// everything steamcmd prints, and reports every item whose download begins to
+// onItem, which may be nil.
+func runNonInteractive(ctx context.Context, command string, args []string, onItem func(uint64)) (string, error) {
 	cmd := exec.CommandContext(ctx, command, args...) //nolint:gosec // command/args are operator-configured (product/instance def), not user input
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
@@ -278,7 +283,9 @@ func runNonInteractive(ctx context.Context, command string, args []string) (stri
 	}
 	cmd.WaitDelay = jobKillGraceDelay
 
-	out, err := cmd.CombinedOutput()
+	sink := &logWriter{onItem: onItem}
+	cmd.Stdout, cmd.Stderr = sink, sink
+	err := cmd.Run()
 	if err != nil {
 		// steamcmd's exit code is not a reliable success/failure signal
 		// (the legacy tool grepped its output instead, per §C7); only a
@@ -286,8 +293,60 @@ func runNonInteractive(ctx context.Context, command string, args []string) (stri
 		// error here, so callers still get the log to classify either way.
 		var exitErr *exec.ExitError
 		if !errors.As(err, &exitErr) {
-			return string(out), fmt.Errorf("product: run %s: %w", command, err)
+			return sink.String(), fmt.Errorf("product: run %s: %w", command, err)
 		}
 	}
-	return string(out), nil
+	return sink.String(), nil
+}
+
+// itemMarker is the line of steamcmd that begins the download of an item.
+const itemMarker = "downloading item "
+
+// maxTail bounds the part of a line of steamcmd's output that no write has completed yet.
+const maxTail = 4 << 10
+
+// logWriter is what steamcmd writes to: it keeps the whole log, and tells onItem about every item
+// whose download begins.
+type logWriter struct {
+	mu     sync.Mutex
+	log    strings.Builder
+	tail   string // the part of the last line that is not complete yet
+	onItem func(uint64)
+}
+
+func (w *logWriter) Write(b []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.log.Write(b)
+	w.tail += string(b)
+	for {
+		line, rest, found := strings.Cut(w.tail, "\n")
+		if !found {
+			break
+		}
+		w.tail = rest
+		if id, ok := itemOfLine(line); ok && w.onItem != nil {
+			w.onItem(id)
+		}
+	}
+	if len(w.tail) > maxTail { // a line that never ends must not grow without a bound
+		w.tail = w.tail[len(w.tail)-maxTail:]
+	}
+	return len(b), nil
+}
+
+func (w *logWriter) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.log.String()
+}
+
+// itemOfLine is the id of the workshop item whose download a line of steamcmd begins.
+func itemOfLine(line string) (uint64, bool) {
+	lower := strings.ToLower(line)
+	i := strings.Index(lower, itemMarker)
+	if i < 0 {
+		return 0, false
+	}
+	return extractItemID(lower, itemMarker)
 }

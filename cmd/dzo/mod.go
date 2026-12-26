@@ -145,6 +145,50 @@ func collectMods(cfg *config.Config, t *site.Tree, name string, refs []string) (
 	return set, nil
 }
 
+// installOutcome is what became of one mod of a set.
+type installOutcome struct {
+	Key string // a workshop id or a local mod name, as the mod list writes it
+	product.InstallResult
+}
+
+// installWorkshop installs the workshop mods of set: one run of steamcmd for the mods of one workshop
+// app. One outcome per mod, in the order of the ids of the app; a mod that fails does not stop the
+// others, but a failure of the run itself ends it.
+func installWorkshop(ctx context.Context, in *product.Installer, set modSet, force bool) ([]installOutcome, error) {
+	var out []installOutcome
+	for _, app := range slices.Sorted(maps.Keys(set.workshop)) {
+		ids := set.workshop[app]
+		results, err := in.InstallMods(ctx, app, ids, force)
+		if err != nil {
+			return out, err
+		}
+		for i, r := range results {
+			out = append(out, installOutcome{Key: strconv.FormatUint(ids[i], 10), InstallResult: r})
+		}
+	}
+	return out, nil
+}
+
+// installLocal imports the local mods of set from the site tree t. One outcome per mod, sorted by
+// name.
+func installLocal(ctx context.Context, in *product.Installer, t *site.Tree, set modSet, ignoreCompat bool) ([]installOutcome, error) {
+	var out []installOutcome
+	for _, name := range set.local {
+		src, err := resolve.LocalSource(t, name)
+		if err != nil {
+			return out, err
+		}
+		src.Signed = set.signed[name]
+		if !ignoreCompat {
+			src.Check = servermods.CheckShipped
+		}
+		r, err := in.ImportLocal(ctx, name, src)
+		r.Err = err
+		out = append(out, installOutcome{Key: name, InstallResult: r})
+	}
+	return out, nil
+}
+
 // installMods runs the installer over set and prints one line per mod.
 func installMods(cmd *cobra.Command, f *installFlags, cfg *config.Config, t *site.Tree, set modSet, force bool) error {
 	in, err := f.installer(cmd, cfg)
@@ -153,40 +197,31 @@ func installMods(cmd *cobra.Command, f *installFlags, cfg *config.Config, t *sit
 	}
 	out := cmd.OutOrStdout()
 	failed := 0
-	report := func(key string, r product.InstallResult) {
+	report := func(o installOutcome) {
 		switch {
-		case r.Err != nil:
+		case o.Err != nil:
 			failed++
-			_, _ = fmt.Fprintf(out, "%-14s FAILED: %v\n", key, r.Err)
-		case r.Changed:
-			_, _ = fmt.Fprintf(out, "%-14s installed %s\n", key, r.Generation)
-			postDownloadHooks(cmd, cfg, t, key, r.Generation)
+			_, _ = fmt.Fprintf(out, "%-14s FAILED: %v\n", o.Key, o.Err)
+		case o.Changed:
+			_, _ = fmt.Fprintf(out, "%-14s installed %s\n", o.Key, o.Generation)
+			postDownloadHooks(cmd, cfg, t, o.Key, o.Generation)
 		default:
-			_, _ = fmt.Fprintf(out, "%-14s up to date (%s)\n", key, r.Generation)
+			_, _ = fmt.Fprintf(out, "%-14s up to date (%s)\n", o.Key, o.Generation)
 		}
 	}
-	for _, app := range slices.Sorted(maps.Keys(set.workshop)) {
-		ids := set.workshop[app]
-		results, err := in.InstallMods(cmd.Context(), app, ids, force)
-		if err != nil {
-			return err
-		}
-		for i, r := range results {
-			report(strconv.FormatUint(ids[i], 10), r)
-		}
+	workshop, err := installWorkshop(cmd.Context(), in, set, force)
+	for _, o := range workshop {
+		report(o)
 	}
-	for _, name := range set.local {
-		src, err := resolve.LocalSource(t, name)
-		if err != nil {
-			return err
-		}
-		src.Signed = set.signed[name]
-		if !f.ignoreCompat {
-			src.Check = servermods.CheckShipped
-		}
-		r, err := in.ImportLocal(cmd.Context(), name, src)
-		r.Err = err
-		report(name, r)
+	if err != nil {
+		return err
+	}
+	local, err := installLocal(cmd.Context(), in, t, set, f.ignoreCompat)
+	for _, o := range local {
+		report(o)
+	}
+	if err != nil {
+		return err
 	}
 	if failed > 0 {
 		return fmt.Errorf("%d mod(s) failed", failed)

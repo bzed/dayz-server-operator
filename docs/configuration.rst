@@ -722,7 +722,9 @@ Keys:
    Escape hatches for the container of the server; site default.
 
    ``env``
-      Extra environment variables of the container, a map of name to value.
+      Extra environment variables of the container, a map of name to value. dzo treats every
+      value as a secret: it hides the values in its logs and in the web interface. It leaves a
+      value shorter than four characters as it is, because such a value matches too much text.
    ``mounts``
       Extra bind mounts, each ``source:destination`` or ``source:destination:ro``.
    ``logz_dir``
