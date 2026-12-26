@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -662,4 +663,39 @@ func TestTheLastDzoAdminNeedsAUnit(t *testing.T) {
 	h.cfg.Serve.Enabled = &off
 	p = h.preview(configedit.Edit{Instance: "alpha", Action: configedit.ModRemove, Mod: "dzo-admin", N: 0})
 	assert.NotContains(t, strings.Join(texts(p.Warnings), "\n"), "dzo serve would lose its unit")
+}
+
+// Nothing of a request is an option of git or a path: the commit of the page is an id and nothing else, a
+// local mod is a plain name, and a text stays the value of its key.
+func TestHostileValuesOfARequest(t *testing.T) {
+	h := newHarness(t, defaultSite)
+	written := filepath.Join(t.TempDir(), "written")
+	off := configedit.Edit{Instance: "alpha", Action: configedit.ModOff, Mod: "2"}
+	for _, base := range []string{
+		"--output=" + written, "--upload-pack=touch " + written, "-1", "HEAD", "main", h.head() + " --output=" + written,
+		h.head() + "\n", h.head()[:39] + ";",
+	} {
+		_, err := h.views.Preview(t.Context(), api.SaveBody{Base: base, Edits: []configedit.Edit{off}})
+		assert.ErrorContains(t, err, "is not a commit id", base)
+	}
+	assert.NoFileExists(t, written)
+
+	for _, name := range []string{"../../../etc", "..", "/etc", "a/../../b", "-v", "a\nproduct: x", "a b", ""} {
+		add := configedit.Edit{Instance: "alpha", Action: configedit.ModAdd, Mod: name, Local: true, Server: true}
+		_, err := h.views.Preview(t.Context(), api.SaveBody{Base: h.head(), Edits: []configedit.Edit{add}})
+		assert.Error(t, err, "%q", name)
+	}
+	for _, name := range []string{"../alpha", "..", "/etc", "alpha/../beta", ""} {
+		away := off
+		away.Instance = name
+		_, err := h.views.Preview(t.Context(), api.SaveBody{Base: h.head(), Edits: []configedit.Edit{away}})
+		assert.Error(t, err, "%q", name)
+	}
+
+	// The text of a countdown cannot write another key.
+	text, err := json.Marshal("bye\"\nproduct: ../../etc\n#")
+	require.NoError(t, err)
+	_, err = h.views.Preview(t.Context(), api.SaveBody{Base: h.head(), Edits: []configedit.Edit{
+		{Instance: "alpha", Action: configedit.Set, Setting: "restarts.announce.text", Value: text}}})
+	assert.ErrorContains(t, err, "a control character or a line break")
 }
