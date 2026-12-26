@@ -302,13 +302,15 @@ func upgradeFunc(cmd *cobra.Command, cfg *config.Config, configPath, name string
 		if !done(pointSnapshot) {
 			mods = d.waiting()
 			reasons := []backup.Reason{backup.Update}
-			if len(mods) > 0 {
+			// A list that the server did not run is a change of the world too: DayZ deletes the items of a
+			// mod that is gone from it at the next start.
+			if added, removed := units.ListChanged(d.inst); len(mods) > 0 || len(added) > 0 || len(removed) > 0 {
 				reasons = append(reasons, backup.ModUpdate)
 			}
 			if err := d.note(mods); err != nil {
 				return nil, err
 			}
-			if err := d.point(pointSnapshot, func() error { return d.snapshot(ctx, reasons...) }); err != nil {
+			if err := d.point(pointSnapshot, func() error { return d.snapshot(ctx, unchanged(d.done), reasons...) }); err != nil {
 				return nil, err
 			}
 		}
@@ -342,7 +344,7 @@ func upgradeFunc(cmd *cobra.Command, cfg *config.Config, configPath, name string
 			// The first mods came after the snapshot, which was not for them. An update snapshot or the one
 			// before a wipe covers them, both are of the same world.
 			if len(mods) > 0 && len(d.noted) == 0 && !r.Wipe && !slices.Contains(d.inst.Backup.Before, string(backup.Update)) {
-				if err := d.snapshot(ctx, backup.ModUpdate); err != nil {
+				if err := d.snapshot(ctx, unchanged(d.done), backup.ModUpdate); err != nil {
 					return nil, err
 				}
 				if mods, err = d.lookAgain(); err != nil {

@@ -55,6 +55,10 @@ type Steps struct {
 	// point is finished, finish records one. It returns the mods it installed. After an error with
 	// instance.ErrKeepDown the server is not started, after any other it is.
 	Down func(ctx context.Context, r Record, done func(point string) bool, finish func(point string) error) (installed []string, err error)
+	// Note says what the last Down did that did not end the job, for example that a snapshot failed and
+	// the server starts anyway. The runner asks it after Down, also when Down returned an error. It may be
+	// nil. A text goes into the note of the record and of the history entry.
+	Note func() string
 	// Got is asked after the start which mods came with it. It knows better than Down: a unit switch that
 	// failed may still have brought them.
 	Got func(r Record) []string
@@ -142,6 +146,8 @@ type job struct {
 	mu    sync.Mutex // guards rec and the order of its writes: Down records its points beside the loop
 	rec   Record
 	saved bool // the record on disk is rec
+	// note is what Steps.Note said, which is what the history entry says about the job beside its error.
+	note string
 }
 
 // open finds what to do: the record of this job, or its request.
@@ -374,6 +380,29 @@ func (j *job) isSaved() bool {
 	return j.saved
 }
 
+// takeNote asks Steps.Note after Down and records what it says: in the note of the record, beside what is
+// there already, and apart for the history entry, which says only this.
+func (j *job) takeNote() {
+	if j.Steps.Note == nil {
+		return
+	}
+	text := OneLine(j.Steps.Note(), maxError) // as long as an error of an entry
+	if text == "" {
+		return
+	}
+	j.mu.Lock()
+	j.note = text
+	j.mu.Unlock()
+	j.update(func(r *Record) { r.Note = also(r.Note, text) })
+}
+
+// stepNote is what Steps.Note said, or "".
+func (j *job) stepNote() string {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.note
+}
+
 // move enters the next phase together with what the last one brought about, in one write: after a crash
 // in between, an error without its phase would stay on a run that goes well.
 func (j *job) move(next Phase, change func(r *Record), errs ...error) Phase {
@@ -455,7 +484,7 @@ func (j *job) addHistory(rec Record) (added bool) {
 	now := j.now()
 	e := Entry{
 		ID: rec.ID, Time: now, Kind: rec.Kind, Reason: rec.Reason, Mods: rec.Mods, Build: rec.Build,
-		Actor: rec.Actor, Source: rec.Source, Result: rec.Phase, Error: rec.Error, EndedBy: rec.EndedBy,
+		Actor: rec.Actor, Source: rec.Source, Result: rec.Phase, Error: rec.Error, Note: j.stepNote(), EndedBy: rec.EndedBy,
 		Seconds: int(now.Sub(rec.Began) / time.Second),
 	}
 	if len(rec.Installed) > 0 {

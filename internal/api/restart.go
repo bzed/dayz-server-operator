@@ -74,14 +74,14 @@ func (n names) of(actor string) string {
 	return cmp.Or(n.s.nameOf(n.ctx, m[1]), actor)
 }
 
-// state is a state with these names, also in its errors.
+// state is a state with these names, also in its errors and notes.
 func (n names) state(st jobs.State) jobs.State {
 	st = st.WithActors(n.of) // a copy
 	if st.Job != nil {
 		st.Job.Error = n.text(st.Job.Error)
 	}
 	if st.Last != nil {
-		st.Last.Error = n.text(st.Last.Error)
+		st.Last.Error, st.Last.Note = n.text(st.Last.Error), n.text(st.Last.Note)
 	}
 	return st
 }

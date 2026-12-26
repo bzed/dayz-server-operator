@@ -323,6 +323,14 @@ the snapshot and runs the update hooks. A new server build is only reported,
 never applied automatically. While Steam wants a login nothing is downloaded or
 restarted.
 
+DayZ deletes the items of a mod that is gone from the mod list at the next start. So a restart or
+a start takes the ``mod_update`` snapshot when the mod list is not the one that the server ran,
+also when no mod update waits. No update hook runs for that change. The policy
+``backup.before`` decides about the snapshot, as for every other reason. If the snapshot fails,
+dzo prints a warning, sends an alert and writes a note into the restart history, and the server
+starts with the new list anyway. The person asked for the change, and a full disk at night must
+not keep the server down (:doc:`backups`).
+
 A mod can be in the mod list of a server before it is downloaded, for example after you edited
 ``instance.yaml`` by hand. Then ``dzo units sync`` and **Apply** in the web interface keep the unit that the
 server has. ``dzo units sync`` prints the warning ``instance <name> keeps the unit it has, a restart is not

@@ -435,7 +435,9 @@ this part too. This example shows a server that restarts for a mod update:
        server that is down, only ``start_after_reboot`` is there, and it is ``false``
    * - ``last``
      - the newest entry of the restart history: ``id``, ``time``, ``kind``, ``reason``, ``mods``, ``build``,
-       ``actor``, ``source``, ``result`` (a final phase), ``error``, ``ended_by`` and ``seconds``.
+       ``actor``, ``source``, ``result`` (a final phase), ``error``, ``note``, ``ended_by`` and ``seconds``.
+       ``note`` is what the job said about a step that went wrong without ending it, for example that the
+       snapshot before a changed mod list failed and the server started anyway.
        It is left out when the history is empty
    * - ``last_unknown``
      - ``true`` when dzo cannot read the history. Then ``last`` is left out

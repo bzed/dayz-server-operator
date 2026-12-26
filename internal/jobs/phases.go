@@ -274,6 +274,7 @@ func (j *job) deploy(ctx context.Context) (Phase, error) {
 		installed, err = j.Steps.Down(ctx, r, j.done, j.finish)
 		return err
 	})
+	j.takeNote()
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}

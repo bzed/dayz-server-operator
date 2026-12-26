@@ -349,6 +349,8 @@ The dashboard and the overview also show these parts:
 
 The overview also has the list **Last restarts**. Open it to see the last ten entries of the restart history: the
 restarts, stops and starts that were :ref:`jobs <jobs>`, and the crashes, with the time, the reason and the result.
+A job that left a note shows it beside the result, for example why the snapshot before a changed mod list failed. A
+note does not make the row a failure.
 
 .. figure:: images/restarts.webp
    :alt: The restarts of an instance: a countdown with the times of the lock and the kick, and the list of the last restarts

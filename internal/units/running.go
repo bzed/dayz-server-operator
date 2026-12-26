@@ -36,6 +36,30 @@ func Running(inst *resolve.Instance) (Gens, bool) {
 	return Applied(inst)
 }
 
+// ListChanged compares the mods of the instance with the ones that the server ran, by name: it says which
+// the server has not run and which it ran but is not to run any more. Another order and another generation
+// are no change. A server that never ran has no list to compare with, and nothing changed.
+func ListChanged(inst *resolve.Instance) (added, removed []string) {
+	ran, ok := Running(inst)
+	if !ok {
+		return nil, nil
+	}
+	now := GensOf(inst)
+	for name := range now.Mods {
+		if _, had := ran.Mods[name]; !had {
+			added = append(added, name)
+		}
+	}
+	for name := range ran.Mods {
+		if _, have := now.Mods[name]; !have {
+			removed = append(removed, name)
+		}
+	}
+	sort.Strings(added)
+	sort.Strings(removed)
+	return added, removed
+}
+
 // InUse returns every set of generations that must stay installed for an instance: what its server runs,
 // what its unit names, and what a sync would write now, which has the pinned build. A record that is there
 // and cannot be read is an error.

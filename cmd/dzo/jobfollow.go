@@ -319,7 +319,7 @@ func lookAtJob(s jobs.Store, name, id, launch string) (rec, past jobs.Record, er
 	h, err := s.History(name, 0)
 	if i := slices.IndexFunc(h, func(e jobs.Entry) bool { return e.ID == id }); i >= 0 {
 		e := h[i]
-		past = jobs.Record{Phase: e.Result, Error: e.Error, EndedBy: e.EndedBy}
+		past = jobs.Record{Phase: e.Result, Error: e.Error, Note: e.Note, EndedBy: e.EndedBy}
 		past.ID, past.Instance, past.Kind, past.Reason, past.Actor = id, name, e.Kind, e.Reason, e.Actor
 	}
 	return jobs.Record{}, past, err

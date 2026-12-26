@@ -5,10 +5,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -175,6 +179,206 @@ func TestAChangedModListKeepsNoServerDown(t *testing.T) {
 			assert.Contains(t, e.loaded(), "/tools/g1:")
 		})
 	}
+}
+
+// lostMod is the server x that ran @tools g1 and @more m1, after @more went from its list: DayZ deletes the
+// items of a mod that is gone from the list at the next start.
+func lostMod(t *testing.T, data string) *jobEnv {
+	t.Helper()
+	e := newJobEnv(t, data)
+	e.moreMod()
+	e.apply()
+	e.started()
+	e.edit("{local: more, server: true}, ", "")
+	return e
+}
+
+// A list that is not the one that the server ran is a change of the world: a restart and a start take the
+// mod_update snapshot before they switch the unit.
+func TestASnapshotBeforeAChangedModList(t *testing.T) {
+	for _, kind := range []jobs.Kind{jobs.KindRestart, jobs.KindStart} {
+		t.Run(string(kind), func(t *testing.T) {
+			e := lostMod(t, btrfsData(t))
+			r, _, _ := e.quickRunner(nil)
+			rec, err := r.Run(t.Context(), "x", e.request(jobs.Request{Kind: kind, Reason: jobs.ReasonManual}))
+			require.NoError(t, err)
+			assert.Equal(t, jobs.PhaseDone, rec.Phase, rec.Error)
+			assert.Equal(t, []string{"snapshot", "units"}, rec.Points, "the snapshot comes before the switch")
+			assert.Equal(t, []string{"mod_update"}, e.snapshots())
+			assert.NotContains(t, e.loaded(), "/more/m1:", "the server starts with the new list")
+			assert.Empty(t, rec.Note, "nothing went wrong")
+		})
+	}
+}
+
+// Only a list that is not the one that the server ran is a change: another order is none.
+func TestNoSnapshotForAnUnchangedModList(t *testing.T) {
+	const more, tools = "{local: more, server: true}, ", "{local: tools, server: true}"
+	for name, reorder := range map[string]bool{"the same list": false, "another order": true} {
+		t.Run(name, func(t *testing.T) {
+			e := newJobEnv(t, btrfsData(t))
+			e.moreMod()
+			e.apply()
+			e.started()
+			if reorder {
+				e.edit(more+tools, tools+", "+strings.TrimSuffix(more, ", "))
+			}
+			r, _, _ := e.quickRunner(nil)
+			rec, err := r.Run(t.Context(), "x", e.request(jobs.Request{Kind: jobs.KindRestart, Reason: jobs.ReasonManual}))
+			require.NoError(t, err)
+			assert.Equal(t, jobs.PhaseDone, rec.Phase, rec.Error)
+			assert.Equal(t, []string{"units"}, rec.Points, "no snapshot")
+			assert.Empty(t, e.snapshots())
+		})
+	}
+}
+
+// The policy decides about the snapshot of a changed list, as about every other reason.
+func TestBackupBeforeSwitchesTheListSnapshotOff(t *testing.T) {
+	e := lostMod(t, btrfsData(t))
+	b, err := os.ReadFile(e.yaml())
+	require.NoError(t, err)
+	writeFile(t, e.yaml(), string(b)+"backup: {before: [update]}\n")
+	r, _, _ := e.quickRunner(nil)
+	rec, err := r.Run(t.Context(), "x", e.request(jobs.Request{Kind: jobs.KindRestart, Reason: jobs.ReasonManual}))
+	require.NoError(t, err)
+	assert.Equal(t, jobs.PhaseDone, rec.Phase, rec.Error)
+	assert.Empty(t, e.snapshots())
+	assert.NotContains(t, e.loaded(), "/more/m1:", "the server starts with the new list")
+}
+
+// said is a Discord webhook that notes what it is told.
+type said struct {
+	mu    sync.Mutex
+	texts []string
+	url   string
+}
+
+func newWebhook(t *testing.T) *said {
+	t.Helper()
+	w := &said{}
+	ts := httptest.NewServer(http.HandlerFunc(func(wr http.ResponseWriter, r *http.Request) {
+		var body struct{ Content string }
+		_ = json.NewDecoder(r.Body).Decode(&body) // the test says whether it was a notification
+		w.mu.Lock()
+		w.texts = append(w.texts, body.Content)
+		w.mu.Unlock()
+	}))
+	t.Cleanup(ts.Close)
+	w.url = ts.URL
+	return w
+}
+
+func (w *said) all() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.Clone(w.texts)
+}
+
+// A snapshot that fails must not keep the server down for a list that the person changed: it starts with the
+// new list, and the failure is said in a warning, an alert and a note.
+func TestAFailedListSnapshotDoesNotKeepTheServerDown(t *testing.T) {
+	data := btrfsData(t)
+	e := lostMod(t, data)
+	w := newWebhook(t)
+	writeFile(t, e.cfgPath, "paths:\n  data: "+data+"\nnotify:\n  discord: [{name: default, url: \""+w.url+"\"}]\n")
+	e.snapshotsFail(true)
+	out, err := runCmd(t, "instance", "job", "x", e.request(jobs.Request{Kind: jobs.KindRestart, Reason: jobs.ReasonManual}), "--config", e.cfgPath)
+	require.NoError(t, err, out)
+	assert.Equal(t, "active", e.state(), "the server starts with the new list")
+	assert.NotContains(t, e.loaded(), "/more/m1:")
+	assert.Equal(t, 1, strings.Count(e.log(), "no snapshot before the changed mod list: "), "one warning")
+
+	require.Len(t, e.history(), 1)
+	h := e.history()[0]
+	assert.Equal(t, jobs.PhaseDone, h.Result)
+	assert.Contains(t, h.Note, "no snapshot before the changed mod list: ")
+	rec := e.record()
+	assert.Contains(t, rec.Note, h.Note, "the record says it too")
+	assert.NotContains(t, rec.Points, "snapshot", "a snapshot that failed is not done")
+
+	alerts := w.all()
+	require.Len(t, alerts, 1, "one alert")
+	assert.Contains(t, alerts[0], "job restart of x failed: ")
+	assert.Contains(t, alerts[0], h.Note)
+}
+
+// A snapshot that fails because somebody changed the list while the job ran is said once, also when the job
+// goes round again.
+func TestAFailedListSnapshotIsSaidOnce(t *testing.T) {
+	data := btrfsData(t)
+	e := lostMod(t, data)
+	writeFile(t, e.cfgPath, "paths:\n  data: "+data+"\nnotify:\n  discord: [{name: default, url: \"http://127.0.0.1:1/api/webhooks/4711/t0ken\"}]\n")
+	e.cfg = loadCfg(t, e.cfgPath)
+	e.snapshotsFail(true)
+	c, errs := testCmd()
+	var notes []string
+	down := deployFunc(c, e.cfg, e.cfgPath, "x", instance.Lifecycle{UserMode: true}, func(text string) { notes = append(notes, text) })
+	var points []string
+	asks := 0
+	done := func(point string) bool {
+		// The job asks the units step once before it reads the site, and once for the step itself.
+		if point == pointUnits {
+			if asks++; asks == 2 { // the site changes while the job writes the unit
+				b, err := os.ReadFile(e.yaml())
+				require.NoError(t, err)
+				writeFile(t, e.yaml(), string(b)+"params: {limitFPS: 77}\n")
+			}
+		}
+		return slices.Contains(points, point)
+	}
+	_, err := down(t.Context(), jobs.Record{}, done, func(point string) error {
+		points = append(points, point)
+		return nil
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"units"}, points, "the snapshot that failed is not done, and not done again")
+	assert.Equal(t, 1, strings.Count(errs.String(), "no snapshot before the changed mod list: "), "one warning")
+	assert.Equal(t, 1, strings.Count(errs.String(), "notification failed"), "one alert")
+	assert.Len(t, notes, 1, "one note")
+}
+
+// With a mod that waits, a snapshot that fails holds the update back as it does today: the generations that
+// ran start again, with the list that the person applied.
+func TestAFailedSnapshotWithAWaitingUpdateHoldsTheUpdate(t *testing.T) {
+	e := newJobEnv(t, btrfsData(t))
+	e.moreMod()
+	e.apply()
+	e.started()
+	e.mod("g2")
+	e.apply()
+	e.snapshotsFail(true)
+	e.edit("{local: more, server: true}, ", "")
+	r, _, _ := e.quickRunner(nil)
+	rec, err := r.Run(t.Context(), "x", e.request(jobs.Request{Kind: jobs.KindRestart, Reason: jobs.ReasonManual}))
+	require.NoError(t, err)
+	assert.Equal(t, jobs.PhaseFailed, rec.Phase)
+	assert.Contains(t, rec.Error, "snapshot failed")
+	assert.NotContains(t, rec.Error, "stays down")
+	assert.Equal(t, "active", e.state())
+	assert.Contains(t, e.loaded(), "/tools/g1:", "the version that ran starts again")
+	assert.NotContains(t, e.loaded(), "/tools/g2:")
+	assert.NotContains(t, e.loaded(), "/more/", "with the list that the person applied")
+	assert.Empty(t, e.history()[0].Note, "the failure of the job needs no note beside it")
+}
+
+// An upgrade takes the mod_update snapshot for a changed list too, also when no mod update waits: the world
+// is the same, and DayZ deletes the items of a mod that is gone from the list.
+func TestAnUpgradeTakesTheListSnapshot(t *testing.T) {
+	e, _ := upgradeEnv(t, btrfsData(t))
+	e.moreMod()
+	e.apply()
+	e.started()
+	b, err := os.ReadFile(e.yaml())
+	require.NoError(t, err)
+	writeFile(t, e.yaml(), string(b)+"backup: {before: [mod_update]}\n")
+	e.edit("{local: more, server: true}, ", "")
+	var p progress
+	_, err = p.run(t.Context(), e.upgrade(), upgradeTo2())
+	require.NoError(t, err)
+	assert.Equal(t, []string{"mod_update"}, e.snapshots(), "not of the build: the policy asks for none")
+	assert.Equal(t, "2", e.pin())
+	assert.NotContains(t, e.unit(), "/more/m1:", "the list that the person applied")
 }
 
 // systemd does not answer, but there is nothing that it would have to read.
@@ -348,7 +552,7 @@ func TestAChangeDuringAPlainStartIsNotOverwritten(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Empty(t, mods, "the mod that was added waits for the start after this one")
-	assert.Equal(t, []string{"units"}, points)
+	assert.Equal(t, []string{"snapshot", "units"}, points, "a list that changed gets the snapshot, without a hook")
 	assert.Empty(t, e.hooked(), "no hook runs without a mod that waits")
 	require.Contains(t, e.unit(), "/more/m1:", "the unit has the list that was applied")
 	assert.Contains(t, e.loaded(), "/more/m1:", "the start has it too")

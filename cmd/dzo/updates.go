@@ -102,12 +102,14 @@ func rconDialer(addr, password string, commandTimeout time.Duration, logf func(s
 }
 
 // deployFunc is what a restart or a start does while the server is down. If mod
-// updates wait: the pre_update hooks and a snapshot. When one of them fails, the
-// server starts again as it was, see holdBack. Then, always, the unit is
-// rewritten with the current generations and configuration. Then the
+// updates wait: the pre_update hooks and a snapshot. If the mod list is not the
+// one that the server ran: a snapshot, but no hook. When the first of them fails,
+// the server starts again as it was, see holdBack; a snapshot that failed for a
+// changed list alone keeps no server down, and note says so. Then, always, the
+// unit is rewritten with the current generations and configuration. Then the
 // post_update hooks. A newer server build is not deployed: the instance is
 // pinned to its build until `dzo instance upgrade`.
-func deployFunc(cmd *cobra.Command, cfg *config.Config, configPath, name string, lc instance.Lifecycle) downFunc {
+func deployFunc(cmd *cobra.Command, cfg *config.Config, configPath, name string, lc instance.Lifecycle, note func(string)) downFunc {
 	return func(ctx context.Context, r jobs.Record, done func(string) bool, finish func(string) error) (mods []string, err error) {
 		allowed := done(pointUnits) // the hook and the snapshot are done, the update may run
 		defer func() {
@@ -128,9 +130,13 @@ func deployFunc(cmd *cobra.Command, cfg *config.Config, configPath, name string,
 				if err := d.note(mods); err != nil {
 					return nil, err
 				}
-				if err := d.point(pointSnapshot, func() error { return d.snapshot(ctx, backup.ModUpdate) }); err != nil {
+				if err := d.point(pointSnapshot, func() error {
+					return d.snapshot(ctx, unchanged(d.done), backup.ModUpdate)
+				}); err != nil {
 					return nil, err
 				}
+			} else if err := d.listSnapshot(ctx, r, note); err != nil {
+				return nil, err
 			}
 			now, err := d.lookAgain()
 			if err != nil {

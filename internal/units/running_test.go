@@ -6,6 +6,7 @@ package units
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -63,6 +64,49 @@ func TestWaitingIgnoresAModThatIsNotInstalled(t *testing.T) {
 	i := e.inst("x")
 	i.Mods[0].Generation = ""
 	assert.Empty(t, Waiting(i), "there is nothing to install")
+}
+
+// ListChanged compares the list with what the server ran, by name: another order or another generation is no
+// change, and a server that was never deployed has nothing to compare with.
+func TestListChanged(t *testing.T) {
+	t.Run("no record of a run", func(t *testing.T) {
+		e := newEnv(t)
+		added, removed := ListChanged(e.inst("x"))
+		assert.Empty(t, added)
+		assert.Empty(t, removed)
+	})
+
+	e := newEnv(t)
+	e.sync(false)
+	// list is the mod list of x as the instance resolves it, each mod as "@tools=g1".
+	list := func(mods ...string) *resolve.Instance {
+		i := e.inst("x")
+		i.Mods = nil
+		for _, m := range mods {
+			name, gen, _ := strings.Cut(m, "=")
+			i.Mods = append(i.Mods, resolve.Mod{Name: name, Generation: gen})
+		}
+		return i
+	}
+	for name, tc := range map[string]struct {
+		ran     map[string]string
+		list    []string
+		added   []string
+		removed []string
+	}{
+		"a mod that the server did not run": {map[string]string{"@tools": "g1"}, []string{"@more=m1", "@tools=g1"}, []string{"@more"}, nil},
+		"a mod that is not in the list":     {map[string]string{"@more": "m1", "@tools": "g1"}, []string{"@tools=g1"}, nil, []string{"@more"}},
+		"both at once":                      {map[string]string{"@more": "m1", "@tools": "g1"}, []string{"@tools=g1", "@new=n1"}, []string{"@new"}, []string{"@more"}},
+		"another order":                     {map[string]string{"@more": "m1", "@tools": "g1"}, []string{"@tools=g1", "@more=m1"}, nil, nil},
+		"another generation":                {map[string]string{"@tools": "g1"}, []string{"@tools=g2"}, nil, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.NoError(t, RecordRunning(e.inst("x"), Gens{Build: "1", Mods: tc.ran}))
+			added, removed := ListChanged(list(tc.list...))
+			assert.Equal(t, tc.added, added)
+			assert.Equal(t, tc.removed, removed)
+		})
+	}
 }
 
 func TestWaitingFilesAndStarted(t *testing.T) {

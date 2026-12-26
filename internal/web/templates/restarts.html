@@ -35,7 +35,7 @@
   <div class="scroll"><table>
     <thead><tr><th>Time</th><th>What</th><th>Reason</th><th>Result</th></tr></thead>
     <tbody>{{range .Rows}}
-      <tr class="rh"><td><time datetime="{{template "rfc" .Time}}">{{.When}}</time></td><td>{{.What}}</td><td>{{.Why}}</td><td{{if .Bad}} class="rfailed"{{end}}>{{.Result}}{{if .Err}}{{if .Result}}: {{end}}{{.Err}}{{end}}</td></tr>{{end}}
+      <tr class="rh"><td><time datetime="{{template "rfc" .Time}}">{{.When}}</time></td><td>{{.What}}</td><td>{{.Why}}</td><td{{if .Bad}} class="rfailed"{{end}}>{{.Result}}{{if .Err}}{{if .Result}}: {{end}}{{.Err}}{{end}}{{with .Note}} <span class="mute">{{.}}</span>{{end}}</td></tr>{{end}}
     </tbody>
   </table></div>
 </details>{{end}}{{end}}{{end}}
