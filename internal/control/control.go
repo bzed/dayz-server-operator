@@ -50,6 +50,10 @@ type Options struct {
 	// real clock, once a second.
 	Now  func() time.Time
 	Tick <-chan time.Time
+	// Edit are the parts of a save that Watch settles and notes. The zero value looks after none.
+	Edit EditOptions
+	// SavePoll is how often a cancel looks at the record of a save. Nil means every 200 ms; tests set it.
+	SavePoll <-chan time.Time
 }
 
 // Control follows the servers of the site that Reloaded was given.
@@ -61,6 +65,13 @@ type Control struct {
 	config   applied
 	// wake makes Watch look at once.
 	wake chan struct{}
+
+	// saveMu guards the save of the web interface: one at a time, and the record that Watch reads. What Watch
+	// remembers of that record is under it as well.
+	saveMu     sync.Mutex
+	saveStamps []stamp   // of the record file when it was read last
+	saveRetry  time.Time // when the record may be read again after the branch did not answer
+	saveBusy   bool      // a look at a record that has to be settled is under way
 
 	// mu guards what the states are made of. It is held while they go to the hubs, so that an older state
 	// never replaces a newer one.

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 	"unicode"
 
@@ -156,6 +157,9 @@ func (s Store) TakeRequest(id string) (Request, error) {
 	}
 	return r, nil
 }
+
+// RecordPath is the file of the record of the last save, which says whether a save runs.
+func (s Store) RecordPath() string { return filepath.Join(s.Dir, filepath.FromSlash(recordName)) }
 
 // Load returns the record of the last save; found is false when there is none.
 func (s Store) Load() (r Record, found bool, err error) {

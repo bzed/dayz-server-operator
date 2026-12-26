@@ -33,10 +33,13 @@ func (c *Control) Watch(ctx context.Context) {
 	}
 	var asking sync.WaitGroup
 	defer asking.Wait() // ctx ends it too
+	var saving sync.WaitGroup
+	defer saving.Wait() // a record that is being settled is not left half done
 	answers := make(chan answer, 1)
 	busy := false
 	var asked time.Time
 	for {
+		c.watchSave(ctx, &saving) // before the states: it is not one of them
 		c.mu.Lock()
 		c.look()
 		if now := c.now(); !busy && (c.due || now.Sub(asked) >= c.answer.lasts()) {
