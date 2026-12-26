@@ -39,7 +39,7 @@
   </div>{{end}}
   {{if .Conflicts}}<p class="rvnote">Loading the page again shows the list as it is now. The changes here are lost.</p>
   <div class="btns"><a class="btn quiet" href="{{.SettingsURL}}">Load the current state</a><button type="button" class="quiet" data-dialog-close>Back</button></div>
-  {{else if .CanSave}}<label class="rvmsg">Message<textarea name="message" rows="3" autocomplete="off" spellcheck="true" aria-describedby="re-hint">{{.Message}}</textarea></label>
+  {{else if .CanSave}}<label class="rvmsg">Message<textarea name="message" rows="3" maxlength="2000" autocomplete="off" spellcheck="true" aria-describedby="re-hint">{{.Message}}</textarea></label>
   <p id="re-hint" class="hint mute">A few lines for the commit, at most 2000 bytes. dzo adds a paragraph that says that it came from the web interface.</p>
   <div class="btns">
     <button type="submit"><i class="fa fa-save" aria-hidden="true"></i>Save</button>

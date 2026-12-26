@@ -569,7 +569,8 @@ A save runs on the host in this order, and the page says which phase runs now:
 
 Nothing is changed before the push, so a save that fails before it says ``The save failed. Nothing was changed.``, with
 the error below. When the push went through but the servers did not get the commit, it says ``Saved as 1a2b3c4 in the
-repository, but the servers do not have it yet``. A save that ends well says ``Saved as 1a2b3c4, and the servers have
+repository, but the servers do not have it yet``. When the servers got the commit but their units could not be written,
+it says ``Saved as 1a2b3c4, but it could not be applied on the servers``. A save that ends well says ``Saved as 1a2b3c4, and the servers have
 it``. A save that commits nothing of its own, such as one that only brings a commit of somebody else to the servers,
 says ``The servers have the newest commit of the repository``. When somebody else pushed in the meantime, dzo tries
 again on the new commit, and the text says ``somebody else pushed in the meantime, second try``.

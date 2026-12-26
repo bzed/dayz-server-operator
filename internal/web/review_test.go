@@ -1112,3 +1112,27 @@ func TestAFailedSaveMarksTheBoxFromTheInside(t *testing.T) {
 	assert.Equal(t, statusStopAsking, code)
 	assert.Contains(t, body, "data-bad")
 }
+
+// A save that the checkout of the servers took, and whose last step failed, says so with the reason: the
+// servers lack no commit then, and nothing else on the page would tell it.
+func TestAFailedLastStepOfASaveStaysOnThePage(t *testing.T) {
+	e, p := reviewEnv(t)
+	rec := ended(savejob.PhaseFailed, true)
+	rec.Commit, rec.Error = "1a2b3c4d5e", "the units of alpha cannot be written"
+	p.with(func(p *papers) { p.state, p.view.Behind = rec, nil })
+
+	_, body, _ := e.get("/b/main/i/alpha/settings")
+	text := strip(body)
+	assert.Contains(t, text, "Saved as 1a2b3c4, but it could not be applied on the servers")
+	assert.Contains(t, text, "the units of alpha cannot be written")
+	assert.Contains(t, body, "data-bad")
+
+	// A day later somebody has looked at it, or the next save has.
+	p.with(func(p *papers) {
+		old := rec
+		old.Ended = time.Now().Add(-48 * time.Hour)
+		p.state = old
+	})
+	_, body, _ = e.get("/b/main/i/alpha/settings")
+	assert.NotContains(t, strip(body), "Saved as")
+}

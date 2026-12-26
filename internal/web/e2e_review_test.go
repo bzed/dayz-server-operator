@@ -581,6 +581,15 @@ func TestE2EReviewTakesASecondServerAlong(t *testing.T) {
 	s.review(t, b)
 	b.shows(t, "#review", "The same mod is also on:", "the offer")
 	b.shows(t, "#review", "deerisle", "the other server")
+	// An answer belongs to htmx only a moment after it is in the page. A form that is sent before that must not
+	// leave the page, with the changes on it.
+	assert.True(t, b.truth(`(function () {
+		var f = document.createElement('form');
+		document.getElementById('review').appendChild(f);
+		var goes = f.dispatchEvent(new Event('submit', {bubbles: true, cancelable: true}));
+		f.remove();
+		return !goes;
+	})()`), "the browser sends no form of the review by itself")
 
 	// The person writes a message, then ticks the box of the other server.
 	b.run(t, chromedp.Focus(`#review [name=message]`, chromedp.ByQuery))

@@ -752,11 +752,15 @@ func (s *Server) stateOf(r *http.Request, b *Backend, inst string, rec api.SaveS
 		st.Text = "The save was cancelled. Nothing was changed."
 		st.Cancelled = true
 	case rec.Pushed:
-		if !lacking {
-			return nil // the servers have it now
-		}
 		st.Bad = true
 		st.Text = "Saved as " + shortCommit(rec.Commit) + " in the repository, but the servers do not have it yet"
+		if !lacking {
+			// The checkout took it, then or later: what failed was the step after that.
+			if now.Sub(rec.Ended) > failShown {
+				return nil
+			}
+			st.Text = "Saved as " + shortCommit(rec.Commit) + ", but it could not be applied on the servers"
+		}
 	default:
 		if now.Sub(rec.Ended) > failShown {
 			return nil

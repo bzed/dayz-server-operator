@@ -153,15 +153,11 @@ them back after a reload. What the error names:
 a push that git refused, for example ``non-fast-forward``, ``authentication failed`` or ``permission denied``
    The host cannot push to ``site.remote``. Check the deploy key or the token of the host and the address of the
    remote. ``git -C <paths.site> push --dry-run`` as the service user shows the answer of the git server, and
-   changes nothing. As soon as the remote
-   takes a push, a save goes through. A save that failed on this is not retried by itself.
+   changes nothing. As soon as the remote takes a push, a save goes through. A save that failed on this is not retried by itself.
 
-``somebody else pushed in the meantime, third try``, or a save that keeps starting again
-   Somebody commits to the branch faster than a save runs, so the save finds a new commit under it each time it is
-   ready to write. Wait until the other work is done, then save again: nothing of the person's changes is lost, they
-   stay on the page until a save begins. A save that gave up says so with this text and ``The save failed. Nothing
-   was changed.``; **Open these changes again** brings the changes back after a page reload (see
-   :ref:`web-settings-save-after`).
+``the repository changes too fast``
+   Somebody else pushed during each of the three tries of the save. Wait until their work is done. Then use
+   **Open these changes again** and save once more (see :ref:`web-settings-save-after`).
 
 a check that failed, for example ``the render of alpha failed``
    The site did not pass the check of a save, which is the check of a restart (see :doc:`configuration`). The error
@@ -169,13 +165,14 @@ a check that failed, for example ``the render of alpha failed``
    again: it shows the commits that the servers do not have yet, with **Fetch and apply** (see
    :ref:`web-settings-behind`).
 
-**Symptom:** the page says ``Saved as 1a2b3c4 in the repository, but the servers do not have it yet``.
+**Symptom:** the page says ``Saved as 1a2b3c4 in the repository, but the servers do not have it yet``, or
+``Saved as 1a2b3c4, but it could not be applied on the servers``.
 
-The commit is pushed, so nothing of the save is lost, and it was not brought to the servers: the checkout under
-``paths.site`` did not take it, or the units of the servers could not be written. The reason is below the text, in
-the log of the save on the host, ``<paths.db>/jobs/`` and ``journalctl --user -u dzo-serve``. A save with
-**Fetch and apply** on the settings page, or ``dzo site pull`` followed by the restart of the server, brings the
-commit to the servers. Nothing was rolled back: the branch has the commit.
+The commit is pushed, so nothing of the save is lost. In the first case the checkout under ``paths.site`` did not take
+it. In the second case the checkout has it, but dzo could not write the units of the servers. The reason is below the
+text, in the log of the save on the host, ``<paths.db>/jobs/`` and ``journalctl --user -u dzo-serve``. Nothing
+was rolled back: the branch has the commit. In the first case use **Fetch and apply** on the settings page. In the
+second case use **Apply** on the dashboard, or ``dzo units sync`` on the host.
 
 Players cannot join after a cancelled or interrupted restart
 ------------------------------------------------------------

@@ -235,7 +235,7 @@
     say(nameOf(row) + ' is ' + (box.checked ? 'on' : 'off'));
   });
 
-  // Nothing sends this form yet: the bar has Discard alone.
+  // The browser never sends this form by itself: the button of the review does, through htmx.
   form.addEventListener('submit', function (e) { e.preventDefault(); });
 
   // fresh loads the page of the address without its query: the address may name the changes of a save or
@@ -412,6 +412,10 @@
       if (back && back.isConnected && !back.disabled) { back.focus({preventScroll: true}); }
     });
 
+    // htmx sends the forms of the dialog. It has a new answer under control only a moment after the page
+    // shows it, and a browser that sends the form by itself meanwhile would leave the page.
+    review.addEventListener('submit', function (e) { e.preventDefault(); });
+
     // A link of a review leads to a page of its own, and the text beside it says what that costs: the page
     // that it loads asks nothing more.
     review.addEventListener('click', function (e) {
@@ -452,7 +456,7 @@
   });
 
   // An answer that is an error reaches neither the dialog nor the page: say it where the person looks.
-  // asked is the form that a review or a save comes from, whichever of its buttons sent it.
+  // asks reports whether a request came from the review, from a save, or from Fetch and apply.
   function asks(el) {
     if (!el || !el.closest) { return false; }
     return el === ask || !!(review && review.contains(el)) || !!el.closest('.fetch');
