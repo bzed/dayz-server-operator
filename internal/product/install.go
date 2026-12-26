@@ -200,8 +200,9 @@ func nextRefreshID(store *cache.Store, base string) string {
 	}
 }
 
-// baseGeneration strips a "-r<n>" refresh suffix.
-func baseGeneration(id string) string {
+// BaseGeneration strips a "-r<n>" refresh suffix from a generation id: the version that
+// Steam gave it, also after a forced refresh.
+func BaseGeneration(id string) string {
 	if i := strings.LastIndex(id, "-r"); i > 0 {
 		return id[:i]
 	}
@@ -257,7 +258,7 @@ func (in *Installer) InstallMods(ctx context.Context, workshopApp uint32, ids []
 			results[i].Err = err
 			continue
 		}
-		if !force && cur != "" && baseGeneration(cur) == ModGenerationID(fd.TimeUpdated, 0) {
+		if !force && cur != "" && BaseGeneration(cur) == ModGenerationID(fd.TimeUpdated, 0) {
 			results[i].Generation = cur
 			continue
 		}

@@ -285,7 +285,7 @@ func Conflicts(base, now func(path string) ([]byte, error), edits []Edit) ([]Edi
 		for _, i := range g.idx {
 			ok, err := sameContent(before, after, g.instance, edits[i])
 			if err != nil {
-				return nil, err
+				return nil, withPath(err, g.path)
 			}
 			same[i] = ok
 		}

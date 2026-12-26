@@ -712,10 +712,16 @@ func scrubberOf(cfg *config.Config, servers func() []string, site func(add func(
 	}
 }
 
-// addEnvValues tells add the values of container.env of the site: of every server, of the defaults and
-// of the clone that the web interface edits.
+// addEnvValues tells add the values of container.env of the site: of every server, of the defaults, of
+// the clone that the web interface edits and of the trees that it reads. A secret can be in the newest
+// commit only, and a tree of the mirror holds that commit.
 func addEnvValues(cfg *config.Config, add func(string)) {
-	for _, dir := range []string{cfg.Paths.Site, saveCloneDir(cfg)} {
+	dirs := []string{cfg.Paths.Site, saveCloneDir(cfg)}
+	trees, err := filepath.Glob(filepath.Join(cfg.Paths.Cache, "web", "tree-*"))
+	if err == nil {
+		dirs = append(dirs, trees...)
+	}
+	for _, dir := range dirs {
 		for _, pattern := range []string{"site.yaml", filepath.Join("instances", "*", "instance.yaml")} {
 			paths, err := filepath.Glob(filepath.Join(dir, pattern))
 			if err != nil {

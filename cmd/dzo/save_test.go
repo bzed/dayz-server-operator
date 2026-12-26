@@ -579,11 +579,20 @@ func TestScrubberKnowsContainerEnv(t *testing.T) {
 	// the clone of the web interface, which no server reads
 	writeFile(t, filepath.Join(data, "cache", "web", "save", "instances", "z", "instance.yaml"),
 		"name: z\ncontainer: {env: {CLONE_SECRET: from-the-clone}}\n")
+	// a tree of the mirror, which holds the newest commit: a secret can be in it and in no
+	// other file of the host
+	writeFile(t, filepath.Join(data, "cache", "web", "tree-"+strings.Repeat("a", 40), "site.yaml"),
+		"defaults:\n  container:\n    env:\n      TREE_TOKEN: only-in-the-newest-commit\n")
+	writeFile(t, filepath.Join(data, "cache", "web", "tree-"+strings.Repeat("b", 40), "instances", "m", "instance.yaml"),
+		"name: m\ncontainer: {env: {TREE_SECRET: also-only-in-a-tree}}\n")
 	cfgPath := filepath.Join(data, "config.yaml")
 	writeFile(t, cfgPath, "paths:\n  data: "+data+"\n")
 
 	scrub := scrubberOfAll(loadCfg(t, cfgPath))
-	for _, secret := range []string{"hunter2", "s3cr3t-token-of-the-site", "wrong-type-value", "from-the-clone"} {
+	for _, secret := range []string{
+		"hunter2", "s3cr3t-token-of-the-site", "wrong-type-value", "from-the-clone",
+		"only-in-the-newest-commit", "also-only-in-a-tree",
+	} {
 		assert.NotContains(t, scrub("output "+secret+" here"), secret, "a value of container.env is hidden")
 	}
 	assert.Equal(t, "abc stays", scrub("abc stays"), "a value shorter than four characters stays")
