@@ -732,11 +732,11 @@ func addEnvValues(cfg *config.Config, add func(string)) {
 }
 
 // envValues tells add the values of container.env of one file of the site. It walks the YAML tree and
-// not the settings of dzo, so that a file with a field that dzo refuses still gives them; a file that
-// is not YAML gives what was read before the error.
+// not the settings of dzo, so that a field that dzo refuses elsewhere in the file does not keep the
+// values out of the log. A file that no YAML parses gives nothing: the check of a save reports it.
 func envValues(file []byte, add func(string)) {
 	var doc yaml.Node
-	_ = yaml.Unmarshal(file, &doc) // the values of a file that does not load are worth hiding as well
+	_ = yaml.Unmarshal(file, &doc)
 	walkEnv(&doc, add)
 }
 
