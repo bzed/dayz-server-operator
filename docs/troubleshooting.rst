@@ -152,8 +152,16 @@ them back after a reload. What the error names:
 
 a push that git refused, for example ``non-fast-forward``, ``authentication failed`` or ``permission denied``
    The host cannot push to ``site.remote``. Check the deploy key or the token of the host and the address of the
-   remote. ``git -C <paths.site> push`` as the service user shows the answer of the git server. As soon as the remote
+   remote. ``git -C <paths.site> push --dry-run`` as the service user shows the answer of the git server, and
+   changes nothing. As soon as the remote
    takes a push, a save goes through. A save that failed on this is not retried by itself.
+
+``somebody else pushed in the meantime, third try``, or a save that keeps starting again
+   Somebody commits to the branch faster than a save runs, so the save finds a new commit under it each time it is
+   ready to write. Wait until the other work is done, then save again: nothing of the person's changes is lost, they
+   stay on the page until a save begins. A save that gave up says so with this text and ``The save failed. Nothing
+   was changed.``; **Open these changes again** brings the changes back after a page reload (see
+   :ref:`web-settings-save-after`).
 
 a check that failed, for example ``the render of alpha failed``
    The site did not pass the check of a save, which is the check of a restart (see :doc:`configuration`). The error

@@ -69,6 +69,14 @@ func fieldIn(t *testing.T, body, name string) string {
 	return html.UnescapeString(m[1])
 }
 
+// textIn is the text of a textarea of a page, as the browser sends it.
+func textIn(t *testing.T, body, name string) string {
+	t.Helper()
+	m := regexp.MustCompile(`(?s)<textarea name="` + name + `"[^>]*>(.*?)</textarea>`).FindStringSubmatch(body)
+	require.NotNil(t, m, "no text field %s in: %s", name, body)
+	return html.UnescapeString(m[1])
+}
+
 // fieldsIn2 is every value of the hidden fields of a page with this name.
 func allFieldsIn(body, name string) []string {
 	var out []string
@@ -83,8 +91,8 @@ func allFieldsIn(body, name string) []string {
 // that are ticked, and the message as the page shows it.
 func roundOf(t *testing.T, body string, ticked ...string) url.Values {
 	t.Helper()
-	form := url.Values{"body": {fieldIn(t, body, "body")}, "from": {"alpha"},
-		"proposed": {fieldIn(t, body, "proposed")}, "message": {fieldIn(t, body, "message")}}
+	form := url.Values{"body": {fieldIn(t, body, "body")}, "from": {fieldIn(t, body, "from")},
+		"proposed": {fieldIn(t, body, "proposed")}, "message": {textIn(t, body, "message")}}
 	for _, o := range allFieldsIn(body, "offer") {
 		form.Add("offer", o)
 	}
@@ -131,8 +139,8 @@ func TestReviewShowsWhatASaveWouldDo(t *testing.T) {
 	assert.Contains(t, text, "Winter comes to Livonia")
 
 	// The message and the button that saves it.
-	assert.Contains(t, body, `name="message"`)
-	assert.Equal(t, "alpha: switch off More DayZ", fieldIn(t, body, "message"))
+	assert.Contains(t, body, `<textarea name="message"`)
+	assert.Equal(t, "alpha: switch off More DayZ", textIn(t, body, "message"))
 	assert.Contains(t, body, "fa-save", "the button that saves")
 	assert.Contains(t, text, "Back")
 
@@ -209,7 +217,7 @@ func TestReviewKeepsTheMessageThePersonWrote(t *testing.T) {
 	p.with(func(p *papers) { p.preview = aPreview() })
 
 	_, first := e.switchedOff()
-	assert.Equal(t, "alpha: switch off More DayZ", fieldIn(t, first, "message"))
+	assert.Equal(t, "alpha: switch off More DayZ", textIn(t, first, "message"))
 
 	// A ticked box brings another proposal, and the message follows it.
 	p.with(func(p *papers) {
@@ -218,19 +226,19 @@ func TestReviewKeepsTheMessageThePersonWrote(t *testing.T) {
 		p.preview = pv
 	})
 	_, second := e.post(reviewPath, roundOf(t, first, "0"), nil)
-	assert.Equal(t, "alpha, deerisle: switch off More DayZ", fieldIn(t, second, "message"))
+	assert.Equal(t, "alpha, deerisle: switch off More DayZ", textIn(t, second, "message"))
 	assert.Equal(t, "alpha, deerisle: switch off More DayZ", fieldIn(t, second, "proposed"))
 
 	// A message that somebody wrote is no proposal any more: it stays.
 	form := roundOf(t, second, "0")
 	form.Set("message", "Winter is over")
 	_, third := e.post(reviewPath, form, nil)
-	assert.Equal(t, "Winter is over", fieldIn(t, third, "message"))
+	assert.Equal(t, "Winter is over", textIn(t, third, "message"))
 	assert.Equal(t, "alpha, deerisle: switch off More DayZ", fieldIn(t, third, "proposed"))
 
 	// And a box that is cleared does not take it away either.
 	_, fourth := e.post(reviewPath, roundOf(t, third), nil)
-	assert.Equal(t, "Winter is over", fieldIn(t, fourth, "message"))
+	assert.Equal(t, "Winter is over", textIn(t, fourth, "message"))
 }
 
 // A refused edit names its row, so that the person finds it without a search.
@@ -607,7 +615,7 @@ func TestTheStateOfASaveThatEnded(t *testing.T) {
 			if tc.err != "" {
 				assert.Contains(t, text, tc.err, "the reason")
 			}
-			assert.Equal(t, tc.bad, strings.Contains(body, `class="cfg bad"`), "marked as a failure")
+			assert.Equal(t, tc.bad, strings.Contains(body, "data-bad"), "marked as a failure")
 			// An ended save brings no timer and no cancel any more.
 			assert.NotContains(t, body, `hx-trigger="every 2s"`)
 			assert.NotContains(t, body, "/config/save/cancel")
@@ -868,13 +876,239 @@ func TestTheDashboardSaysThatASaveRuns(t *testing.T) {
 	assert.Contains(t, text, "A save of the settings is running, begun by Fixture at 18:02.")
 	assert.Contains(t, body, `href="/b/main/i/alpha/settings"`)
 
-	// A save in the repository that the servers do not have yet says that.
-	p.with(func(p *papers) { p.state = ended(savejob.PhaseFailed, true) })
+	// A save that is done is no news for the dashboard, and neither is one that failed before the push.
+	p.with(func(p *papers) { p.state = ended(savejob.PhaseDone, true) })
 	_, body, _ = e.get("/b/main/config")
-	assert.Contains(t, strip(body), "A save is in the repository, but the servers do not have it yet.")
+	assert.NotContains(t, strip(body), "A save")
 
-	// An ended save without a push is the business of its own page.
 	p.with(func(p *papers) { p.state = ended(savejob.PhaseFailed, false) })
 	_, body, _ = e.get("/b/main/config")
 	assert.NotContains(t, strip(body), "A save")
+
+	// A push that the servers did not get says so, but only while they really lack it.
+	p.with(func(p *papers) {
+		p.state = ended(savejob.PhaseFailed, true)
+		p.view.Behind = []site.Commit{{ID: "c0ffee1", Author: "Rita", Subject: "Winter"}}
+	})
+	_, body, _ = e.get("/b/main/config")
+	assert.Contains(t, strip(body), "A save is in the repository, but the servers do not have it yet.")
+
+	p.with(func(p *papers) { p.view.Behind = nil })
+	_, body, _ = e.get("/b/main/config")
+	assert.NotContains(t, strip(body), "A save", "the servers have the commit: no news")
+}
+
+// The end of a poll says what came of the save, also when the servers do not have it: the page loads itself
+// again for the rest.
+func TestTheEndOfAPollSaysWhatCameOfTheSave(t *testing.T) {
+	e, p := reviewEnv(t)
+	p.with(func(p *papers) { p.state = ended(savejob.PhaseFailed, true) })
+
+	code, body, _ := e.get("/b/main/config/save")
+	assert.Equal(t, statusStopAsking, code)
+	text := strip(body)
+	assert.Contains(t, text, "in the repository, but the servers do not have it yet")
+	assert.Contains(t, body, "data-save-end", "the page loads itself again")
+
+	// A save that is done says that, and asks no more.
+	p.with(func(p *papers) { p.state = ended(savejob.PhaseDone, true) })
+	code, body, _ = e.get("/b/main/config/save")
+	assert.Equal(t, statusStopAsking, code)
+	assert.Contains(t, strip(body), "and the servers have it")
+	assert.Contains(t, body, "data-save-end")
+
+	// Without a record the page is told that there is none, which is the end of its asking too.
+	p.with(func(p *papers) { p.state = api.SaveState{} })
+	code, body, _ = e.get("/b/main/config/save")
+	assert.Equal(t, statusStopAsking, code)
+	assert.Contains(t, strip(body), "There is no save.")
+	assert.Contains(t, body, "data-save-end")
+}
+
+// What stands after a save belongs to an ended save whose state the page shows: a save that runs has no
+// offer, and neither has one of last week.
+func TestTheOfferAfterASaveIsForASaveThatThePageShows(t *testing.T) {
+	e, p := reviewEnv(t)
+	rec := ended(savejob.PhaseFailed, false)
+	rec.Edits = []configedit.Edit{{Instance: "alpha", Action: configedit.ModOff, Mod: "2784067657"},
+		{Instance: "deerisle", Action: configedit.ModOff, Mod: "2784067657"}}
+
+	p.with(func(p *papers) { p.state = aSave(savejob.PhaseDownloading) })
+	_, body, _ := e.get("/b/main/i/alpha/settings")
+	text := strip(body)
+	assert.NotContains(t, text, "Open these changes again")
+	assert.NotContains(t, text, "The save was for other servers too")
+
+	// A day later the state of a failed save is gone, and its offers with it.
+	p.with(func(p *papers) {
+		old := rec
+		old.Ended = time.Now().Add(-48 * time.Hour)
+		p.state = old
+	})
+	_, body, _ = e.get("/b/main/i/alpha/settings")
+	text = strip(body)
+	assert.NotContains(t, text, "The save failed")
+	assert.NotContains(t, text, "Open these changes again")
+
+	// A save that the page shows offers its changes again.
+	p.with(func(p *papers) { p.state = rec })
+	_, body, _ = e.get("/b/main/i/alpha/settings")
+	text = strip(body)
+	assert.Contains(t, text, "Open these changes again")
+	assert.Contains(t, text, "The save was for other servers too: deerisle.")
+}
+
+// A list that nobody may change shows the list of the repository, also when the address names the changes of
+// a save that did not go through.
+func TestTheChangesAgainOnlyOnAPageThatCanChangeThem(t *testing.T) {
+	e, p := reviewEnv(t)
+	rec := ended(savejob.PhaseFailed, false)
+	rec.Edits = []configedit.Edit{{Instance: "alpha", Action: configedit.ModOff, Mod: "2784067657"}}
+	p.with(func(p *papers) { p.state = rec })
+
+	_, body, _ := e.get("/b/main/i/alpha/settings?again=" + rec.ID)
+	assert.Equal(t, []string{"0:0", "1:0", "2:1", "3:1"}, fieldsIn(body), "the changes of the save")
+
+	p.with(func(p *papers) { p.view.Blocked, p.view.Editable = api.BlockedAutoPush, false })
+	_, body, _ = e.get("/b/main/i/alpha/settings?again=" + rec.ID)
+	assert.Equal(t, []string{"0:1", "1:0", "2:1", "3:1"}, fieldsIn(body), "the list of the repository")
+	assert.NotContains(t, strip(body), "Open these changes again")
+}
+
+// A mod that somebody else added in the meantime is no mod of the list for the page: the API says what came
+// of it, with the lines of both sides.
+func TestReviewOfAModThatSomebodyElseAdded(t *testing.T) {
+	e, p := reviewEnv(t)
+	p.with(func(p *papers) { p.preview = aPreview() })
+	_, page, _ := e.get("/b/main/i/alpha/settings")
+	added := `{"mod":"2821171992","title":"New DayZ mod"}`
+
+	// The page adds a mod that the list of the repository has by now.
+	p.with(func(p *papers) {
+		p.view.Mods = append(p.view.Mods, api.ConfigEntry{Mod: "2821171992", ID: 2821171992, On: true, N: 4,
+			Name: "New DayZ mod"})
+	})
+	form := url.Values{"commit": {fieldIn(t, page, "commit")}, "mods": {fieldIn(t, page, "mods")},
+		"mod": {"0:1", "1:0", "2:1", "3:1", added}}
+
+	code, body := e.post(reviewPath, form, nil)
+	require.Equal(t, 200, code, body)
+	previews, _ := p.asked()
+	require.Len(t, previews, 1, "the change reached the API")
+	require.Len(t, previews[0].Edits, 1)
+	assert.Equal(t, configedit.ModAdd, previews[0].Edits[0].Action)
+	assert.Equal(t, "2821171992", previews[0].Edits[0].Mod)
+}
+
+// A save carries the body of a review, and nothing else: a form without one is no save.
+func TestSaveWithoutABody(t *testing.T) {
+	e, p := reviewEnv(t)
+	p.with(func(p *papers) { p.saveID = "1a2b3c4d" })
+
+	code, body := e.post(savePath, url.Values{"from": {"alpha"}}, nil)
+	require.Equal(t, 200, code, body)
+	assert.Contains(t, strip(body), "The change cannot be saved")
+	assert.Contains(t, strip(body), "A save needs the changes of a review.")
+	assert.NotContains(t, body, "fa-save", "there is nothing to save")
+	assert.Contains(t, body, "Back")
+
+	_, saves := p.asked()
+	assert.Empty(t, saves, "no save was begun")
+}
+
+// The dialog says which page the save belongs to, so that a save loads the page of the person.
+func TestTheReviewSaysWhichPageTheSaveHas(t *testing.T) {
+	e, p := reviewEnv(t)
+	p.with(func(p *papers) { p.preview = aPreview() })
+
+	code, body := e.switchedOff()
+	require.Equal(t, 200, code, body)
+	assert.Equal(t, "alpha", fieldIn(t, body, "from"))
+
+	// The round that ticks a box of another server keeps it.
+	code, body = e.post(reviewPath, roundOf(t, body, "0"), nil)
+	require.Equal(t, 200, code, body)
+	assert.Equal(t, "alpha", fieldIn(t, body, "from"))
+}
+
+// The message of a save is a text of three lines, and the line endings that a form sends are no change of it.
+func TestTheMessageIsATextOfThreeLines(t *testing.T) {
+	e, p := reviewEnv(t)
+	p.with(func(p *papers) { p.preview = aPreview() })
+	p.with(func(p *papers) { p.preview.Message = "alpha: switch off More DayZ\n\nMore dayz is off" })
+
+	code, body := e.switchedOff()
+	require.Equal(t, 200, code, body)
+	assert.Contains(t, body, `<textarea name="message"`, "a message may have more lines")
+	assert.Contains(t, body, `rows="3"`)
+	assert.Contains(t, strip(body), "at most 2000 bytes")
+
+	// A form sends CRLF, and that is the proposal of the API, not a message of the person.
+	form := roundOf(t, body)
+	form.Set("message", "alpha: switch off More DayZ\r\n\r\nMore dayz is off")
+	form.Set("proposed", "alpha: switch off More DayZ\n\nMore dayz is off")
+	code, body = e.post(reviewPath, form, nil)
+	require.Equal(t, 200, code, body)
+	previews, _ := p.asked()
+	require.Len(t, previews, 2)
+	assert.Empty(t, previews[1].Message, "the line endings of a proposal are no message of the person")
+}
+
+// A text about no server in particular stands alone: it is about the whole site.
+func TestATextAboutNoServerStandsAlone(t *testing.T) {
+	e, p := reviewEnv(t)
+	p.with(func(p *papers) {
+		p.preview = aPreview()
+		p.preview.Warnings = []api.Scoped{{Text: "the site does not load, and the save fails unless this change repairs it: no site.yaml"}}
+		p.preview.Effects = []api.Scoped{{Instance: "alpha", Text: "at the next start"}}
+	})
+
+	code, body := e.switchedOff()
+	require.Equal(t, 200, code, body)
+	text := strip(body)
+	assert.Contains(t, text, "the site does not load")
+	assert.NotContains(t, text, "All servers: the site does not load")
+	assert.Contains(t, text, "alpha: at the next start", "a text about one server names it")
+}
+
+// The icon of a save says what it does: a spinner while the page asks, a ban for a stopped save, a check for
+// one that is done.
+func TestTheIconOfASave(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		save func(*papers)
+		icon string
+	}{
+		{"running", func(p *papers) { p.state = aSave(savejob.PhasePushing) }, "fa-spinner fa-spin"},
+		{"without a result", func(p *papers) {
+			st := aSave(savejob.PhaseApplying)
+			st.Running = false
+			p.state = st
+		}, "fa-spinner fa-spin"},
+		{"done", func(p *papers) { p.state = ended(savejob.PhaseDone, true) }, "fa-check"},
+		{"cancelled", func(p *papers) { p.state = ended(savejob.PhaseCancelled, false) }, "fa-ban"},
+		{"failed", func(p *papers) { p.state = ended(savejob.PhaseFailed, false) }, "fa-exclamation-triangle"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, p := reviewEnv(t)
+			p.with(tc.save)
+			_, body, _ := e.get("/b/main/i/alpha/settings")
+			assert.Contains(t, body, `class="fa `+tc.icon+`"`)
+		})
+	}
+}
+
+// A save that failed says so also when the page asked for it again: the mark is in the inside, which is what
+// the page replaces.
+func TestAFailedSaveMarksTheBoxFromTheInside(t *testing.T) {
+	e, p := reviewEnv(t)
+	p.with(func(p *papers) { p.state = ended(savejob.PhaseFailed, false) })
+
+	_, body, _ := e.get("/b/main/i/alpha/settings")
+	assert.Contains(t, body, "data-bad", "the box says that it is a failure")
+	assert.NotContains(t, body, `class="cfg bad"`, "the inside carries the mark")
+
+	code, body, _ := e.get("/b/main/config/save")
+	assert.Equal(t, statusStopAsking, code)
+	assert.Contains(t, body, "data-bad")
 }

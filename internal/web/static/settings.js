@@ -238,12 +238,20 @@
   // Nothing sends this form yet: the bar has Discard alone.
   form.addEventListener('submit', function (e) { e.preventDefault(); });
 
+  // fresh loads the page of the address without its query: the address may name the changes of a save or
+  // the save that began, and both are gone with a reload of it.
+  function fresh() {
+    discarding = true;
+    if (window.location.search) {
+      window.location.replace(window.location.pathname);
+      return;
+    }
+    window.location.reload();
+  }
+
   var discard = bar && bar.querySelector('.discard');
   if (discard) {
-    discard.addEventListener('click', function () {
-      discarding = true;
-      window.location.reload();
-    });
+    discard.addEventListener('click', function () { fresh(); });
   }
 
   window.addEventListener('beforeunload', function (e) {
@@ -360,8 +368,7 @@
     var end = saveState.querySelector('[data-save-end]');
     if (!end) { return; }
     if (changes() === 0) {
-      discarding = true;
-      window.location.reload();
+      fresh();
       return;
     }
     end.hidden = false;
@@ -379,13 +386,21 @@
   function nowhere() { return !document.activeElement || document.activeElement === document.body; }
 
   if (review) {
+    // back is the element that the focus goes to when the dialog closes: the button of the form that asked,
+    // because a form itself cannot hold it.
+    function back(elt) {
+      if (!elt) { return null; }
+      if (elt.tagName !== 'FORM') { return elt; }
+      return elt.querySelector('button:not([disabled])') || null;
+    }
+
     document.addEventListener('htmx:afterSettle', function (e) {
       if (e.detail.target !== review) { return; }
       if (!review.open) {
-        asked = e.detail.requestConfig.elt;
+        asked = back(e.detail.requestConfig.elt);
         review.showModal();
       }
-      var field = review.querySelector('.rvform input[name=message]');
+      var field = review.querySelector('.rvform [name=message]');
       var to = field || review.querySelector('[data-dialog-close]') || review;
       to.focus({preventScroll: true});
     });
@@ -437,9 +452,14 @@
   });
 
   // An answer that is an error reaches neither the dialog nor the page: say it where the person looks.
+  // asked is the form that a review or a save comes from, whichever of its buttons sent it.
+  function asks(el) {
+    if (!el || !el.closest) { return false; }
+    return el === ask || !!(review && review.contains(el)) || !!el.closest('.fetch');
+  }
   document.addEventListener('htmx:responseError', function (e) {
     var el = e.detail.elt;
-    if (el !== ask && !(review && review.contains(el))) { return; }
+    if (!asks(el)) { return; }
     var status = e.detail.xhr.status;
     var text = status >= 400 && status < 500 ? 'It was refused. Load the page again.' : 'The configuration cannot be read.';
     var box = review && review.open ? review.querySelector('#re-err') : document.getElementById('flash');

@@ -54,6 +54,26 @@ mods:
 `,
 }
 
+// twoServers is the site of the tests with a second server that lists the same mods: a change can go to both.
+func twoServers() map[string]string {
+	files := make(map[string]string, len(saveSite)+1)
+	for name, content := range saveSite {
+		files[name] = content
+	}
+	files["instances/deerisle/instance.yaml"] = `name: deerisle
+product: dayz
+map: chernarusplus
+mission_source: {preset: vanilla}
+ports: {game: 2402, rcon: 2403, query: 28016}
+network: host
+mods:
+  - {id: 1}  # One
+  - {id: 2}  # Two
+  - {local: dzo-admin, server: true}
+`
+	return files
+}
+
 // saves is an installation whose settings can be saved: a real bare repository, the real viewer of the
 // site, and the real save job behind it. Only the steps of the job are fake, and they wait where a test
 // wants to look at a save that runs.
@@ -102,6 +122,12 @@ func (r *siteRepo) publish(t *testing.T, who, subject string, files map[string]s
 // newSaves makes a site, its repository and the editor of the tests behind the pages.
 func newSaves(t *testing.T) *saves {
 	t.Helper()
+	return newSavesAt(t, saveSite)
+}
+
+// newSavesAt makes that site out of the files of a test.
+func newSavesAt(t *testing.T, files map[string]string) *saves {
+	t.Helper()
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
 	dir := t.TempDir()
@@ -112,7 +138,7 @@ func newSaves(t *testing.T) *saves {
 	remote.git(t, dir, "init", "-q", "--bare", "--initial-branch=main", remote.bare)
 	remote.git(t, dir, "init", "-q", "--initial-branch=main", remote.work)
 	remote.git(t, remote.work, "remote", "add", "origin", remote.bare)
-	remote.publish(t, "Test", "the site of the tests", saveSite)
+	remote.publish(t, "Test", "the site of the tests", files)
 
 	cfg := &config.Config{
 		Site:     config.Site{Remote: remote.bare, Branch: "main", AutoPush: true},
@@ -171,9 +197,9 @@ type saver struct {
 	store  savejob.Store
 	steps  *fakeSteps
 
-	mu      sync.Mutex
-	ids     int
-	running int
+	mu     sync.Mutex
+	ids    int
+	refuse error // what Save answers instead of starting one
 }
 
 func (s *saver) InstanceConfig(ctx context.Context, name string) (api.ConfigView, error) {
@@ -215,9 +241,13 @@ func (s *saver) Save(ctx context.Context, b api.SaveBody, actor, author string) 
 		message = preview.Message
 	}
 	s.mu.Lock()
+	if s.refuse != nil {
+		refuse := s.refuse
+		s.mu.Unlock()
+		return "", refuse
+	}
 	s.ids++
 	id := fmt.Sprintf("%016x", s.ids)
-	s.running++
 	s.mu.Unlock()
 	req := savejob.Request{ID: id, Actor: actor, Author: author, Message: message, Base: b.Base, Edits: b.Edits}
 	if err := s.store.PutRequest(req); err != nil {
@@ -226,11 +256,6 @@ func (s *saver) Save(ctx context.Context, b api.SaveBody, actor, author string) 
 	run, stop := context.WithCancel(context.Background())
 	s.t.Cleanup(stop)
 	go func() {
-		defer func() {
-			s.mu.Lock()
-			s.running--
-			s.mu.Unlock()
-		}()
 		_ = s.runner.Run(run, id) // the record of the save is what its page reads
 		// The pages see the commit of the save at once, as they do when the service forgets the trees of
 		// the newest commit after a save.
@@ -244,13 +269,8 @@ func (s *saver) SaveState(context.Context) (api.SaveState, error) {
 	if err != nil || !found {
 		return api.SaveState{}, err
 	}
-	st := api.SaveState{Record: rec}
-	if !rec.Final() {
-		s.mu.Lock()
-		st.Running = s.running > 0
-		s.mu.Unlock()
-	}
-	return st, nil
+	// A record that is not final is a save whose service runs: the job writes the record while it runs.
+	return api.SaveState{Record: rec, Running: !rec.Final()}, nil
 }
 
 func (s *saver) CancelSave(_ context.Context, id string) error {
@@ -304,6 +324,15 @@ func (f *fakeSteps) load(context.Context, string) error { return nil }
 
 func (f *fakeSteps) apply(context.Context) error { return nil }
 
+// fresh waits until htmx has the element that it swapped in under control: a key before that sends a form
+// without htmx.
+func (b *browser) fresh(t *testing.T, sel string) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		return b.truth(`(function(){var e=document.querySelector(` + jsString(sel) + `);return !!e && !e.closest('.htmx-added');})()`)
+	}, 10*time.Second, 20*time.Millisecond, "%s belongs to htmx", sel)
+}
+
 // settingsReady opens the Settings tab of alpha of a site that can be saved, with the script under control.
 func (s *saves) settingsReady(t *testing.T, path string) *browser {
 	t.Helper()
@@ -344,9 +373,9 @@ func TestE2EReviewSavesASwitch(t *testing.T) {
 	s.switchOff(t, b)
 	s.review(t, b)
 	// The message has the focus, and the dialog holds what the change does.
-	b.focusOn(t, `#review:modal input[name=message]`, "the message has the focus")
+	b.focusOn(t, `#review:modal textarea[name=message]`, "the message has the focus")
 	b.shows(t, "#review", "at the next start", "what the change does")
-	assert.Contains(t, b.valueOf(`#review input[name=message]`), "switch off One", "the message that dzo proposes")
+	assert.Contains(t, b.valueOf(`#review textarea[name=message]`), "switch off One", "the message that dzo proposes")
 	b.shows(t, "#review", "instances/alpha/instance.yaml", "the file of the change")
 	assert.Contains(t, b.textOf("#review"), "-  - {id: 1}  # One", "the line that goes")
 	assert.Equal(t, 1, b.count("#review .dl .del"), "one line that the change takes away")
@@ -355,6 +384,7 @@ func TestE2EReviewSavesASwitch(t *testing.T) {
 	// The message is the person's, and the save needs the keyboard only.
 	b.run(t, chromedp.Evaluate(`document.activeElement.select()`, nil))
 	b.key(t, "Winter is over")
+	assert.Equal(t, "Winter is over", b.valueOf(`#review textarea[name=message]`), "the message of the person")
 	b.key(t, kb.Tab)
 	b.focusOn(t, `#review:modal button[type=submit]`, "the focus goes on to Save")
 	b.key(t, kb.Enter)
@@ -402,11 +432,24 @@ func TestE2EReviewOfAFailedSaveOpenedAgain(t *testing.T) {
 
 	// The changes come back on the page, and it counts them as its own.
 	b.click(t, afterBox+" a[href*='again=']")
+	require.Eventually(t, func() bool { return b.truth(`location.search.indexOf("again=") >= 0`) },
+		10*time.Second, 20*time.Millisecond, "the page that holds the changes")
 	require.Eventually(t, func() bool {
 		return b.truth(`!document.querySelector('.setbar').hidden`)
 	}, 15*time.Second, 50*time.Millisecond, "the changes are on the page again")
 	assert.Equal(t, []string{"0:0", "1:1", "2:1"}, b.fields())
 	assert.Equal(t, "1 change, not saved", b.textOf(".setcount"))
+
+	// Discard goes to the page without the address of the save: the changes of the save do not come back.
+	b.run(t, chromedp.Focus(".setbar .discard", chromedp.ByQuery))
+	b.key(t, kb.Enter)
+	require.Eventually(t, func() bool { return b.truth(`location.search === ""`) },
+		15*time.Second, 20*time.Millisecond, "the address of the page without the save")
+	require.Eventually(t, func() bool {
+		return b.truth(`document.querySelectorAll('.mod')[0].querySelector('input[name=mod]').value === '0:1'`)
+	},
+		15*time.Second, 20*time.Millisecond, "the list of the repository")
+	assert.True(t, b.barHidden(), "nothing is unsaved")
 }
 
 // Somebody else changed the same lines in the meantime: the review says who, and what both sides are.
@@ -465,4 +508,101 @@ func TestE2EThePageOpenedDuringASave(t *testing.T) {
 		return b.truth(`Array.prototype.every.call(document.querySelectorAll('.mods .mod input[name=mod]'),
 			function (i, n) { return n > 0 || i.value === '0:0' })`)
 	}, 20*time.Second, 50*time.Millisecond, "the page shows the list of the save")
+}
+
+// A commit that the servers do not have comes to them with Fetch and apply, on a page that knows no save yet.
+func TestE2ETheServersGetTheCommitOfSomebodyElse(t *testing.T) {
+	t.Parallel()
+	s := newSaves(t)
+	s.saver.steps.let() // nothing waits
+	b := s.settingsReady(t, alpha+"/settings")
+
+	// Somebody else pushed a commit that the servers do not have yet.
+	s.remote.publish(t, "Rita", "Winter comes to Livonia", map[string]string{
+		"site.yaml": saveSite["site.yaml"] + "# the comment of Rita\n"})
+	s.saver.views.Mirror.Forget()
+	b.run(t, chromedp.Navigate(s.env.url(alpha+"/settings")), chromedp.WaitVisible(".setform", chromedp.ByQuery))
+	box := `[aria-label="Changes that the servers do not have yet"]`
+	b.shows(t, box, "1 change in the repository is not on the servers yet", "what the servers lack")
+	b.shows(t, box, "Winter comes to Livonia", "the commit")
+
+	// The button is a save of no changes, and it is reached without a mouse.
+	b.run(t, chromedp.Focus("[data-fetch]", chromedp.ByQuery))
+	b.focusOn(t, "[data-fetch]", "the button that brings the commit")
+	b.key(t, kb.Enter)
+	b.shows(t, "#savestate", "The servers have the newest commit of the repository", "what came of it")
+	require.Eventually(t, func() bool { return b.count(box) == 0 }, 15*time.Second, 50*time.Millisecond,
+		"the servers have the commit: the box is gone")
+	assert.True(t, b.barHidden(), "the page has no change to save")
+}
+
+// A save that the API refuses says who saves, and the focus goes back to the button that asked.
+func TestE2ETheRefusalOfAFetch(t *testing.T) {
+	t.Parallel()
+	s := newSaves(t)
+	s.saver.steps.let()
+	b := s.settingsReady(t, alpha+"/settings")
+	s.remote.publish(t, "Rita", "Winter comes to Livonia", map[string]string{
+		"site.yaml": saveSite["site.yaml"] + "# the comment of Rita\n"})
+	s.saver.views.Mirror.Forget()
+	b.run(t, chromedp.Navigate(s.env.url(alpha+"/settings")), chromedp.WaitVisible(".setform", chromedp.ByQuery))
+
+	// Somebody else saves: the answer names them.
+	s.saver.mu.Lock()
+	s.saver.refuse = &api.EditError{Status: http.StatusConflict, Text: "another save runs",
+		Save: &savejob.Record{Request: savejob.Request{ID: "1a2b3c4d", Actor: "web:76561198000000077"},
+			Phase: savejob.PhaseDownloading, Began: time.Now(), Updated: time.Now()}}
+	s.saver.mu.Unlock()
+	b.run(t, chromedp.Focus("[data-fetch]", chromedp.ByQuery))
+	b.focusOn(t, "[data-fetch]", "the button that brings the commit")
+	b.key(t, kb.Enter)
+
+	require.Eventually(t, func() bool { return b.truth(`!!document.querySelector('#review[open]')`) },
+		15*time.Second, 20*time.Millisecond, "the refusal opens the review")
+	b.shows(t, "#review", "Fixture is saving since", "who saves")
+	assert.Equal(t, 0, b.count("#review button[type=submit]"), "a refused save has no Save")
+
+	// The dialog goes back to the button, not to the form that sent it.
+	b.run(t, chromedp.Evaluate(`document.querySelector('#review [data-dialog-close]').click()`, nil))
+	require.Eventually(t, func() bool {
+		return b.truth(`document.activeElement === document.querySelector('[data-fetch]')`)
+	}, 10*time.Second, 20*time.Millisecond, "the focus is on the button that asked")
+}
+
+// A ticked box of another server takes the change along, keeps the message of the person, and the save loads
+// the page of the first server.
+func TestE2EReviewTakesASecondServerAlong(t *testing.T) {
+	t.Parallel()
+	s := newSavesAt(t, twoServers())
+	s.saver.steps.let()
+	b := s.settingsReady(t, alpha+"/settings")
+
+	s.switchOff(t, b)
+	s.review(t, b)
+	b.shows(t, "#review", "The same mod is also on:", "the offer")
+	b.shows(t, "#review", "deerisle", "the other server")
+
+	// The person writes a message, then ticks the box of the other server.
+	b.run(t, chromedp.Focus(`#review [name=message]`, chromedp.ByQuery))
+	b.run(t, chromedp.Evaluate(`document.activeElement.select()`, nil))
+	b.key(t, "Winter is over")
+	b.click(t, `#review input[name=also]`)
+	require.Eventually(t, func() bool { return b.count("#review .dl") == 2 }, 15*time.Second, 20*time.Millisecond,
+		"the lines of the second server")
+	assert.Equal(t, "Winter is over", b.valueOf(`#review [name=message]`), "the message of the person stays")
+
+	// The form of the second round is htmx's like the first one, and only then sends it.
+	b.fresh(t, "#review button[type=submit]")
+	b.run(t, chromedp.Focus("#review button[type=submit]", chromedp.ByQuery))
+	b.key(t, kb.Enter)
+	b.shows(t, "#savestate", "and the servers have it", "what came of it")
+
+	// Both files are in the commit, and the page is the one of the server whose row the person changed.
+	out := s.remote.git(t, s.remote.bare, "show", "--stat", "--format=%s", "main")
+	assert.Contains(t, out, "Winter is over", out)
+	assert.Contains(t, out, "instances/alpha/instance.yaml", out)
+	assert.Contains(t, out, "instances/deerisle/instance.yaml", out)
+	var here string
+	b.run(t, chromedp.Location(&here))
+	assert.True(t, strings.HasSuffix(here, "/b/main/i/alpha/settings"), here)
 }

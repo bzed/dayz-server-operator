@@ -281,12 +281,16 @@ func (s *Server) fillSave(r *http.Request, c *apiclient.Client, v *settingsView,
 		v.Save, asking = &saveState{Backend: v.Backend, Instance: inst, Text: "The save is starting", Poll: true}, true
 	}
 	if rec.ID != "" {
-		if id := r.URL.Query().Get("again"); id != "" && id == rec.ID && rec.Final() && !rec.Pushed {
+		// A list that nobody can change here is the one of the repository: the changes of a save are no
+		// rows of it.
+		if id := r.URL.Query().Get("again"); v.Ctl && id != "" && id == rec.ID && rec.Final() && !rec.Pushed {
 			v.fillAgain(view, rec.Record, inst)
 		}
-		v.Save = s.stateOf(r, s.backend(v.Backend), inst, rec, view)
-		v.After = s.afterOf(r, s.backend(v.Backend), inst, st, rec, view)
+		v.Save = s.stateOf(r, s.backend(v.Backend), inst, rec, len(view.Behind) > 0)
 		asking = v.Save != nil && v.Save.Poll
+		if v.Save != nil && !v.Save.Poll {
+			v.After = s.afterOf(r, s.backend(v.Backend), inst, st, rec, view, v.Ctl)
+		}
 	}
 	// A save of the changes that the servers lack is no offer while one runs, nor on a page that is blocked.
 	if !asking && view.Editable && view.Blocked == "" {
@@ -374,12 +378,12 @@ func editsOf(form url.Values, v api.ConfigView, instance string) (api.SaveBody, 
 	if len(rows) > maxModRows {
 		return api.SaveBody{}, fmt.Errorf("the list has %d rows, at most %d are taken", len(rows), maxModRows)
 	}
-	was, err := listOf(form, v)
+	was, mods, err := listOf(form, v)
 	if err != nil {
 		return api.SaveBody{}, err
 	}
-	listing := make([]string, len(v.Mods))
-	for i, m := range v.Mods {
+	listing := make([]string, len(mods))
+	for i, m := range mods {
 		listing[i] = m.Mod
 	}
 	seen := make([]bool, len(was))
@@ -416,23 +420,24 @@ func editsOf(form url.Values, v api.ConfigView, instance string) (api.SaveBody, 
 }
 
 // listOf is the list that the rows of a form belong to: the one that the page rendered, so that a page that
-// is older than the repository keeps the reading of the person, and the API says what came of it since.
-func listOf(form url.Values, v api.ConfigView) ([]configedit.Entry, error) {
+// is older than the repository keeps the reading of the person, and the API says what came of it since. Both
+// what the edits name and what the page shows of it come from that one list.
+func listOf(form url.Values, v api.ConfigView) ([]configedit.Entry, []api.ConfigEntry, error) {
 	raw := form.Get("mods")
 	switch {
 	case raw == "":
-		return entriesIn(v), nil
+		return entriesIn(v), v.Mods, nil
 	case len(raw) > maxListLen:
-		return nil, formError("The list of this page is too large.")
+		return nil, nil, formError("The list of this page is too large.")
 	}
 	var mods []api.ConfigEntry
 	if err := strictJSON(raw, &mods); err != nil {
-		return nil, formError("The list of this page cannot be read.")
+		return nil, nil, formError("The list of this page cannot be read.")
 	}
 	if len(mods) > maxModRows {
-		return nil, formError(fmt.Sprintf("The list takes at most %d mods.", maxModRows))
+		return nil, nil, formError(fmt.Sprintf("The list takes at most %d mods.", maxModRows))
 	}
-	return entriesInView(mods), nil
+	return entriesInView(mods), mods, nil
 }
 
 // newMod is a mod that the page added: the edit that writes it, and whether it is on.

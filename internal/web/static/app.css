@@ -237,7 +237,7 @@ main:has(.results) .stoplist :is(th, td):nth-child(3) { display: none; } /* it i
 
 /* The configuration that is not applied yet. */
 .cfg { border: 1px solid var(--line); border-left: 5px solid var(--signal); border-radius: var(--r); background: var(--surface); padding: .5rem .9rem .6rem; margin: .6rem 0; }
-.cfg.bad { border-left-color: var(--flare); }
+.cfg.bad, #savestate:has([data-bad]) { border-left-color: var(--flare); }
 .cfgtop { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .3rem 1rem; }
 .cfg p { margin: .3rem 0; }
 .cfghead { font: 600 1.25rem/1.25 var(--display); }
@@ -505,7 +505,8 @@ td.who:hover .pop, td.who:focus-within .pop, td.who.open .pop { display: block; 
 dialog { border: 1px solid var(--ink); border-radius: var(--r); background: var(--surface); color: var(--ink); padding: .25rem 1.25rem 1rem; max-width: min(30rem, calc(100vw - 2rem)); }
 dialog::backdrop { background: rgb(0 0 0 / .45); }
 dialog label { display: grid; gap: .2rem; margin: .5rem 0; }
-dialog label input { width: 100%; margin: 0; }
+dialog label input, dialog label textarea { width: 100%; margin: 0; font: inherit; }
+dialog label textarea { resize: vertical; min-height: 4.2rem; }
 dialog .btns { display: flex; gap: .4rem; justify-content: flex-end; }
 
 /* Country flags: the SVGs are 4:3 and fill the slot. */
@@ -687,7 +688,8 @@ html:has(.setbar:not([hidden])) { scroll-padding-bottom: 4.5rem; }
 #review:modal { width: min(52rem, calc(100vw - 2rem)); max-height: 90dvh; overflow: auto; overscroll-behavior: contain; }
 #review h2 { margin-top: .9rem; }
 .rvform .rvmsg { display: grid !important; grid-template-columns: minmax(0, 1fr); gap: .15rem; margin: .8rem 0 .2rem; color: var(--muted) !important; font-size: .9rem !important; }
-.rvform .rvmsg input { width: 100%; margin: 0; color: var(--ink); font-size: 1rem; }
+.rvform .rvmsg input, .rvform .rvmsg textarea { width: 100%; margin: 0; color: var(--ink); font-size: 1rem; font-family: inherit; }
+.rvform .rvmsg textarea { resize: vertical; min-height: 4.2rem; }
 .rvnotes { list-style: none; margin: .5rem 0; padding: 0; display: grid; gap: .3rem; }
 .rvnotes li { margin: 0; }
 .rveffects li { color: var(--muted); }

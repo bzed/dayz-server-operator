@@ -641,10 +641,15 @@ func (s *Server) saveNotice(r *http.Request, b *Backend, v *configView) {
 	switch {
 	case !rec.Final():
 		v.Save = "A save of the settings is running" + sinceBy(r, rec.Record, s.now()) + "."
-	case rec.Pushed:
+	case rec.Phase == savejob.PhaseFailed && rec.Pushed && name != "":
+		// The push went through, and the servers may not have it: that is only news while they lack it.
+		view, err := s.client(b, r).InstanceConfig(r.Context(), name)
+		if err != nil || len(view.Behind) == 0 {
+			return
+		}
 		v.Save = "A save is in the repository, but the servers do not have it yet."
 	default:
-		return // a save that ended without a push has no line here: its own page says what it was
+		return // a save that is done, or one that ended without a push, has no line here
 	}
 	v.SaveHref = pageBase(b.Name, name) + "/settings"
 }

@@ -547,8 +547,9 @@ The dialog shows, in this order:
 * ``The same mod is also on:`` with a box per server that has that mod. A ticked box takes the same change along, and
   the dialog then holds the lines and the effects of that server too;
 * ``These commits come along:`` for what other people committed since the page was made. A save brings them along;
-* the message of the commit: one line, which ``dzo serve`` proposes. Change it if you like, up to 2000 bytes. dzo adds a
-  second paragraph that says that the change came from the web interface;
+* the message of the commit, in a field of three lines, which ``dzo serve`` proposes. Change it if you like, up to
+  2000 bytes. ``Enter`` writes a line; ``Tab`` goes on to **Save**. dzo adds a paragraph that says that the change
+  came from the web interface;
 * **Save** and **Back**.
 
 .. _web-settings-save-what:
@@ -569,8 +570,9 @@ A save runs on the host in this order, and the page says which phase runs now:
 Nothing is changed before the push, so a save that fails before it says ``The save failed. Nothing was changed.``, with
 the error below. When the push went through but the servers did not get the commit, it says ``Saved as 1a2b3c4 in the
 repository, but the servers do not have it yet``. A save that ends well says ``Saved as 1a2b3c4, and the servers have
-it``. When somebody else pushed in the meantime, dzo tries again on the new commit, and the text says
-``somebody else pushed in the meantime, second try``.
+it``. A save that commits nothing of its own, such as one that only brings a commit of somebody else to the servers,
+says ``The servers have the newest commit of the repository``. When somebody else pushed in the meantime, dzo tries
+again on the new commit, and the text says ``somebody else pushed in the meantime, second try``.
 
 The state of a save stands at the top of the **Settings** page, for people with ``config.edit``, and it says who
 began it and since when, for example ``Bernd, since 18:02``. It is asked for again every 2 seconds only while a save
@@ -617,9 +619,10 @@ Changes in the repository that the servers do not have
 
 A box above the list says ``3 changes in the repository are not on the servers yet``, with the author, the subject
 and the time of each commit (10 of them, then ``and 4 more``). **Fetch and apply** is the save that writes nothing: it
-takes the commit that the page shows and brings it to the servers. While you have unsaved changes the button is
-disabled and says ``Your save brings them along.``, because a save pushes on top of those commits. The box is not there
-while a save runs, or when the page is blocked (see :ref:`web-settings-blocked`).
+takes the commit that the page shows and brings it to the servers, and then the box is gone. While you have unsaved
+changes the button is disabled and says ``Your save brings them along.``, because a save pushes on top of those
+commits. The box is not there while a save runs, or when the page is blocked (see :ref:`web-settings-blocked`). A
+refusal of that save opens the dialog of the review, as every save does (see :ref:`web-settings-conflict`).
 
 .. _web-settings-blocked:
 

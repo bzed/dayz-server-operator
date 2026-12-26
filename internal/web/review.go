@@ -68,7 +68,6 @@ type reviewView struct {
 	Err       string
 	Goto      *gotoRow
 	Retry     bool
-	Back      bool // the dialog offers nothing but going back to the page
 	Conflicts []conflictRow
 	Saved     *saveRow
 	Blocked   *whyBox
@@ -123,6 +122,7 @@ type saveRow struct {
 // ticked, and the message.
 type reviewForm struct {
 	Body     api.SaveBody
+	HasBody  bool // the form carried the body of a review, which a save needs
 	Offers   []api.AlsoIn
 	Ticked   []int
 	Message  string
@@ -130,17 +130,43 @@ type reviewForm struct {
 	From     string // the server of the page, for the page that it loads again after a save
 }
 
-// readReview reads the form of a review or of a save: the rows of a settings page, or the hidden body of a
-// review that is sent again. Nothing of it is trusted, also nothing that was hidden: every field is
-// bounded, and the API checks every edit again.
+// readReview reads the form of a review: the rows of a settings page, or the hidden body of a review that is
+// sent again. Nothing of it is trusted, also nothing that was hidden: every field is bounded, and the API
+// checks every edit again.
 func readReview(r *http.Request, view api.ConfigView, instance string) (reviewForm, error) {
-	var f reviewForm
-	if r.PostFormValue("body") == "" {
-		body, err := editsOf(r.PostForm, view, instance)
-		f.Body, f.From = body, instance
+	f, err := readRounds(r)
+	if err != nil || f.HasBody {
 		return f, err
 	}
+	body, err := editsOf(r.PostForm, view, instance)
+	f.Body, f.From = body, instance
+	return f, err
+}
+
+// readSave reads the form of a save: the body that a review answered with. A save reads no rows of a page:
+// without that body it has nothing to save, and it says so.
+func readSave(r *http.Request) (reviewForm, error) {
+	f, err := readRounds(r)
+	switch {
+	case err != nil:
+		return f, err
+	case !f.HasBody:
+		return f, formError("A save needs the changes of a review.")
+	}
+	return f, nil
+}
+
+// readRounds reads the fields that a review and a save share: the hidden body, the offers with the servers
+// that are ticked, and the message.
+func readRounds(r *http.Request) (reviewForm, error) {
+	var f reviewForm
+	// The page comes first: every answer says where the person goes back to, also one that is a refusal.
+	f.From = r.PostFormValue("from")
 	raw := r.PostFormValue("body")
+	if raw == "" {
+		return f, nil
+	}
+	f.HasBody = true
 	if len(raw) > maxBodyLen {
 		return f, formError("The changes of this review are too large.")
 	}
@@ -165,8 +191,9 @@ func readReview(r *http.Request, view api.ConfigView, instance string) (reviewFo
 		}
 		f.Ticked = append(f.Ticked, i)
 	}
-	f.Message, f.Proposed = r.PostFormValue("message"), r.PostFormValue("proposed")
-	f.From = r.PostFormValue("from")
+	// A form sends CRLF, and a proposal of the API has LF: the line endings are no message of the person.
+	f.Message = strings.ReplaceAll(r.PostFormValue("message"), "\r\n", "\n")
+	f.Proposed = strings.ReplaceAll(r.PostFormValue("proposed"), "\r\n", "\n")
 	if len(f.Message) > maxMessageLen || len(f.Proposed) > maxMessageLen {
 		return f, formError(fmt.Sprintf("The message of a save is at most %d bytes.", maxMessageLen))
 	}
@@ -257,7 +284,7 @@ func changedText(n int) string {
 
 // reviewOf is the dialog for a body that the API answered with a preview.
 func reviewOf(backend, instance, body string, f reviewForm, p api.Preview, now time.Time) reviewView {
-	v := reviewView{Backend: backend, Instance: instance, Body: body,
+	v := reviewView{Backend: backend, Instance: instance, Body: body, From: cmp.Or(plainName(f.From), instance),
 		Title: changedText(len(f.Body.Edits) + len(f.Ticked)), Message: p.Message, Proposed: p.Message}
 	if f.wroteMessage() {
 		v.Message, v.Proposed = f.Message, f.Proposed
@@ -283,10 +310,11 @@ func alongOf(c site.Commit, now time.Time) alongRow {
 	return alongRow{Author: cmp.Or(person(c.Author), "Somebody"), Subject: c.Subject, When: dayClock(c.Time, now), Files: c.Files}
 }
 
-// scopedText is a text of the API about one server, or about the whole site.
+// scopedText is a text of the API about one server, or about the whole site. A text about no server in
+// particular names none: it is about everything that the save touches.
 func scopedText(s api.Scoped) string {
 	if s.Instance == "" {
-		return "All servers: " + s.Text
+		return s.Text
 	}
 	return s.Instance + ": " + s.Text
 }
@@ -357,7 +385,7 @@ func (s *Server) configSave(w http.ResponseWriter, r *http.Request, b *Backend, 
 		http.Error(w, "your role cannot change the configuration", http.StatusForbidden)
 		return
 	}
-	f, err := readReview(r, api.ConfigView{}, "")
+	f, err := readSave(r)
 	if err != nil {
 		s.reviewStop(w, b.Name, f.From, reviewView{Body: jsonOf(f.Body), From: f.From}, err.Error())
 		return
@@ -422,7 +450,7 @@ func instanceOfEdits(edits []configedit.Edit) string {
 // reviewStop is the dialog for a request that cannot be answered with a preview, with no Save button: the
 // changes on the page stay what they are.
 func (s *Server) reviewStop(w http.ResponseWriter, backend, instance string, v reviewView, text string) {
-	v.Backend, v.Instance, v.Title, v.Err, v.Back = backend, instance, "The change cannot be saved", text, true
+	v.Backend, v.Instance, v.Title, v.Err = backend, instance, "The change cannot be saved", text
 	s.render(w, "review", v)
 }
 
@@ -439,7 +467,7 @@ func (s *Server) reviewRefused(w http.ResponseWriter, r *http.Request, c *apicli
 	)
 	switch {
 	case notOffered(err):
-		v.Err, v.Back = "This dzo serve does not offer the settings.", true
+		v.Err = "This dzo serve does not offer the settings."
 	case errors.As(err, &edit):
 		v.Err = edit.Text
 		switch {
@@ -547,6 +575,7 @@ type saveState struct {
 	Backend, Instance string
 	ID                string
 	Bad               bool   // it failed
+	Cancelled         bool   // somebody stopped it, for the icon of the box
 	Text              string // the phase in words, or what came of it
 	Who               string // "Bernd, since 18:02"
 	Try               string // "somebody else pushed in the meantime, second try"
@@ -688,8 +717,11 @@ func alongRows(cs []site.Commit, now time.Time) []alongRow {
 }
 
 // stateOf is what the page says about a save, and nil when it says nothing about it.
-func (s *Server) stateOf(r *http.Request, b *Backend, inst string, rec api.SaveState, view api.ConfigView) *saveState {
+func (s *Server) stateOf(r *http.Request, b *Backend, inst string, rec api.SaveState, lacking bool) *saveState {
 	now := s.now()
+	if rec.ID == "" {
+		return nil // there is no save to say anything about
+	}
 	st := &saveState{Backend: b.Name, Instance: inst, ID: rec.ID, Warnings: rec.Warnings, Along: alongRows(rec.Along, now)}
 	if rec.Round > 1 {
 		st.Try = "somebody else pushed in the meantime, " + ordinal(rec.Round) + " try"
@@ -708,14 +740,19 @@ func (s *Server) stateOf(r *http.Request, b *Backend, inst string, rec api.SaveS
 		if now.Sub(rec.Ended) > saveShown {
 			return nil
 		}
-		st.Text = "Saved as " + shortCommit(rec.Commit) + ", and the servers have it"
+		// A save of no changes commits nothing: it brings the commit of the branch to the servers.
+		st.Text = "The servers have the newest commit of the repository"
+		if rec.Commit != "" {
+			st.Text = "Saved as " + shortCommit(rec.Commit) + ", and the servers have it"
+		}
 	case rec.Phase == savejob.PhaseCancelled:
 		if now.Sub(rec.Ended) > saveShown {
 			return nil
 		}
 		st.Text = "The save was cancelled. Nothing was changed."
+		st.Cancelled = true
 	case rec.Pushed:
-		if len(view.Behind) == 0 {
+		if !lacking {
 			return nil // the servers have it now
 		}
 		st.Bad = true
@@ -733,7 +770,7 @@ func (s *Server) stateOf(r *http.Request, b *Backend, inst string, rec api.SaveS
 
 // afterOf is what the page offers after a save that ended: the restart that a new list needs, the way back
 // to the changes that did not go through, and the other servers of the save.
-func (s *Server) afterOf(r *http.Request, b *Backend, inst string, st admin.Status, rec api.SaveState, view api.ConfigView) *afterSave {
+func (s *Server) afterOf(r *http.Request, b *Backend, inst string, st admin.Status, rec api.SaveState, view api.ConfigView, canEdit bool) *afterSave {
 	after := &afterSave{}
 	if rec.Phase == savejob.PhaseDone && modsBehind(view) {
 		after.Text = "The new list counts from the next start"
@@ -745,7 +782,8 @@ func (s *Server) afterOf(r *http.Request, b *Backend, inst string, st admin.Stat
 			after.Controls = controlsOf(b.Name, inst, *st.Restart)
 		}
 	}
-	if rec.Final() && !rec.Pushed && (rec.Phase == savejob.PhaseFailed || rec.Phase == savejob.PhaseCancelled) {
+	// The changes of a save come back on a page that can change the list, and on no other.
+	if canEdit && rec.Final() && !rec.Pushed && (rec.Phase == savejob.PhaseFailed || rec.Phase == savejob.PhaseCancelled) {
 		first := cmp.Or(instanceOfEdits(rec.Edits), inst)
 		after.Again = pageBase(b.Name, first) + "/settings?again=" + url.QueryEscape(rec.ID)
 	}
@@ -825,10 +863,11 @@ func (s *Server) saveStatePart(w http.ResponseWriter, r *http.Request) {
 		s.saveStateCode(w, http.StatusOK, saveState{Backend: b.Name, Bad: true, Text: unread("the save", err)})
 		return
 	}
-	st := s.stateOf(r, b, "", rec, api.ConfigView{})
-	if st == nil { // nothing to say any more; no page asks without a save
-		s.saveStateCode(w, statusStopAsking, saveState{Backend: b.Name, Text: "There is no save."})
-		return
+	// The page asked because it waits for a save: a save that the servers do not have yet is one of the
+	// answers of that wait.
+	st := s.stateOf(r, b, "", rec, true)
+	if st == nil {
+		st = &saveState{Backend: b.Name, Text: "There is no save.", Note: true}
 	}
 	if !st.Poll {
 		st.Note = true
@@ -867,7 +906,11 @@ func (s *Server) cancelSavePost(w http.ResponseWriter, r *http.Request, b *Backe
 		s.saveStateCode(w, http.StatusOK, saveState{Backend: b.Name, Bad: true, Text: unread("the save", err)})
 		return
 	}
-	st := s.stateOf(r, b, "", rec, api.ConfigView{})
+	if rec.ID == "" {
+		s.saveStateCode(w, http.StatusOK, saveState{Backend: b.Name, Text: "There is no save."})
+		return
+	}
+	st := s.stateOf(r, b, "", rec, true)
 	if st == nil {
 		s.saveStateCode(w, http.StatusOK, saveState{Backend: b.Name, Text: "The save has ended."})
 		return

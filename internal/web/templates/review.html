@@ -39,8 +39,8 @@
   </div>{{end}}
   {{if .Conflicts}}<p class="rvnote">Loading the page again shows the list as it is now. The changes here are lost.</p>
   <div class="btns"><a class="btn quiet" href="{{.SettingsURL}}">Load the current state</a><button type="button" class="quiet" data-dialog-close>Back</button></div>
-  {{else if .CanSave}}<label class="rvmsg">Message<input name="message" value="{{.Message}}" maxlength="2000" autocomplete="off" spellcheck="true" aria-describedby="re-hint"></label>
-  <p id="re-hint" class="hint mute">One line for the commit, at most 2000 bytes. A second paragraph says that it came from the web interface.</p>
+  {{else if .CanSave}}<label class="rvmsg">Message<textarea name="message" rows="3" autocomplete="off" spellcheck="true" aria-describedby="re-hint">{{.Message}}</textarea></label>
+  <p id="re-hint" class="hint mute">A few lines for the commit, at most 2000 bytes. dzo adds a paragraph that says that it came from the web interface.</p>
   <div class="btns">
     <button type="submit"><i class="fa fa-save" aria-hidden="true"></i>Save</button>
     <span class="rvwait" role="status">Saving. This takes as long as the downloads.</span>
@@ -64,11 +64,11 @@
 
 {{/* The state of a save: what it does, who began it, and what came of it. The page asks for it again while
    a save runs, so that only a save that runs brings a timer to the page. */}}
-{{define "savestate"}}{{with .}}<section id="savestate" class="cfg{{if .Bad}} bad{{end}}" aria-live="polite" tabindex="-1" aria-label="The save"{{if .Poll}} hx-get="/b/{{.Backend}}/config/save" hx-trigger="every 2s" hx-swap="innerHTML" data-live{{end}}>{{template "savestatebody" .}}</section>{{end}}{{end}}
+{{define "savestate"}}{{with .}}<section id="savestate" class="cfg" aria-live="polite" tabindex="-1" aria-label="The save"{{if .Poll}} hx-get="/b/{{.Backend}}/config/save" hx-trigger="every 2s" hx-swap="innerHTML" data-live{{end}}>{{template "savestatebody" .}}</section>{{end}}{{end}}
 
 {{define "savestatebody"}}
-  <div class="cfgtop">
-    <p class="cfghead"><i class="fa fa-{{if .Bad}}exclamation-triangle{{else if .Cancel}}spinner{{else}}check{{end}}" aria-hidden="true"></i><span role="status">{{.Text}}</span></p>
+  <div class="cfgtop"{{if .Bad}} data-bad{{end}}>
+    <p class="cfghead"><i class="fa {{if .Bad}}fa-exclamation-triangle{{else if .Poll}}fa-spinner fa-spin{{else if .Cancelled}}fa-ban{{else}}fa-check{{end}}" aria-hidden="true"></i><span role="status">{{.Text}}</span></p>
     {{if .Cancel}}<form class="rctl" hx-post="/b/{{.Backend}}/config/save/cancel" hx-target="#savestate" hx-swap="innerHTML" hx-disabled-elt="find button"><input type="hidden" name="id" value="{{.ID}}"><button aria-label="Cancel the save"><i class="fa fa-times" aria-hidden="true"></i>Cancel</button></form>{{end}}
   </div>
   {{with .Who}}<p class="savewho mute">{{.}}</p>{{end}}
@@ -93,7 +93,7 @@
   <p class="cfghead"><i class="fa fa-cloud-download" aria-hidden="true"></i>{{.Text}}</p>
   <ul class="rvcommits">{{range .Rows}}<li><strong>{{.Author}}</strong>, {{.When}}: {{.Subject}}</li>{{end}}</ul>
   {{if .More}}<p class="mute">and {{.More}} more</p>{{end}}
-  <form class="fetch" hx-post="/b/{{.Backend}}/config/save" hx-target="#savestate" hx-swap="innerHTML" hx-disabled-elt="find button">
+  <form class="fetch" hx-post="/b/{{.Backend}}/config/save" hx-target="#review" hx-swap="innerHTML" hx-disabled-elt="find button">
     <input type="hidden" name="body" value="{{.Fetch}}">
     <input type="hidden" name="from" value="{{.Instance}}">
     <button data-fetch><i class="fa fa-cloud-download" aria-hidden="true"></i>Fetch and apply</button>
