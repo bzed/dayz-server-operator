@@ -848,7 +848,8 @@ Keys:
       dzo refuses ``only_if``: it is not supported yet.
 
 ``updates``
-   The mod update pipeline of the instance (:doc:`mods-and-updates`); site default.
+   The mod update pipeline of the instance (:doc:`mods-and-updates`); site default. The web interface can change
+   these keys on the page of a server (:ref:`web-settings-times`), all of them except ``restart_announce.ways``.
 
    ``policy``
       What happens when a mod update is found. ``auto`` (default) restarts the server
@@ -981,7 +982,8 @@ Keys:
    Maintenance restarts; site default.
 
    ``schedule``
-      The times of day as ``HH:MM`` or ``Mon,Thu HH:MM``, see :doc:`operations`. Default: none.
+      The times of day as ``HH:MM`` or ``Mon,Thu HH:MM``, see :doc:`operations`. Default: none. The web interface can
+      change this time on the page of a server (:ref:`web-settings-times`).
    ``announce``
       The countdown before the restart: ``minutes``, ``lock`` and ``kick`` (minutes before the
       restart, ``minutes`` >= ``lock`` >= ``kick``). The default is 0, no countdown. ``minutes`` can be 1440
@@ -992,7 +994,8 @@ Keys:
       instance apply <name>``: the timer starts ``minutes`` before the restart, and its service has ``minutes``, ``lock``
       and ``kick``. Until then, the timer keeps the earlier numbers. ``text`` is the message. ``ways`` sets how
       and when it reaches the players, with ``within``, ``way``, ``type``, ``every``, ``at`` and
-      ``now``. The explanation is in :doc:`operations`.
+      ``now``. The explanation is in :doc:`operations`. The web interface can change ``minutes``, ``lock``, ``kick``
+      and ``text`` on the page of a server (:ref:`web-settings-times`); ``ways`` only in git.
 
 ``health``
    ``startup_timeout`` is how long a start can take (large mod lists load

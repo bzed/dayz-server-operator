@@ -10,7 +10,8 @@
   <input type="hidden" name="from" value="{{.From}}">
   <input type="hidden" name="proposed" value="{{.Proposed}}">
   {{range .Offers}}<input type="hidden" name="offer" value="{{.JSON}}">{{end}}
-  <div id="re-err" role="alert">{{with .Err}}<p class="flash err">{{.}}</p>{{end}}</div>
+  <div id="re-err" role="alert"{{with .Field}} data-field="{{.}}"{{end}}>{{with .Err}}<p class="flash err">{{.}}</p>{{end}}</div>
+  {{with .Field}}<p class="rvgo"><button type="button" class="quiet" data-goto-field="{{.}}"><i class="fa fa-arrow-down" aria-hidden="true"></i>Go to {{$.FieldLabel}}</button></p>{{end}}
   {{with .Goto}}<p class="rvgo"><button type="button" class="quiet" data-goto="{{.Key}}"><i class="fa fa-arrow-down" aria-hidden="true"></i>Go to {{.Name}}</button></p>{{end}}
   {{with .Saved}}<p class="flash open">{{.Name}} is saving since {{.Since}}. You can go on editing and save after that.</p>{{end}}
   {{with .Blocked}}<section class="cfg" aria-label="{{.Title}}">

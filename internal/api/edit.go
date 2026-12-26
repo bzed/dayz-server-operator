@@ -79,6 +79,9 @@ type ConfigView struct {
 	Behind []site.Commit `json:"behind,omitempty"`
 	// Servers are the servers, for the page of the site defaults.
 	Servers []string `json:"servers,omitempty"`
+	// Zone is the time zone of the host as a person reads it: "Europe/Berlin (CET)". Every
+	// time of a setting counts in it.
+	Zone string `json:"zone,omitempty"`
 }
 
 // SaveBody is what a page sends for a review or for a save.

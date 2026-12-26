@@ -1,8 +1,9 @@
 {{/* SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de> */}}
 {{/* SPDX-License-Identifier: AGPL-3.0-or-later */}}
 
-{{/* The Settings tab of a server. The state of the page is the form: every row carries its place in the list
-   that the page shows, so the script only moves the rows and writes those fields. */}}
+{{/* The Settings tab of a server, and the page of the site defaults. The state of the page is the form: every
+   row carries its place in the list that the page shows, and every setting the value that the page rendered, so
+   that the script only writes those fields and counts what differs from them. */}}
 {{define "settings"}}{{template "head" .}}
 {{with .Data}}
 <h1><i class="fa fa-sliders" aria-hidden="true"></i>Settings</h1>
@@ -16,7 +17,7 @@
   <p class="cfghead"><i class="fa fa-exclamation-triangle" aria-hidden="true"></i>{{.Title}}</p>
   {{range .Text}}<p>{{.}}</p>{{end}}
 </section>{{end}}
-<form class="setform" method="post" autocomplete="off" action="/b/{{.Backend}}/i/{{.Instance}}/settings">
+<form class="setform" method="post" autocomplete="off" action="{{.Base}}/settings">
   <input type="hidden" name="commit" value="{{.Commit}}">
   <input type="hidden" name="mods" value="{{.List}}">
   <div class="shead">
@@ -28,11 +29,12 @@
   {{with .ModsWhy}}<p class="mute">This list can only be changed in git: {{.}}</p>{{end}}
   {{if .Rows}}<ol class="mods{{if .Ctl}} edit{{end}}" role="list">{{range .Rows}}{{template "modrow" .}}{{end}}</ol>
   {{else}}<p class="empty">No mods yet.{{if .Ctl}} <button type="button" class="quiet" data-dialog="addmod">Add the first one.</button>{{end}}</p>{{end}}
-  {{if .Ctl}}<p class="sr" role="status"></p>
-  <div class="setbar" hidden><span class="setcount"></span><button type="button" class="quiet discard">Discard</button><button type="button" class="review" hx-post="/b/{{.Backend}}/i/{{.Instance}}/settings/review" hx-target="#review" hx-swap="innerHTML" hx-disabled-elt="this"><i class="fa fa-search" aria-hidden="true"></i><span class="rvw">Review…</span><span class="rvwait">Comparing with the repository…</span></button></div>{{end}}
+  {{if .Bar}}<p class="sr" role="status"></p>{{end}}
+  {{template "settimes" .Part}}
+  {{if .Bar}}<div class="setbar" hidden><span class="setcount"></span><button type="button" class="quiet discard">Discard</button><button type="button" class="review" hx-post="{{.Base}}/settings/review" hx-target="#review" hx-swap="innerHTML" hx-disabled-elt="this"><i class="fa fa-search" aria-hidden="true"></i><span class="rvw">Review…</span><span class="rvwait">Comparing with the repository…</span></button></div>{{end}}
 </form>
-{{if .Ctl}}{{template "adddialog" .}}{{template "newmod" .}}
-{{template "reviewdialog" .}}
+{{if .Ctl}}{{template "adddialog" .}}{{template "newmod" .}}{{end}}
+{{if .Bar}}{{template "reviewdialog" .}}
 {{template "ctldialog"}}
 <script src="/static/settings.js" defer></script>{{end}}
 {{end}}
@@ -104,3 +106,101 @@
   </span>
   <input type="hidden" name="mod" value="">
 </li></template>{{end}}
+
+{{/* ---- the times: the restarts, the update rules and the countdowns ---- */}}
+
+{{define "settimes"}}{{with .}}{{if .Groups}}
+<div class="setpart">
+  <p class="mute settime">Times are those of the host{{with .Zone}}, {{.}}{{end}}.</p>
+  <div class="shead">
+    <h2>Restarts and updates</h2>
+  </div>
+  {{range .Groups}}
+  <section class="setgroup">
+    <h3>{{.Title}}</h3>
+    {{range .Rows}}{{template "setrow" .}}{{end}}
+  </section>
+  {{end}}
+  {{if .Acts}}
+  <details class="setgroup setmore"{{if .Open}} open{{end}}>
+    <summary>More settings</summary>
+    {{range .Acts}}{{template "setrow" .}}{{end}}
+  </details>
+  {{end}}
+</div>{{end}}{{end}}{{end}}
+
+{{define "setrow"}}{{with .Block}}{{template "setblock" .}}{{else}}{{with .Count}}{{template "setcount" .}}{{end}}{{end}}{{end}}
+
+{{/* One setting: its label, the value, the sentence that says what it does, and where the value comes from.
+   Without the script the value is text; the script puts the field in its place. */}}
+{{define "setblock"}}{{if .Off}}{{template "setquiet" .}}{{else}}<div class="set" data-path="{{.Path}}" data-field="{{.Field}}" data-use="{{.Use}}">
+  <span class="setlabel">{{.Label}}</span>
+  <div class="setbody">
+    <input type="hidden" name="use.{{.Path}}" value="{{.Use}}">
+    <span class="setval mute">{{.Val}}</span>
+    {{if .Ctl}}<span class="setctl">{{template "setfield" .}}</span>
+    <span class="setbtns"><button type="button" class="quiet setchange">Change</button><button type="button" class="quiet setreset">Use the default{{with .Default}} ({{.}}){{end}}</button></span>{{end}}
+    <p class="settext">{{.Text}}</p>
+    {{with .Hint}}<p class="sethint mute">For example {{.}}.</p>{{end}}
+    {{with .Problem}}<p class="setprob" id="p-{{$.Path}}">{{.}}. It stays as the file says it until somebody changes it.</p>{{end}}
+    <p class="seterr" id="e-{{.Path}}" hidden></p>
+  </div>
+</div>{{end}}{{end}}
+
+{{/* The quiet hours: three choices, because "none" and "the site defaults" are two things. */}}
+{{define "setquiet"}}<div class="set setquiet" data-path="{{.Path}}" data-field="{{.Field}}" data-use="{{.Use}}">
+  <span class="setlabel">{{.Label}}</span>
+  <div class="setbody">
+    <fieldset class="setradio">
+      <label class="check"><input type="radio" name="use.{{.Path}}" value="own"{{if eq .Use "own"}} checked{{end}}> No update restarts at these times</label>
+      {{if .Ctl}}<span class="setctl">{{template "setlist" .}}</span>{{end}}
+      <label class="check"><input type="radio" name="use.{{.Path}}" value="off"{{if eq .Use "off"}} checked{{end}}> No quiet hours</label>
+      {{with .Off.Off}}<p class="mute setswitched" data-off="{{json .}}"{{if ne $.Use "off"}} hidden{{end}}>Switched off: {{join . ", "}} <button type="button" class="quiet setswitchon">Switch on again</button></p>{{end}}
+      {{if .Off.HasDefault}}<label class="check"><input type="radio" name="use.{{.Path}}" value="default"{{if eq .Use "default"}} checked{{end}}> As the site defaults: {{join .Off.Default ", "}}</label>{{end}}
+      <span class="setval mute">{{.Val}}</span>
+    </fieldset>
+    <p class="settext">{{.Text}}</p>
+    {{with .Problem}}<p class="setprob" id="p-{{$.Path}}">{{.}}. It stays as the file says it until somebody changes it.</p>{{end}}
+    <p class="seterr" id="e-{{.Path}}" hidden></p>
+  </div>
+</div>{{end}}
+
+{{/* The field of one setting. A list has one field per entry and a button for another one. */}}
+{{define "setfield"}}{{if eq .Field "list"}}{{template "setlist" .}}{{else if eq .Field "number"}}<input id="{{.ID}}" type="number" name="set.{{.Path}}" value="{{.Line}}" min="0" max="{{.Max}}" step="1" inputmode="numeric" aria-describedby="{{.Describe}}"{{if .Problem}} aria-invalid="true"{{end}}>
+{{else if eq .Field "bool"}}<label class="check"><input id="{{.ID}}" type="checkbox" name="set.{{.Path}}" value="true"{{if eq .Line "true"}} checked{{end}} aria-describedby="{{.Describe}}"> Yes</label>
+{{else if eq .Field "policy"}}{{template "setpolicy" .}}
+{{else}}<input id="{{.ID}}" type="text" name="set.{{.Path}}" value="{{.Line}}" placeholder="{{.Placeholder}}"{{if eq .Field "text"}} maxlength="400"{{end}} autocomplete="off" spellcheck="false" aria-describedby="{{.Describe}}"{{if .Problem}} aria-invalid="true"{{end}}>
+{{end}}{{end}}
+
+{{define "setlist"}}<span class="setlist" data-path="{{.Path}}" data-label="{{.Label}}">
+  {{range $l := .Lines}}<span class="setone"><input type="text" name="set.{{$.Path}}" value="{{$l.Value}}" aria-label="{{$l.Label}}" placeholder="{{$.Placeholder}}" inputmode="numeric" autocomplete="off" spellcheck="false" maxlength="40" aria-describedby="{{$.Describe}}"{{if $.Problem}} aria-invalid="true"{{end}}>{{if $.Ctl}}<button type="button" class="quiet setrm" aria-label="{{$l.Name}}"><i class="fa fa-times" aria-hidden="true"></i></button>{{end}}</span>
+  {{end}}{{if .Ctl}}<button type="button" class="quiet setadd" aria-label="Add a time to {{.Label}}">Add a time</button>{{end}}
+</span>{{end}}
+
+{{/* What happens when an update is found: the three policies of docs/configuration.rst, each with a sentence. */}}
+{{define "setpolicy"}}<fieldset class="setradio">
+  <label class="check"><input id="{{.ID}}" type="radio" name="set.{{.Path}}" value="auto"{{if eq .Line "auto"}} checked{{end}}> Restart by itself (auto)</label>
+  <p class="sethint mute">The server restarts on its own, inside the times and the limits below.</p>
+  <label class="check"><input type="radio" name="set.{{.Path}}" value="notify"{{if eq .Line "notify"}} checked{{end}}> Only tell about updates (notify)</label>
+  <p class="sethint mute">dzo reports the update to the players, and restarts nothing.</p>
+  <label class="check"><input type="radio" name="set.{{.Path}}" value="manual"{{if eq .Line "manual"}} checked{{end}}> Only note them (manual)</label>
+  <p class="sethint mute">dzo only records the update. Nobody is told.</p>
+</fieldset>{{end}}
+
+{{/* The countdown of a restart: Countdown, Lock and Kick in one line, as the form of a restart has them. */}}
+{{define "setcount"}}<div class="setrowcount">
+  <div class="setbody">
+    <div class="cdnums">{{range .Nums}}{{template "setnum" .}}{{end}}</div>
+    <p class="settext">{{.Text}}</p>
+    <p class="setways mute">{{with .Ways}}{{.}} {{end}}The ways are set in git.</p>
+  </div>
+</div>{{end}}
+
+{{define "setnum"}}<div class="setnum" data-path="{{.Path}}" data-field="{{.Field}}" data-use="{{.Use}}">
+  <input type="hidden" name="use.{{.Path}}" value="{{.Use}}">
+  <span class="setlabel">{{.Label}}</span>
+  <span class="setval mute">{{.Val}}</span>
+  {{if .Ctl}}<span class="setctl"><input id="{{.ID}}" type="number" name="set.{{.Path}}" value="{{.Line}}" min="0" max="{{.Max}}" step="1" inputmode="numeric" aria-label="{{.Label}} in minutes" aria-describedby="{{.Describe}}"></span>
+  <span class="setbtns"><button type="button" class="quiet setchange">Change</button><button type="button" class="quiet setreset">Use the default{{with .Default}} ({{.}}){{end}}</button></span>{{end}}
+  <p class="seterr" id="e-{{.Path}}" hidden></p>
+</div>{{end}}

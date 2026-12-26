@@ -57,6 +57,8 @@ type Viewer struct {
 	Details func(context.Context, []uint64) (map[uint64]product.FileDetails, error)
 	Next    func(name string) time.Time
 	Scrub   func(string) string
+	// Zone names the time zone of the host as a person reads it. Nil asks the host.
+	Zone func() string
 
 	mu    sync.Mutex
 	cache *details
@@ -76,6 +78,7 @@ func (v *Viewer) Instance(ctx context.Context, name string) (view api.ConfigView
 	}
 	defer o.release()
 	view = o.view
+	view.Zone = v.zone()
 	view.Mods, view.Settings = []api.ConfigEntry{}, []api.ConfigSetting{}
 	if o.read == nil {
 		return view, nil // there is no file to show, and Why says why
@@ -110,7 +113,7 @@ func (v *Viewer) Instance(ctx context.Context, name string) (view api.ConfigView
 	}
 	var own map[string]configedit.Value
 	if file != nil {
-		if own, err = configedit.Values(file, true); err != nil {
+		if own, err = configedit.Settings(file, true); err != nil {
 			view.Why = append(view.Why, v.scrub(err.Error()))
 			own = nil
 		}
@@ -146,6 +149,7 @@ func (v *Viewer) Defaults(ctx context.Context) (view api.ConfigView, err error) 
 	}
 	defer o.release()
 	view = o.view
+	view.Zone = v.zone()
 	view.Mods, view.Settings = []api.ConfigEntry{}, []api.ConfigSetting{}
 	if o.tree != nil {
 		view.Servers = o.tree.InstanceNames()
@@ -164,7 +168,7 @@ func (v *Viewer) Defaults(ctx context.Context) (view api.ConfigView, err error) 
 	}
 	var own map[string]configedit.Value
 	if file != nil {
-		if own, err = configedit.Values(file, false); err != nil {
+		if own, err = configedit.Settings(file, false); err != nil {
 			view.Why = append(view.Why, v.scrub(err.Error()))
 			own = nil
 		}
@@ -192,6 +196,25 @@ func (v *Viewer) Workshop(ctx context.Context, id uint64) (api.WorkshopItem, err
 	item.Size = fd.FileSize
 	item.Updated = time.Unix(fd.TimeUpdated, 0).UTC()
 	return item, nil
+}
+
+// zone names the time zone of the host, as the page of a server and that of the site
+// defaults show it.
+func (v *Viewer) zone() string {
+	if v.Zone != nil {
+		return v.Zone()
+	}
+	return zoneName(time.Local, time.Now())
+}
+
+// zoneName is a location as a person reads it: "Europe/Berlin (CET)" for a zone with a
+// name, and "CET" for one that has only its abbreviation.
+func zoneName(loc *time.Location, at time.Time) string {
+	name, _ := at.In(loc).Zone()
+	if real := loc.String(); strings.Contains(real, "/") {
+		return real + " (" + name + ")" // a zone with a name from the zone database
+	}
+	return name
 }
 
 // sitePath is the file of the site defaults below the site.

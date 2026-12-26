@@ -483,10 +483,10 @@ until you run ``dzo mod update <name>`` and restart it (see :doc:`mods-and-updat
 The mods of a server
 --------------------
 
-The tab **Settings** of a server shows its mods. It needs the role ``operator`` and above. To change the list you
-also need ``config.edit``: that is an admin on every instance (``*``). Everyone else reads the list, and one line
-says who can change it. The tab is not there when ``dzo serve`` is older than this page: such a serve has no routes
-for the settings, so update it.
+The tab **Settings** of a server shows its mods, and below them its times (see :ref:`web-settings-times`). It needs
+the role ``operator`` and above. To change anything you also need ``config.edit``: that is an admin on every
+instance (``*``). Everyone else reads the page, and one line says who can change it. The tab is not there when
+``dzo serve`` is older than this page: such a serve has no routes for the settings, so update it.
 
 The heading says how many mods are on and how many are off, for example ``29 on, 7 off``. The number before a mod is
 its place in the load order of the server. Only a mod that is on has a place, and the places count again as rows move
@@ -552,6 +552,10 @@ The dialog shows, in this order:
   came from the web interface;
 * **Save** and **Back**.
 
+When a value of the times cannot be read, the dialog holds no **Save**. It says what is wrong with the value,
+names its setting, and offers **Go to <label>**, which closes the dialog and puts the cursor in that field. The
+changes on the page stay.
+
 .. _web-settings-save-what:
 
 What a save does
@@ -593,6 +597,8 @@ After a save
 When the saved list is not the one that the servers run, the page says ``The new list counts from the next start``
 and offers **Restart…** with the dialog of the restarts, or **Start** when the server is down. What the instance bar
 does not offer is not offered here. A save for more than one server names the others, each a link to their settings.
+A save that changes only the times says nothing about the next start: the save writes the units of the servers too,
+so a new schedule and a new countdown count at once, and a new ``updates`` key counts at the next check (:doc:`configuration`).
 
 A save that failed or was cancelled before it pushed offers **Open these changes again**. It loads the settings page of
 the server of its first change with ``?again=<id>``, and the page then holds the changes as you made them, so that
@@ -665,6 +671,69 @@ those would be a guess. The list itself can be changed when the box is a warning
    The list is one line per mod in ``instances/<server>/instance.yaml`` (see :doc:`mods-and-updates`). A list that
    the web interface cannot change safely, for example one in a single line, is only read here: the page says
    ``This list can only be changed in git``.
+
+.. _web-settings-times:
+
+The times of a server
+---------------------
+
+Below the mods the page shows when a server restarts and what it does with a mod update. It needs the role
+``operator`` and above; a change needs ``config.edit``. Above the lines the page names the clock that counts:
+``Times are those of the host, Europe/Berlin (CET).`` The keys are the ones of ``updates`` and ``restarts`` in
+:doc:`configuration`.
+
+The group **Scheduled restarts** holds the times of the planned restarts and the countdown of every one of them.
+The group **Restarts for mod updates** holds what dzo does when a mod has a new version, the quiet hours (see
+:ref:`web-settings-quiet`), the least distance to the last restart and the countdown of an update restart. A
+countdown is one line: ``Countdown``, ``Lock`` and ``Kick``, with a sentence that says who reads it
+(:doc:`operations`). **More settings** is folded away and holds the window, the interval of the check, the
+gathering of updates, the oldest update, the minute of the restart, the planned restart for updates and the two
+messages of the countdowns. It opens by itself when the server has one of those values of its own, or when the
+file holds a value that dzo cannot read.
+
+Every line has a label, the value and one sentence that says what the value does. Below the value stands where it
+comes from:
+
+* ``18:00, own value``: the server says it in ``instances/<server>/instance.yaml``;
+* ``18:00, from the site defaults``: ``defaults:`` of ``site.yaml`` says it (:doc:`configuration`);
+* ``18:00, the default of dzo``: neither says anything, and this is what dzo does;
+* ``not set``: the value stays empty, for example no planned restart.
+
+**Change** puts a field in place of the value. **Use the default (18:00)** takes the value of the server out again,
+so that the site defaults count, and the default of dzo when the site says nothing. A value that dzo reads as
+*not set*, such as ``0`` minutes or an empty message, is refused while the site defaults set that key: the site
+would win and the change would be lost. The review names the value of the site defaults; use that value, or one
+that is not 0.
+
+A value that dzo cannot read stays as the file writes it, and its line says what is wrong with it, for example
+``18-24`` in place of ``18:00-24:00``. Every other change on the page stays, and the save is refused until somebody
+changes that value (see :ref:`web-settings-save`).
+
+The ways of a countdown (``ways``) are not on the page. The line says that they are set in git.
+
+A value that a person leaves untouched is no change, whatever the page shows: the page compares a value with the one
+that it rendered, not the text of it. So ``18:00-24:00`` and ``18:00-24:00 `` are the same, and so are ``90m`` and
+``1h30m``.
+
+.. _web-settings-quiet:
+
+The quiet hours
+~~~~~~~~~~~~~~~
+
+The quiet hours are one line with three choices, because "no quiet hours" and "the quiet hours of the site defaults"
+are two different things:
+
+* **No update restarts at these times**, with one field per range: this is the value of the server. A range is
+  ``HH:MM-HH:MM`` in the clock of the host, the start included and the end not. A range whose end is not after its
+  start goes over midnight, and ``24:00`` is the end of the day. **Add a time** adds a field; the bin takes one away.
+  A list that you empty is **No quiet hours**.
+* **No quiet hours**: the server has none, also when the site defaults have some.
+* **As the site defaults: 20:00-23:00**: the choice of a server that says nothing. It is there only when the site
+  defaults have quiet hours, and it names them. On the page of a server without a value of its own it is checked,
+  and it is no change.
+
+A server with ranges of its own that chooses **No quiet hours** keeps them: the line says
+``Switched off: 20:00-23:00`` with **Switch on again**, and that button brings the same ranges back, as they were.
 
 Pages
 -----
@@ -1148,10 +1217,11 @@ Bans
       The bans of an installation.
 
 Settings
-   The mods of one server, and what the server does about them (see :ref:`web-settings`). It needs the role
-   ``operator`` and is there only when ``dzo serve`` offers the settings of the servers. An operator sees the list
-   and cannot change it: that needs ``config.edit``, an admin on every instance. The page also shows the state of a
-   save of the installation, and what came of it (see :ref:`web-settings-save-what`).
+   The mods of one server, and what the server does about them, with its restarts and update times below the list
+   (see :ref:`web-settings` and :ref:`web-settings-times`). It needs the role ``operator`` and is there only when
+   ``dzo serve`` offers the settings of the servers. An operator sees the page and cannot change it: that needs
+   ``config.edit``, an admin on every instance. The page also shows the state of a save of the installation, and
+   what came of it (see :ref:`web-settings-save-what`).
 
 Audit log
    Who did what, when, from where (web, CLI or API), and the result. Needs the
@@ -1171,7 +1241,7 @@ Not available yet
 These are planned and are not part of the web interface today:
 
 * single sign-on (the logins are Steam or a password, each with a second factor, see :ref:`web-login`)
-* restarts and broadcasts at a time you pick: the restart schedule and the repeating server messages
-  come from the site repository (:doc:`operations`, :doc:`configuration`)
-* editors for server configuration
+* server messages at a time you pick: ``welcome`` and ``messages`` come from the site repository
+  (:doc:`operations`, :doc:`configuration`)
+* editors for the other files of a server, for example ``serverDZ.cfg`` and ``types.xml``
 * a page for backups (use ``dzo backup``, see :doc:`backups`)

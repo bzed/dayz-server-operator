@@ -66,6 +66,7 @@ type reviewView struct {
 	// What stands in place of the Save button: the reason, and what the person can do about it. The
 	// changes stay on the page in every case.
 	Err       string
+	Field     string // the setting that a fault of the form is at, "" when it is none
 	Goto      *gotoRow
 	Retry     bool
 	Conflicts []conflictRow
@@ -338,8 +339,8 @@ func dayClock(at, now time.Time) string {
 }
 
 // changedBy is who changed the same lines in the meantime, when, and what the commit says.
-func changedBy(c site.Commit, now time.Time) string {
-	text := cmp.Or(person(c.Author), "Somebody") + " changed this list"
+func changedBy(c site.Commit, now time.Time, what string) string {
+	text := cmp.Or(person(c.Author), "Somebody") + " changed this " + what
 	if !c.Time.IsZero() {
 		text += " on " + dayClock(c.Time, now)
 	}
@@ -366,7 +367,7 @@ func (s *Server) reviewPost(w http.ResponseWriter, r *http.Request, b *Backend, 
 	}
 	f, err := readReview(r, view, inst)
 	if err != nil {
-		s.reviewStop(w, b.Name, inst, reviewView{Body: jsonOf(f.Body), From: inst}, err.Error())
+		s.reviewStop(w, b.Name, inst, reviewView{Body: jsonOf(f.Body), From: inst, Field: fieldOfFault(err)}, err.Error())
 		return
 	}
 	body := f.saved()
@@ -423,6 +424,33 @@ func backTo(backend, from string, edits []configedit.Edit) string {
 	return "/b/" + backend + "/"
 }
 
+// fieldOfFault is the setting that a fault of the form is at, "" when it is at no setting.
+func fieldOfFault(err error) string {
+	var fault *formFieldError
+	if errors.As(err, &fault) {
+		return fault.Path
+	}
+	return ""
+}
+
+// isSettingPath says whether a path of an error is a setting of the page.
+func isSettingPath(path string) bool {
+	for _, f := range configedit.Fields() {
+		if f.Path == path {
+			return true
+		}
+	}
+	return false
+}
+
+// settingLabel is what the page calls a setting, for the way from the dialog to its field.
+func settingLabel(path string) string {
+	if text, ok := settingTexts[path]; ok {
+		return text.Label
+	}
+	return path
+}
+
 // plainName is a server name as a form may carry it: no path of its own.
 func plainName(s string) string {
 	if s == "" || len(s) > 64 || s == "." || s == ".." {
@@ -473,7 +501,8 @@ func (s *Server) reviewRefused(w http.ResponseWriter, r *http.Request, c *apicli
 		switch {
 		case len(edit.Conflicts) > 0:
 			for _, c := range edit.Conflicts {
-				v.Conflicts = append(v.Conflicts, conflictRow{By: changedBy(c.By, now), Theirs: linesOf(c.Theirs), Yours: linesOf(c.Yours)})
+				v.Conflicts = append(v.Conflicts, conflictRow{By: changedBy(c.By, now, fileWord(c.Edit)),
+					Theirs: linesOf(c.Theirs), Yours: linesOf(c.Yours)})
 			}
 		case edit.Save != nil:
 			rec := edit.Save
@@ -481,6 +510,8 @@ func (s *Server) reviewRefused(w http.ResponseWriter, r *http.Request, c *apicli
 			v.Saved = &saveRow{Name: cmp.Or(person(rec.Actor), "Somebody"), Since: clock(rec.Began.In(now.Location()), now)}
 		case edit.Blocked != "":
 			v.Blocked = &whyBox{Title: blockedTitle(edit.Blocked), Text: reasons(edit.Why)}
+		case edit.Index != nil && edit.Field != "" && isSettingPath(edit.Field):
+			v.Field = edit.Field
 		case edit.Index != nil && edit.Field != "":
 			v.Goto = s.gotoOf(r, c, f.saved().Edits, *edit.Index, view)
 		}
@@ -533,6 +564,9 @@ func (v reviewView) SaveURL() string { return "/b/" + v.Backend + "/config/save"
 
 // SettingsURL is the page that the dialog belongs to: the one that shows the list as it is now.
 func (v reviewView) SettingsURL() string { return pageBase(v.Backend, v.Instance) + "/settings" }
+
+// FieldLabel is what the page calls the setting that a fault of the form is at.
+func (v reviewView) FieldLabel() string { return settingLabel(v.Field) }
 
 // CanSave reports whether the dialog offers the Save button: it does not while the API refuses the change.
 func (v reviewView) CanSave() bool {
@@ -776,7 +810,7 @@ func (s *Server) stateOf(r *http.Request, b *Backend, inst string, rec api.SaveS
 // to the changes that did not go through, and the other servers of the save.
 func (s *Server) afterOf(r *http.Request, b *Backend, inst string, st admin.Status, rec api.SaveState, view api.ConfigView, canEdit bool) *afterSave {
 	after := &afterSave{}
-	if rec.Phase == savejob.PhaseDone && modsBehind(view) {
+	if rec.Phase == savejob.PhaseDone && modsBehind(view) && changesList(rec.Edits) {
 		after.Text = "The new list counts from the next start"
 		if at := s.lineFor(r, b.Name, st).At; !at.IsZero() {
 			after.Text += ", at " + clock(at, s.now())
@@ -801,14 +835,23 @@ func (s *Server) afterOf(r *http.Request, b *Backend, inst string, st admin.Stat
 func otherInstances(edits []configedit.Edit, instance string) []string {
 	var out []string
 	for _, e := range edits {
-		if e.Instance == instance || e.Instance == "" {
+		if e.Instance == instance || e.Instance == "" || slices.Contains(out, e.Instance) {
 			continue
 		}
-		if !slices.Contains(out, e.Instance) {
-			out = append(out, e.Instance)
-		}
+		out = append(out, e.Instance)
 	}
 	return out
+}
+
+// changesList reports whether a save changes a mod list: a change of the times counts as the
+// file says, not from the next start.
+func changesList(edits []configedit.Edit) bool {
+	for _, e := range edits {
+		if !isSettingEdit(e) {
+			return true
+		}
+	}
+	return false
 }
 
 // modsBehind reports whether the list of a page has mods that the running server does not have yet.

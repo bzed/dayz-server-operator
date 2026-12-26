@@ -5,6 +5,9 @@ package web
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -18,6 +21,8 @@ import (
 
 	"github.com/bzed/dayz-server-operator/internal/api"
 	"github.com/bzed/dayz-server-operator/internal/configedit"
+	"github.com/bzed/dayz-server-operator/internal/savejob"
+	"github.com/bzed/dayz-server-operator/internal/site"
 )
 
 // papers answers the routes of the settings as a test says. Its answers are what a dzo serve with an editor
@@ -25,8 +30,10 @@ import (
 type papers struct {
 	mu   sync.Mutex
 	view api.ConfigView
-	item api.WorkshopItem
-	err  error
+	// defaults is the page of the site defaults.
+	defaults api.ConfigView
+	item     api.WorkshopItem
+	err      error
 
 	items []uint64
 
@@ -49,7 +56,9 @@ func (p *papers) InstanceConfig(context.Context, string) (api.ConfigView, error)
 }
 
 func (p *papers) DefaultsConfig(context.Context) (api.ConfigView, error) {
-	return api.ConfigView{}, p.err
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.defaults, p.err
 }
 
 func (p *papers) WorkshopItem(_ context.Context, id uint64) (api.WorkshopItem, error) {
@@ -549,4 +558,478 @@ func TestSettingsPageKeepsTheBar(t *testing.T) {
 	assert.Equal(t, "no-store", hdr.Get("Cache-Control"))
 	assert.Contains(t, body, "<html")
 	assert.Contains(t, strip(body), "alpha", "the instance bar names the server")
+}
+
+// settingsOfPage is the settings of a page as dzo serve sends them: the values of the file,
+// and the values that count when it says nothing. from says where the defaults come from.
+func settingsOfPage(own, def map[string]string, from string) []api.ConfigSetting {
+	fields := configedit.Fields()
+	out := make([]api.ConfigSetting, 0, len(fields))
+	for _, f := range fields {
+		s := api.ConfigSetting{Field: f, Default: json.RawMessage("null")}
+		if v, ok := own[f.Path]; ok {
+			s.Own = json.RawMessage(v)
+		}
+		if v, ok := def[f.Path]; ok {
+			s.Default, s.DefaultFrom = json.RawMessage(v), from
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// timePage is a Settings tab with the times of a server and no mods.
+func timePage(own, def map[string]string) api.ConfigView {
+	return api.ConfigView{Commit: "9f2c41d", Editable: true, Zone: "Europe/Berlin (CET)",
+		Ways: []string{"chat", "notification"}, Settings: settingsOfPage(own, def, "dzo")}
+}
+
+// setIn is the part of a page that holds one setting, empty without one.
+func setIn(body, path string) string {
+	_, rest, ok := strings.Cut(body, `data-path="`+path+`"`)
+	if !ok {
+		return ""
+	}
+	part, _, _ := strings.Cut(rest, `data-path="`)
+	return part
+}
+
+func TestSettingsShowsTheTimesOfAServer(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	e.settings(&papers{view: timePage(map[string]string{"restarts.schedule": `["00:00","Mon,Thu 16:00"]`},
+		map[string]string{"updates.min_restart_interval": `"1h"`, "updates.policy": `"auto"`})})
+
+	code, body, _ := e.get("/b/main/i/alpha/settings")
+	require.Equal(t, 200, code, body)
+	require.NotContains(t, body, "template error")
+	text := strip(body)
+
+	// The times count in the zone of the host, and the page says which one it is.
+	assert.Contains(t, text, "Times are those of the host, Europe/Berlin (CET).")
+	// Every setting has a label and one sentence that says what it does.
+	assert.Contains(t, text, "Restarts at")
+	assert.Contains(t, text, "Wait at least")
+	assert.Contains(t, text, "An update that comes in this time installs at the next restart.")
+	// Where the value comes from is on the page: its own, the site defaults, or dzo.
+	assert.Contains(t, setIn(body, "restarts.schedule"), `value="own"`)
+	assert.Contains(t, setIn(body, "updates.min_restart_interval"), `value="default"`)
+	assert.Contains(t, text, "1h, the default of dzo")
+	// The value that counts is in the field, so that a click on Change needs no second step.
+	assert.Contains(t, body, `name="set.updates.min_restart_interval" value="1h"`)
+	// An entry of the schedule with days stands in the page and can be typed.
+	assert.Contains(t, body, `name="set.restarts.schedule" value="Mon,Thu 16:00"`)
+	assert.Contains(t, body, `placeholder="18:00"`)
+	// The ways of a countdown are named, not edited.
+	assert.Contains(t, text, "Players see the countdown in: chat, notification.")
+	assert.Contains(t, text, "The ways are set in git.")
+	// The three groups of the part.
+	assert.Contains(t, body, `<h3>Scheduled restarts</h3>`)
+	assert.Contains(t, body, `<h3>Restarts for mod updates</h3>`)
+	// The countdown of a restart is one line of three numbers.
+	assert.Contains(t, body, `class="cdnums"`)
+}
+
+// The advanced settings are behind a summary, and open when one of them has a value of its own.
+func TestSettingsFoldsTheAdvancedSettings(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	e.settings(&papers{view: timePage(nil, nil)})
+	code, body, _ := e.get("/b/main/i/alpha/settings")
+	require.Equal(t, 200, code, body)
+	_, rest, ok := strings.Cut(body, `<details class="setgroup setmore"`)
+	require.True(t, ok, "the page folds the advanced settings")
+	folded, _, _ := strings.Cut(rest, "</details>")
+	assert.NotContains(t, folded, " open", "nothing of them has a value of its own")
+	assert.Contains(t, folded, `data-path="updates.check_interval"`)
+	assert.Contains(t, strip(folded), "More settings")
+
+	// A value of its own opens them: it is not folded away from the person.
+	e.settings(&papers{view: timePage(map[string]string{"updates.max_delay": `"12h"`}, nil)})
+	_, body, _ = e.get("/b/main/i/alpha/settings")
+	require.Contains(t, body, `<details class="setgroup setmore" open>`)
+}
+
+// "No quiet hours", "own ranges" and "as the site defaults" are three different things.
+func TestSettingsShowsTheThreeQuietHoursChoices(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	view := timePage(nil, map[string]string{"updates.quiet_hours": `["18:00-24:00"]`})
+	e.settings(&papers{view: view})
+	_, body, _ := e.get("/b/main/i/alpha/settings")
+	text := strip(body)
+
+	assert.Contains(t, text, "No update restarts at these times")
+	assert.Contains(t, text, "No quiet hours")
+	assert.Contains(t, text, "As the site defaults: 18:00-24:00")
+	// The file says nothing of its own, so the site defaults count and the page says so.
+	assert.Equal(t, `value="default" checked`, strings.TrimSpace(radioIn(body, "default")))
+	assert.Contains(t, body, `name="use.updates.quiet_hours"`)
+}
+
+// radioIn is the radio of the quiet hours of a page with this value, and whether it is checked.
+func radioIn(body, value string) string {
+	_, rest, ok := strings.Cut(body, `name="use.updates.quiet_hours" value="`+value+`"`)
+	if !ok {
+		return ""
+	}
+	if strings.HasPrefix(rest, " checked") {
+		return `value="` + value + `" checked`
+	}
+	return `value="` + value + `"`
+}
+
+// A switched-off line of quiet hours comes back byte for byte, and the page offers to take it
+// back in.
+func TestSettingsOffersTheSwitchedOffQuietHoursBack(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	view := timePage(nil, nil)
+	for i, s := range view.Settings {
+		if s.Field.Path == "updates.quiet_hours" {
+			view.Settings[i].Off = json.RawMessage(`["18:00-24:00"]`)
+		}
+	}
+	e.settings(&papers{view: view})
+	_, body, _ := e.get("/b/main/i/alpha/settings")
+	text := strip(body)
+
+	assert.Contains(t, text, "Switched off: 18:00-24:00")
+	assert.Contains(t, text, "Switch on again")
+	assert.Contains(t, body, `data-off="[&#34;18:00-24:00&#34;]"`, "the page has the ranges that the button puts back")
+	// Nothing of its own: the radio says "no quiet hours".
+	assert.Equal(t, `value="off" checked`, strings.TrimSpace(radioIn(body, "off")))
+}
+
+// A value of the file is text, never markup.
+func TestSettingsEscapesAValueThatTheFileHolds(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	e.settings(&papers{view: timePage(map[string]string{"restarts.announce.text": `"\"><img src=x onerror=alert(1)>"`}, nil)})
+	_, body, _ := e.get("/b/main/i/alpha/settings")
+	assert.NotContains(t, body, "<img src=x")
+	assert.Contains(t, body, "&lt;img src=x")
+}
+
+// A value that its kind cannot hold is shown as the file says it, with the reason, and it does
+// not keep the person from changing the settings beside it.
+func TestSettingsShowsAValueThatNoKindCanRead(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	e.settings(&papers{view: timePage(map[string]string{"updates.check_interval": `"banana"`}, nil)})
+	code, body, _ := e.get("/b/main/i/alpha/settings")
+	require.Equal(t, 200, code, body)
+
+	assert.Contains(t, body, `name="set.updates.check_interval" value="banana"`)
+	part := setIn(body, "updates.check_interval")
+	assert.Contains(t, part, `aria-invalid="true"`)
+	assert.Contains(t, strip(part), "is not a duration")
+	assert.Contains(t, part, "aria-describedby=")
+	// The page is not refused over it, and the advanced settings are open for it.
+	require.Contains(t, body, `<details class="setgroup setmore" open>`)
+	assert.Contains(t, body, `data-path="updates.max_delay"`)
+}
+
+// Every setting of configedit.Fields has its text, and the page has no text for another one.
+func TestEverySettingHasAText(t *testing.T) {
+	for _, f := range configedit.Fields() {
+		text, ok := settingTexts[f.Path]
+		require.True(t, ok, "the page has no text for %s", f.Path)
+		assert.NotEmpty(t, text.Label, f.Path)
+		assert.NotEmpty(t, text.Text, f.Path)
+	}
+	known := map[string]bool{}
+	for _, f := range configedit.Fields() {
+		known[f.Path] = true
+	}
+	for path := range settingTexts {
+		assert.True(t, known[path], "the page has a text for %s, which is no setting", path)
+	}
+}
+
+func TestEditsOfTheSettings(t *testing.T) {
+	off := map[string]string{"updates.quiet_hours": `["18:00-24:00"]`}
+	for _, tc := range []struct {
+		name string
+		own  map[string]string
+		def  map[string]string
+		form url.Values
+		off  json.RawMessage
+		want []configedit.Edit
+		bad  string
+	}{
+		{
+			name: "nothing changed",
+			own:  map[string]string{"restarts.schedule": `["00:00"]`},
+			def:  map[string]string{"updates.min_restart_interval": `"1h"`},
+			form: url.Values{"use.restarts.schedule": {"own"}, "set.restarts.schedule": {"00:00"},
+				"use.updates.min_restart_interval": {"default"}, "set.updates.min_restart_interval": {"1h"}},
+			want: nil,
+		},
+		{
+			name: "a schedule with days",
+			form: url.Values{"use.restarts.schedule": {"own"}, "set.restarts.schedule": {"00:00", "Mon,Thu 16:00"}},
+			want: []configedit.Edit{{Instance: "alpha", Action: configedit.Set, Setting: "restarts.schedule",
+				Value: json.RawMessage(`["00:00","Mon,Thu 16:00"]`)}},
+		},
+		{
+			name: "an entry that is typed with spaces around it",
+			form: url.Values{"use.restarts.schedule": {"own"}, "set.restarts.schedule": {" 00:00 ", "", "  "}},
+			want: []configedit.Edit{{Instance: "alpha", Action: configedit.Set, Setting: "restarts.schedule",
+				Value: json.RawMessage(`["00:00"]`)}},
+		},
+		{
+			name: "a list that is emptied",
+			own:  map[string]string{"restarts.schedule": `["00:00"]`},
+			form: url.Values{"use.restarts.schedule": {"own"}},
+			want: []configedit.Edit{{Instance: "alpha", Action: configedit.Set, Setting: "restarts.schedule",
+				Value: json.RawMessage(`[]`)}},
+		},
+		{
+			name: "back to the default",
+			own:  map[string]string{"updates.min_restart_interval": `"2h"`},
+			def:  map[string]string{"updates.min_restart_interval": `"1h"`},
+			form: url.Values{"use.updates.min_restart_interval": {"default"}},
+			want: []configedit.Edit{{Instance: "alpha", Action: configedit.Reset, Setting: "updates.min_restart_interval"}},
+		},
+		{
+			name: "a duration in the form of a person",
+			own:  map[string]string{"updates.min_restart_interval": `"1h30m"`},
+			form: url.Values{"use.updates.min_restart_interval": {"own"}, "set.updates.min_restart_interval": {"90m"}},
+			want: nil,
+		},
+		{
+			name: "a new duration",
+			form: url.Values{"use.updates.min_restart_interval": {"own"}, "set.updates.min_restart_interval": {"90m"}},
+			want: []configedit.Edit{{Instance: "alpha", Action: configedit.Set, Setting: "updates.min_restart_interval",
+				Value: json.RawMessage(`"1h30m"`)}},
+		},
+		{
+			name: "a policy",
+			def:  map[string]string{"updates.policy": `"auto"`},
+			form: url.Values{"use.updates.policy": {"own"}, "set.updates.policy": {"notify"}},
+			want: []configedit.Edit{{Instance: "alpha", Action: configedit.Set, Setting: "updates.policy",
+				Value: json.RawMessage(`"notify"`)}},
+		},
+		{
+			name: "a number",
+			form: url.Values{"use.restarts.announce.minutes": {"own"}, "set.restarts.announce.minutes": {"30"}},
+			want: []configedit.Edit{{Instance: "alpha", Action: configedit.Set, Setting: "restarts.announce.minutes",
+				Value: json.RawMessage(`30`)}},
+		},
+		{
+			name: "a countdown without a number",
+			form: url.Values{"use.restarts.announce.minutes": {"own"}, "set.restarts.announce.minutes": {""}},
+			want: nil, // an error, which the next test has
+		},
+		{
+			name: "a checkbox that is off",
+			form: url.Values{"use.updates.apply_with_scheduled_restart": {"own"}},
+			want: []configedit.Edit{{Instance: "alpha", Action: configedit.Set, Setting: "updates.apply_with_scheduled_restart",
+				Value: json.RawMessage(`false`)}},
+		},
+		{
+			name: "quiet hours off with own ranges",
+			own:  off,
+			form: url.Values{"use.updates.quiet_hours": {"off"}, "set.updates.quiet_hours": {"18:00-24:00"}},
+			want: []configedit.Edit{{Instance: "alpha", Action: configedit.QuietOff, Setting: "updates.quiet_hours"}},
+		},
+		{
+			name: "quiet hours off against a site default",
+			def:  off,
+			form: url.Values{"use.updates.quiet_hours": {"off"}},
+			want: []configedit.Edit{{Instance: "alpha", Action: configedit.Set, Setting: "updates.quiet_hours",
+				Value: json.RawMessage(`[]`)}},
+		},
+		{
+			name: "quiet hours off without a site default",
+			form: url.Values{"use.updates.quiet_hours": {"off"}},
+			want: nil,
+		},
+		{
+			name: "quiet hours on again",
+			form: url.Values{"use.updates.quiet_hours": {"own"}, "set.updates.quiet_hours": {"18:00-24:00"}},
+			off:  json.RawMessage(`["18:00-24:00"]`),
+			want: []configedit.Edit{{Instance: "alpha", Action: configedit.QuietOn, Setting: "updates.quiet_hours"}},
+		},
+		{
+			name: "quiet hours that a person typed",
+			form: url.Values{"use.updates.quiet_hours": {"own"}, "set.updates.quiet_hours": {"18:00-23:00"}},
+			off:  json.RawMessage(`["18:00-24:00"]`),
+			want: []configedit.Edit{{Instance: "alpha", Action: configedit.Set, Setting: "updates.quiet_hours",
+				Value: json.RawMessage(`["18:00-23:00"]`)}},
+		},
+		{
+			name: "quiet hours that a person emptied",
+			own:  off,
+			form: url.Values{"use.updates.quiet_hours": {"own"}},
+			want: []configedit.Edit{{Instance: "alpha", Action: configedit.QuietOff, Setting: "updates.quiet_hours"}},
+		},
+		{
+			name: "a field of the form that is no setting",
+			form: url.Values{"use.updates.nonsense": {"own"}},
+			bad:  "nonsense",
+		},
+		{
+			name: "a value that the kind does not take",
+			form: url.Values{"use.updates.min_restart_interval": {"own"}, "set.updates.min_restart_interval": {"banana"}},
+			bad:  "banana",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			view := api.ConfigView{Commit: "9f2c41d", Settings: settingsOfPage(tc.own, tc.def, "dzo")}
+			for i, s := range view.Settings {
+				if s.Field.Path == "updates.quiet_hours" && tc.off != nil {
+					view.Settings[i].Off = tc.off
+				}
+			}
+			form := url.Values{"commit": {"9f2c41d"}}
+			for k, v := range tc.form {
+				form[k] = v
+			}
+			got, err := editsOf(form, view, "alpha")
+			if tc.bad != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.bad)
+				return
+			}
+			if tc.name == "a countdown without a number" {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, "9f2c41d", got.Base)
+			assert.Equal(t, tc.want, got.Edits)
+		})
+	}
+}
+
+// An untouched setting gives no edit, also when the file or the person writes its value in
+// another form.
+func TestEditsOfKeepsAnUntouchedSetting(t *testing.T) {
+	view := api.ConfigView{Settings: settingsOfPage(map[string]string{
+		"updates.min_restart_interval": `"1h30m"`,
+		"updates.quiet_hours":          `["18:00-24:00","00:00-02:00"]`,
+		"updates.check_interval":       `"banana"`,
+	}, nil, "dzo")}
+	form := url.Values{
+		"use.updates.min_restart_interval": {"own"}, "set.updates.min_restart_interval": {"90m"},
+		"use.updates.quiet_hours": {"own"},
+		"set.updates.quiet_hours": {" 18:00-24:00 ", "", "00:00-02:00"},
+		// A value that no kind can read goes away as it came in.
+		"use.updates.check_interval": {"own"}, "set.updates.check_interval": {"banana"},
+	}
+	got, err := editsOf(form, view, "alpha")
+	require.NoError(t, err)
+	assert.Empty(t, got.Edits)
+}
+
+// More entries of a list than dzo takes is an error of the form, before anything is sent.
+func TestEditsOfRefusesTooManyEntries(t *testing.T) {
+	form := url.Values{"use.restarts.schedule": {"own"}}
+	for i := range 49 {
+		form.Add("set.restarts.schedule", fmt.Sprintf("%02d:00", i))
+	}
+	_, err := editsOf(form, api.ConfigView{Settings: settingsOfPage(nil, nil, "dzo")}, "alpha")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "48")
+}
+
+// Quiet hours that are switched off and on again give the file back, byte for byte.
+func TestQuietHoursOffAndOnAgain(t *testing.T) {
+	file := []byte("name: alpha\nupdates:\n  policy: auto\n  quiet_hours: [\"18:00-24:00\", \"00:00-02:00\"]\n")
+	now := map[string][]byte{"instances/alpha/instance.yaml": file}
+	read := func(path string) ([]byte, error) {
+		b, ok := now[path]
+		if !ok {
+			return nil, fs.ErrNotExist
+		}
+		return b, nil
+	}
+	quiet := []configedit.Edit{{Instance: "alpha", Action: configedit.QuietOff, Setting: "updates.quiet_hours"}}
+
+	out, err := configedit.ApplyAll(read, quiet)
+	require.NoError(t, err)
+	require.Contains(t, string(out["instances/alpha/instance.yaml"]), "#quiet_hours:")
+	now["instances/alpha/instance.yaml"] = out["instances/alpha/instance.yaml"]
+
+	quiet[0].Action = configedit.QuietOn
+	out, err = configedit.ApplyAll(read, quiet)
+	require.NoError(t, err)
+	assert.Equal(t, string(file), string(out["instances/alpha/instance.yaml"]))
+}
+
+// A value that the page cannot read is a fault at its field: the dialog says what is wrong,
+// and the page marks the field, so that the person finds it after the dialog.
+func TestAReviewAtASettingThatCannotBeRead(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	p := e.settings(&papers{view: timePage(map[string]string{"updates.min_restart_interval": `"1h"`}, nil)})
+	code, body := e.post("/b/main/i/alpha/settings/review", url.Values{
+		"commit":                           {"9f2c41d"},
+		"use.updates.min_restart_interval": {"own"},
+		"set.updates.min_restart_interval": {"banana"},
+	}, nil)
+	require.Equal(t, 200, code, body)
+	text := strip(body)
+
+	assert.Contains(t, text, "The change cannot be saved")
+	assert.Contains(t, text, "banana")
+	assert.Contains(t, body, `data-field="updates.min_restart_interval"`, "the dialog names the field")
+	assert.Contains(t, text, "Go to Wait at least", "the way from the dialog to the field")
+	// No Save: nothing was lost, and nothing will be sent.
+	assert.NotContains(t, text, "Saving. This takes as long as the downloads.")
+	// What the API was asked for is nothing: the form was refused before that.
+	previews, _ := p.asked()
+	assert.Empty(t, previews)
+}
+
+// A setting that changed in git says that the file changed, not the list.
+func TestAConflictAtASetting(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	p := e.settings(&papers{view: timePage(nil, nil)})
+	p.with(func(p *papers) {
+		p.previewErr = &api.EditError{Status: http.StatusConflict, Text: "the file changed in the meantime",
+			Conflicts: []savejob.Conflict{{
+				Edit:   configedit.Edit{Instance: "alpha", Action: configedit.Set, Setting: "updates.policy"},
+				By:     site.Commit{Author: "Rita", Subject: "winter", Time: time.Date(2026, 12, 24, 17, 40, 0, 0, time.UTC)},
+				Theirs: []configedit.DiffLine{{Op: "+", Text: "  policy: notify"}},
+				Yours:  []configedit.DiffLine{{Op: "+", Text: "  policy: manual"}},
+			}}}
+	})
+	code, body := e.post("/b/main/i/alpha/settings/review", url.Values{
+		"commit": {"9f2c41d"}, "use.updates.policy": {"own"}, "set.updates.policy": {"manual"},
+	}, nil)
+	require.Equal(t, 200, code, body)
+	text := strip(body)
+	assert.Contains(t, text, "Rita changed this file")
+	assert.NotContains(t, text, "changed this list")
+}
+
+// A save of the times says nothing about a next start: the times count as the file says.
+func TestTheSaveOfASettingSaysNothingAboutTheNextStart(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	view := timePage(nil, nil)
+	view.Mods = modsOf()
+	p := e.settings(&papers{view: view})
+	p.with(func(p *papers) {
+		p.state = api.SaveState{Record: savejob.Record{ID: "s1", Phase: savejob.PhaseDone, Pushed: true,
+			Ended: time.Now(), Edits: []configedit.Edit{{Instance: "alpha", Action: configedit.Set, Setting: "updates.policy"}}}}
+	})
+	_, body, _ := e.get("/b/main/i/alpha/settings")
+	assert.NotContains(t, strip(body), "The new list counts from the next start",
+		"a change of the times is no new list")
+
+	// A save of the list does say it.
+	p.with(func(p *papers) {
+		p.state.Record.Edits = []configedit.Edit{{Instance: "alpha", Action: configedit.ModOff, Mod: "2784067657"}}
+	})
+	_, body, _ = e.get("/b/main/i/alpha/settings")
+	assert.Contains(t, strip(body), "The new list counts from the next start")
+}
+
+func TestTheChangesOfASaveAgainIncludeTheSettings(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	p := e.settings(&papers{view: timePage(nil, nil)})
+	p.with(func(p *papers) {
+		p.state = api.SaveState{Record: savejob.Record{ID: "s1", Phase: savejob.PhaseFailed, Ended: time.Now(),
+			Edits: []configedit.Edit{{Instance: "alpha", Action: configedit.Set, Setting: "updates.min_restart_interval",
+				Value: json.RawMessage(`"2h30m"`)}}}}
+	})
+	_, body, _ := e.get("/b/main/i/alpha/settings?again=s1")
+	assert.Contains(t, body, `name="set.updates.min_restart_interval" value="2h30m"`)
+	assert.Contains(t, strip(body), "2h30m, own value")
 }

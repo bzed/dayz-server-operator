@@ -137,9 +137,7 @@
     });
     var total = form.querySelector('.modcount');
     if (total && list) { total.textContent = place + ' on' + (off ? ', ' + off + ' off' : ''); }
-    var n = changes();
-    if (bar) { bar.hidden = n === 0; }
-    if (count) { count.textContent = n === 1 ? '1 change, not saved' : n + ' changes, not saved'; }
+    var n = countChanges();
     // A save that brings the changes of the repository would bring these changes along: it waits.
     if (fetchBtn) {
       fetchBtn.disabled = n > 0;
@@ -255,7 +253,7 @@
   }
 
   window.addEventListener('beforeunload', function (e) {
-    if (discarding || saving || changes() === 0) { return; }
+    if (discarding || saving || changes() + setChanges() === 0) { return; }
     e.preventDefault();
     e.returnValue = '';
   });
@@ -367,7 +365,7 @@
     if (!saveState || e.detail.target !== saveState) { return; }
     var end = saveState.querySelector('[data-save-end]');
     if (!end) { return; }
-    if (changes() === 0) {
+    if (changes() + setChanges() === 0) {
       fresh();
       return;
     }
@@ -408,6 +406,9 @@
     review.addEventListener('close', function () {
       review.textContent = '';
       saving = false;
+      // A refusal at the field of a setting sends the person there: the dialog said what is wrong with
+      // it, and the field is where it is corrected.
+      if (marked) { focusField(marked); return; }
       var back = asked && asked.isConnected && !asked.disabled ? asked : ask;
       if (back && back.isConnected && !back.disabled) { back.focus({preventScroll: true}); }
     });
@@ -634,6 +635,283 @@
         if (!pick || !pick.value) { return; }
         add({mod: pick.value, local: true, server: true, title: ''});
       }
+    });
+  }
+
+  // ---- the times of a server ----
+
+  // The part is in the same form, so its settings are counted with the rows, and the fields of the settings
+  // are what the review sends. The script never fetches them again: a page that somebody edits stays.
+  var part = form.querySelector('.setpart');
+
+  // parts is every setting of the part as the page rendered it: one value, or one number of a countdown.
+  function parts() {
+    return part ? Array.prototype.slice.call(part.querySelectorAll('.set, .setnum')) : [];
+  }
+
+  // useOf is the way of a setting: its own value, the default, or no quiet hours.
+  function useOf(block) {
+    var on = block.querySelector('input[type=radio][name^="use."]:checked');
+    if (on) { return on.value; }
+    var box = block.querySelector('input[type=hidden][name^="use."]');
+    return box ? box.value : '';
+  }
+
+  function setUse(block, use) {
+    var box = block.querySelector('input[type=hidden][name^="use."]');
+    if (box) { box.value = use; }
+    var radio = block.querySelector('input[type=radio][name^="use."][value="' + use + '"]');
+    if (radio) { radio.checked = true; }
+    block.setAttribute('data-use', use);
+  }
+
+  // fieldsOf are the fields of one setting, in the order that the form sends them.
+  function fieldsOf(block) {
+    return Array.prototype.slice.call(block.querySelectorAll('input[name="set.' + block.getAttribute('data-path') + '"]'));
+  }
+
+  // valuesOf is what those fields send: a box says true or nothing, and an empty field is no entry.
+  function valuesOf(block) {
+    return fieldsOf(block).map(function (i) {
+      if (i.type === 'checkbox') { return i.checked ? 'true' : ''; }
+      return i.value;
+    });
+  }
+
+  // values is what the form sends for a setting, without the empty fields.
+  function values(block) {
+    return valuesOf(block).map(function (v) { return v.trim(); }).filter(function (v) { return v !== ''; });
+  }
+
+  // entry is one field of a list, with the button that takes it away.
+  function entry(list, value) {
+    var row = document.createElement('span');
+    row.className = 'setone';
+    var field = document.createElement('input');
+    field.type = 'text';
+    field.name = 'set.' + list.getAttribute('data-path');
+    field.value = value;
+    field.autocomplete = 'off';
+    field.spellcheck = false;
+    field.maxLength = 40;
+    field.inputMode = 'numeric';
+    field.setAttribute('aria-label', list.getAttribute('data-label') || 'A time');
+    var rm = document.createElement('button');
+    rm.type = 'button';
+    rm.className = 'quiet setrm';
+    rm.setAttribute('aria-label', value ? 'Remove ' + value : 'Remove the empty entry');
+    var icon = document.createElement('i');
+    icon.className = 'fa fa-times';
+    icon.setAttribute('aria-hidden', 'true');
+    rm.appendChild(icon);
+    row.appendChild(field);
+    row.appendChild(rm);
+    list.insertBefore(row, list.querySelector('.setadd'));
+    return row;
+  }
+
+  // keptTimes is what the page rendered for every setting, before anybody touched it.
+  var keptTimes = parts().map(function (block) {
+    return {block: block, use: useOf(block), values: values(block)};
+  });
+
+  // setChanges is how many settings differ from what the page rendered: the way of one, or the values of it.
+  function setChanges() {
+    var n = 0;
+    keptTimes.forEach(function (kept) {
+      var use = useOf(kept.block);
+      if (use !== kept.use) { n++; return; }
+      if (use !== 'own') { return; }
+      if (values(kept.block).join('\u0000') !== kept.values.join('\u0000')) {
+        n++;
+      }
+    });
+    return n;
+  }
+
+
+  // countChanges writes the number of changes in the bar, and answers it.
+  function countChanges() {
+    var n = changes() + setChanges();
+    if (bar) { bar.hidden = n === 0; }
+    if (count) { count.textContent = n === 1 ? '1 change, not saved' : n + ' changes, not saved'; }
+    return n;
+  }
+
+  // shown puts a setting into the state that its way says: the fields of its own value, or the value as text.
+  function shown(block) {
+    var use = useOf(block);
+    block.setAttribute('data-use', use);
+    var off = block.querySelector('.setswitched');
+    if (off) { off.hidden = use !== 'off'; }
+  }
+
+  // rowsOf are the entries of a list, without the button that adds one.
+  function rowsOf(list) {
+    return Array.prototype.slice.call(list.children).filter(function (c) { return c.classList.contains('setone'); });
+  }
+
+  // filled puts these values into the fields of a setting: a list gets one field per entry, and a box or a
+  // policy one choice.
+  function filled(block, want) {
+    var fields = fieldsOf(block);
+    if (fields.length && fields[0].type !== 'text' && fields[0].type !== 'number') {
+      fields.forEach(function (i) {
+        i.checked = i.type === 'checkbox' ? want.indexOf('true') >= 0 : want.indexOf(i.value) >= 0;
+      });
+      return;
+    }
+    var list = block.querySelector('.setlist');
+    if (!list) {
+      if (fields[0]) { fields[0].value = want.length ? want[0] : ''; }
+      return;
+    }
+    var rows = rowsOf(list);
+    while (rows.length > want.length) { list.removeChild(rows.pop()); }
+    while (rows.length < want.length) { rows.push(entry(list, '')); }
+    rows.forEach(function (row, i) {
+      var field = row.querySelector('input'), rm = row.querySelector('button');
+      if (field) { field.value = want[i]; }
+      if (rm) { rm.setAttribute('aria-label', want[i] ? 'Remove ' + want[i] : 'Remove the empty entry'); }
+    });
+  }
+
+  // focusField puts the focus where the person writes the value of a setting.
+  function focusField(block) {
+    var field = fieldsOf(block)[0];
+    if (field && !field.closest('[hidden]')) { field.focus({preventScroll: true}); return; }
+    var add = block.querySelector('.setadd') || block.querySelector('.setchange') || block.querySelector('.setreset');
+    if (add) { add.focus({preventScroll: true}); }
+  }
+
+  // on is Change (true), and the way back to the default (false).
+  function on(block, own) {
+    setUse(block, own ? 'own' : 'default');
+    var list = block.querySelector('.setlist');
+    if (own && list && !fieldsOf(block).length) { entry(list, ''); } // an empty list needs a field to write in
+    shown(block);
+    countChanges();
+    focusField(block);
+    say(own ? labelOf(block) + ' has a value of its own now' : labelOf(block) + ' follows the default again');
+  }
+
+  function labelOf(block) {
+    var label = block.querySelector('.setlabel');
+    return label ? label.textContent.trim() : '';
+  }
+
+  // addTime is one more field of a list, with the focus in it.
+  function addTime(block) {
+    var list = block.querySelector('.setlist');
+    if (!list) { return; }
+    var row = entry(list, '');
+    setUse(block, 'own');
+    shown(block);
+    countChanges();
+    var field = row.querySelector('input');
+    if (field) { field.focus({preventScroll: false}); }
+    say('One more field for ' + labelOf(block));
+  }
+
+  // removeTime takes one field of a list away, and the focus goes where the next entry is.
+  function removeTime(button) {
+    var row = button.closest('.setone');
+    if (!row || !row.parentNode) { return; }
+    var list = row.parentNode, next = row.nextElementSibling;
+    var block = button.closest('.set, .setnum');
+    list.removeChild(row);
+    countChanges();
+    var rows = rowsOf(list);
+    var field = next && next.classList.contains('setone') ? next.querySelector('input')
+      : rows.length ? rows[rows.length - 1].querySelector('input') : null;
+    if (field) { field.focus({preventScroll: true}); return; }
+    var then = list.querySelector('.setadd') || (block && block.querySelector('.setchange'));
+    if (then) { then.focus({preventScroll: true}); }
+  }
+
+  // switchOn takes the ranges of the switched-off line back in, as they were.
+  function switchOn(block, line) {
+    var want = [];
+    try { want = JSON.parse(line.getAttribute('data-off') || '[]') || []; } catch (e) { want = []; }
+    setUse(block, 'own');
+    filled(block, want);
+    shown(block);
+    countChanges();
+    focusField(block);
+    say(labelOf(block) + ' has these ranges again');
+  }
+
+  if (part) {
+    part.addEventListener('click', function (e) {
+      var b = e.target.closest ? e.target.closest('button') : null;
+      if (!b || !part.contains(b)) { return; }
+      var block = b.closest('.set, .setnum');
+      if (!block) { return; }
+      if (b.classList.contains('setchange')) { on(block, true); return; }
+      if (b.classList.contains('setreset')) { on(block, false); return; }
+      if (b.classList.contains('setadd')) { addTime(block); return; }
+      if (b.classList.contains('setrm')) { removeTime(b); return; }
+      if (b.classList.contains('setswitchon')) { switchOn(block, b.closest('.setswitched')); }
+    });
+    part.addEventListener('change', function (e) {
+      var t = e.target;
+      if (!t || !t.name) { return; }
+      var block = t.closest('.set, .setnum');
+      if (t.name.indexOf('use.') === 0) {
+        if (block) { shown(block); countChanges(); }
+        return;
+      }
+      if (t.name.indexOf('set.') === 0) { countChanges(); }
+    });
+    part.addEventListener('input', function (e) {
+      if (e.target && e.target.name && e.target.name.indexOf('set.') === 0) { countChanges(); }
+    });
+  }
+
+  // ---- a fault at the field of a setting ----
+
+  // marked is the first setting that a refusal of the API is about, for the focus when the dialog closes.
+  var marked = null;
+
+  function markField(path, text) {
+    if (!path || !part) { return; }
+    var blocks = parts().filter(function (b) { return b.getAttribute('data-path') === path; });
+    if (!blocks.length) { return; }
+    var block = blocks[0];
+    fieldsOf(block).forEach(function (i) { i.setAttribute('aria-invalid', 'true'); });
+    var box = block.querySelector('.seterr');
+    if (box && text) { box.textContent = text; box.hidden = false; }
+    var more = block.closest('details');
+    if (more) { more.open = true; }
+    if (!marked) { marked = block; }
+  }
+
+  function unmark() {
+    if (!part) { return; }
+    parts().forEach(function (block) {
+      fieldsOf(block).forEach(function (i) { i.removeAttribute('aria-invalid'); });
+      var box = block.querySelector('.seterr');
+      if (box) { box.textContent = ''; box.hidden = true; }
+    });
+    marked = null;
+  }
+
+  document.addEventListener('htmx:afterSettle', function (e) {
+    if (!review || e.detail.target !== review || !review.open) { return; }
+    var box = review.querySelector('#re-err');
+    var path = box && box.getAttribute('data-field');
+    if (!path) { return; }
+    var text = box.querySelector('.flash.err');
+    unmark();
+    markField(path, text ? text.textContent.trim() : '');
+  });
+
+  if (review) {
+    review.addEventListener('click', function (e) {
+      var go = e.target.closest ? e.target.closest('[data-goto-field]') : null;
+      if (!go) { return; }
+      review.close();
+      if (marked) { focusField(marked); }
     });
   }
 

@@ -4,6 +4,7 @@
 package web
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -49,8 +50,15 @@ type settingsView struct {
 	Ctl               bool    // the person may change the list, and the list can be changed
 	Count             string
 	Rows              []modRow
-	Locals            []string // the mods of the repository that the server does not list
-	Err               string   // the page could not be made: what the page says instead
+	// Base is the route of the page: the settings of a server, or those of the site defaults.
+	Base string
+	// SetCtl is true when the person may change the times, and Bar when anything of the page
+	// can be changed.
+	SetCtl bool
+	Bar    bool
+	Part   settingsPart
+	Locals []string // the mods of the repository that the server does not list
+	Err    string   // the page could not be made: what the page says instead
 
 	List   string     // the list that the page shows, as JSON: a review plans the rows against it
 	Save   *saveState // the save of the installation, while it runs or just after it
@@ -98,6 +106,7 @@ const (
 
 // fill says what the page shows, from what the API answered about the server.
 func (v *settingsView) fill(r *http.Request, view api.ConfigView) {
+	// filled below: the part needs the route of the page, which names the backend
 	v.Commit, v.ModsWhy, v.Locals = view.Commit, view.ModsWhy, view.Locals
 	edit := holds(r, api.PermConfigEdit)
 	v.Ctl = edit && view.Editable && view.ModsWhy == ""
@@ -109,6 +118,10 @@ func (v *settingsView) fill(r *http.Request, view api.ConfigView) {
 	case len(view.Why) > 0:
 		v.Why = &whyBox{Title: notAllRead, Text: reasons(view.Why)}
 	}
+	v.Base = pageBase(v.Backend, v.Instance)
+	v.SetCtl = edit && view.Editable
+	v.Bar = v.Ctl || v.SetCtl
+	v.Part = timesOf(view, v.SetCtl)
 	v.List = jsonOf(view.Mods)
 	src := make([]rowSource, len(view.Mods))
 	for i, m := range view.Mods {
@@ -194,6 +207,10 @@ func entriesInView(mods []api.ConfigEntry) []configedit.Entry {
 // and what of them the list does not take over any more.
 func (v *settingsView) fillAgain(view api.ConfigView, rec savejob.Record, instance string) {
 	want, left := configedit.Replay(instance, entriesIn(view), rec.Edits)
+	// The times of the save come back as the values that it wanted.
+	again := view
+	again.Settings = settingsAgain(view.Settings, rec.Edits, instance)
+	v.Part = timesOf(again, v.SetCtl)
 	src := make([]rowSource, len(want))
 	for i, w := range want {
 		switch {
@@ -207,7 +224,7 @@ func (v *settingsView) fillAgain(view api.ConfigView, rec savejob.Record, instan
 	v.rowsOf(src)
 	var mine []configedit.Edit
 	for _, e := range left {
-		if e.Instance == instance {
+		if e.Instance == instance && !isSettingEdit(e) {
 			mine = append(mine, e)
 		}
 	}
@@ -217,6 +234,37 @@ func (v *settingsView) fillAgain(view api.ConfigView, rec savejob.Record, instan
 	if names := otherInstances(rec.Edits, instance); len(names) > 0 {
 		v.Noted = append(v.Noted, "The same change for "+strings.Join(names, ", ")+" can be ticked in the review again.")
 	}
+}
+
+// settingsAgain is the settings of a page with the edits of a save that ended without a push:
+// the value that the save wanted, not the one that the file holds.
+func settingsAgain(settings []api.ConfigSetting, edits []configedit.Edit, instance string) []api.ConfigSetting {
+	out := slices.Clone(settings)
+	at := make(map[string]int, len(out))
+	for i, s := range out {
+		at[s.Field.Path] = i
+	}
+	for _, e := range edits {
+		if e.Instance != instance || !isSettingEdit(e) {
+			continue
+		}
+		path := cmp.Or(e.Setting, quietHoursPath)
+		i, ok := at[path]
+		if !ok {
+			continue
+		}
+		switch e.Action {
+		case configedit.Set:
+			out[i].Own = e.Value
+		case configedit.Reset:
+			out[i].Own = nil
+		case configedit.QuietOff:
+			out[i].Off, out[i].Own = out[i].Own, nil
+		case configedit.QuietOn:
+			out[i].Own, out[i].Off = out[i].Off, nil
+		}
+	}
+	return out
 }
 
 // namesOfEdits is the name of every mod that these edits are about, once.
@@ -416,7 +464,11 @@ func editsOf(form url.Values, v api.ConfigView, instance string) (api.SaveBody, 
 			return api.SaveBody{}, fmt.Errorf("the mod %s cannot be added to the list", key)
 		}
 	}
-	return api.SaveBody{Base: form.Get("commit"), Edits: edits}, nil
+	times, err := settingEdits(form, v, instance)
+	if err != nil {
+		return api.SaveBody{}, err
+	}
+	return api.SaveBody{Base: form.Get("commit"), Edits: append(edits, times...)}, nil
 }
 
 // listOf is the list that the rows of a form belong to: the one that the page rendered, so that a page that
@@ -566,4 +618,527 @@ func onBit(on bool) int {
 		return 1
 	}
 	return 0
+}
+
+// ---- the times of a server ----
+
+// settingText is what the page says about one setting: its label, one sentence for the owner
+// of a server, and how a person writes its value.
+type settingText struct {
+	Label string
+	Text  string
+	Hint  string // the example of the form, "" when there is nothing to show
+}
+
+// quietHoursPath is the setting that the page offers in three ways.
+const quietHoursPath = "updates.quiet_hours"
+
+// settingTexts is the text of every setting that the page shows, by the path of its field.
+// A test holds that it holds every field of configedit.Fields and no other.
+var settingTexts = map[string]settingText{
+	"restarts.schedule": {
+		Label: "Restarts at",
+		Text:  "The times of the planned restarts. The server restarts at once and installs waiting updates.",
+		Hint:  "18:00, or Mon,Thu 16:00 for a day of the week",
+	},
+	"restarts.announce.minutes": {
+		Label: "Countdown",
+		Text:  "Minutes between the announcement and the restart.",
+	},
+	"restarts.announce.lock": {
+		Label: "Lock",
+		Text:  "From this many minutes before the restart, nobody can join.",
+	},
+	"restarts.announce.kick": {
+		Label: "Kick",
+		Text:  "At this many minutes before the restart, the players have to leave.",
+	},
+	"restarts.announce.text": {
+		Label: "Message",
+		Text:  "The line that the players read during the countdown.",
+		Hint:  "Server restart",
+	},
+	"updates.policy": {
+		Label: "When an update comes",
+		Text:  "What dzo does when a mod has a new version.",
+	},
+	quietHoursPath: {
+		Label: "Update restarts at night",
+		Text:  "An update that comes in this time installs at the next restart. Scheduled restarts are not held back.",
+		Hint:  "18:00-24:00",
+	},
+	"updates.min_restart_interval": {
+		Label: "Wait at least",
+		Text:  "No automatic update restart less than this after the last restart, whatever started it.",
+		Hint:  "1h30m",
+	},
+	"updates.window": {
+		Label: "Only between",
+		Text:  "An automatic update restart happens only in these ranges. Nothing here means any time.",
+		Hint:  "06:00-10:00",
+	},
+	"updates.check_interval": {
+		Label: "Look for updates",
+		Text:  "How often dzo asks Steam and the local sources for new versions.",
+		Hint:  "1h",
+	},
+	"updates.batch_delay": {
+		Label: "Gather updates",
+		Text:  "Wait this long after the first waiting update, so that they go in one restart.",
+		Hint:  "20m",
+	},
+	"updates.max_delay": {
+		Label: "Wait at most",
+		Text:  "After this long the other limits do not hold an update back. Quiet hours still count.",
+		Hint:  "12h",
+	},
+	"updates.restart_minute": {
+		Label: "At minute",
+		Text:  "The minute of the hour at which an update restart happens. 0 is the full hour.",
+	},
+	"updates.apply_with_scheduled_restart": {
+		Label: "Use the planned restart",
+		Text:  "An update waits for the next planned restart instead of a restart of its own.",
+	},
+	"updates.restart_announce.minutes": {
+		Label: "Countdown",
+		Text:  "Minutes between the announcement and the restart of an update.",
+	},
+	"updates.restart_announce.lock": {
+		Label: "Lock",
+		Text:  "From this many minutes before the restart, nobody can join.",
+	},
+	"updates.restart_announce.kick": {
+		Label: "Kick",
+		Text:  "At this many minutes before the restart, the players have to leave.",
+	},
+	"updates.restart_announce.text": {
+		Label: "Message",
+		Text:  "The line that the players read during the countdown of an update.",
+		Hint:  "Mod update, restart",
+	},
+}
+
+// setBlock is one setting as the page shows it: its label and sentence, the value in the
+// field, and where the value comes from.
+type setBlock struct {
+	Path, Label, Text, Hint string
+	Field                   string // the kind of the field of the form: list, number, bool, text, policy
+	Ctl                     bool   // the person may change it
+	Own                     bool   // the file says something of its own
+	Use                     string // what the form sends: own, default or off
+	ID                      string // the id of the one field, "" for a list
+	Line                    string // the value of the one field
+	Lines                   []setLine
+	Val                     string // the value that counts, and where it comes from
+	Default                 string // the value of the default, for the way back to it
+	Max                     int    // the largest number of a number field
+	Placeholder             string
+	Problem                 string // why the value of the file is no value of its kind
+	Describe                string // the ids that describe the field: its problem and its error
+	Off                     *setOff
+}
+
+// setLine is one field of a list: an entry, the name of its field, and the name of the
+// button that removes it.
+type setLine struct {
+	Value, Label, Name string
+}
+
+// setOff is the three choices of quiet hours: the ranges of the file, the ranges of a
+// switched-off line, and the ranges of the site defaults.
+type setOff struct {
+	Off        []string
+	Default    []string
+	HasDefault bool
+}
+
+// setCount is the countdown of a restart: its minutes, its lock and its kick in one line.
+type setCount struct {
+	Text string
+	Ways string
+	Nums []setBlock
+}
+
+// setRow is one thing of a group: one setting, or the three numbers of a countdown.
+type setRow struct {
+	Block *setBlock
+	Count *setCount
+}
+
+// setGroup is one group of the part, with its heading.
+type setGroup struct {
+	Title string
+	Rows  []setRow
+}
+
+// settingsPart is the part "Restarts and updates" of a settings page.
+type settingsPart struct {
+	Zone        string
+	Groups      []setGroup
+	Acts        []setRow // behind the summary "More settings"
+	Open        bool     // a setting behind it has a value of its own, or a problem
+}
+
+// waysText says how a countdown reaches the players.
+func waysText(ways []string) string {
+	if len(ways) == 0 {
+		return ""
+	}
+	return "Players see the countdown in: " + strings.Join(ways, ", ") + "."
+}
+
+// timesOf is the part "Restarts and updates" of a page. ctl says whether the person may
+// change the times.
+func timesOf(view api.ConfigView, ctl bool) settingsPart {
+	byPath := make(map[string]api.ConfigSetting, len(view.Settings))
+	for _, s := range view.Settings {
+		byPath[s.Field.Path] = s
+	}
+	block := func(path string) *setBlock {
+		s, ok := byPath[path]
+		if !ok {
+			return nil // a dzo serve that does not know this setting: the page says nothing of it
+		}
+		b := blockOf(s, ctl)
+		return &b
+	}
+	count := func(text string, paths ...string) *setRow {
+		var nums []setBlock
+		for _, path := range paths {
+			if b := block(path); b != nil {
+				b.Label, b.Hint = "Countdown", ""
+				nums = append(nums, *b)
+			}
+		}
+		if len(nums) == 0 {
+			return nil
+		}
+		nums[1].Label, nums[2].Label = "Lock", "Kick"
+		return &setRow{Count: &setCount{Text: text, Ways: waysText(view.Ways), Nums: nums}}
+	}
+	one := func(path string) *setRow {
+		if b := block(path); b != nil {
+			return &setRow{Block: b}
+		}
+		return nil
+	}
+	rows := func(items ...*setRow) []setRow {
+		var out []setRow
+		for _, r := range items {
+			if r != nil {
+				out = append(out, *r)
+			}
+		}
+		return out
+	}
+
+	p := settingsPart{Zone: view.Zone}
+	p.Groups = []setGroup{
+		{Title: "Scheduled restarts", Rows: rows(
+			one("restarts.schedule"),
+			count("Every planned restart counts down to it, with the numbers of the countdown below.", "restarts.announce.minutes", "restarts.announce.lock", "restarts.announce.kick"),
+		)},
+		{Title: "Restarts for mod updates", Rows: rows(
+			one("updates.policy"),
+			one(quietHoursPath),
+			one("updates.min_restart_interval"),
+			count("Every restart for an update counts down to it, with these numbers.", "updates.restart_announce.minutes", "updates.restart_announce.lock", "updates.restart_announce.kick"),
+		)},
+	}
+	p.Acts = rows(
+		one("updates.window"),
+		one("updates.check_interval"),
+		one("updates.batch_delay"),
+		one("updates.max_delay"),
+		one("updates.restart_minute"),
+		one("updates.apply_with_scheduled_restart"),
+		one("restarts.announce.text"),
+		one("updates.restart_announce.text"),
+	)
+	for _, r := range p.Acts {
+		if r.Block.Own || r.Block.Problem != "" {
+			p.Open = true
+		}
+	}
+	return p
+}
+
+// blockOf is one setting as the page shows it: the value of the file, or the one that
+// counts, and where that value comes from.
+func blockOf(s api.ConfigSetting, ctl bool) setBlock {
+	text := settingTexts[s.Field.Path]
+	b := setBlock{Path: s.Field.Path, Label: text.Label, Text: text.Text, Hint: text.Hint,
+		Field: fieldWord(s.Field.Kind), Ctl: ctl, Use: "default", Own: len(s.Own) > 0}
+	switch s.Field.Kind {
+	case configedit.KindMinutes:
+		b.Max = maxCountdown
+	case configedit.KindMinute:
+		b.Max = 59
+	}
+	b.Placeholder = placeholderOf(s.Field, text.Hint)
+	b.ID, b.Describe = "s-"+s.Field.Path, "e-"+s.Field.Path
+	// The value of the default, which the field of a setting without an own value holds and
+	// which the button "Use the default" names.
+	def, _ := configedit.Texts(s.Field, s.Default)
+	if len(def) > 0 {
+		b.Default = strings.Join(def, ", ")
+	}
+	if b.Own {
+		b.Use = "own"
+		lines, problem := configedit.Texts(s.Field, s.Own)
+		b.Problem, b.Val = problem, valueWords(lines, "own value")
+		b.Lines, b.Line = linesOfField(s.Field, lines, text.Label)
+	} else {
+		b.Val = valueWords(def, sourceOf(s.DefaultFrom))
+		b.Lines, b.Line = linesOfField(s.Field, def, text.Label)
+	}
+	if b.Problem != "" {
+		b.Describe = "p-" + s.Field.Path + " e-" + s.Field.Path
+	}
+	if s.Field.Path == quietHoursPath {
+		b.Off = offOf(s, def)
+		b.Use = quietUseOf(s)
+	}
+	return b
+}
+
+// fieldWord is the control that a kind takes: a list of times, a number, a checkbox, a text,
+// or a policy of three choices.
+func fieldWord(k configedit.Kind) string {
+	switch k {
+	case configedit.KindTimes, configedit.KindRanges:
+		return "list"
+	case configedit.KindDuration:
+		return "duration"
+	case configedit.KindText:
+		return "text"
+	case configedit.KindMinutes, configedit.KindMinute:
+		return "number"
+	case configedit.KindBool:
+		return "bool"
+	case configedit.KindPolicy:
+		return "policy"
+	}
+	return ""
+}
+
+// placeholderOf is the example that the field of a setting shows: a time of the kind of a
+// list, so that a person sees how one is written, else the example of the setting.
+func placeholderOf(f configedit.Field, hint string) string {
+	switch f.Kind {
+	case configedit.KindTimes:
+		return "18:00"
+	case configedit.KindRanges:
+		return "18:00-24:00"
+	}
+	return hint
+}
+
+// sourceOf is where the value that counts comes from, after the value itself.
+func sourceOf(from string) string {
+	switch {
+	case from == "site":
+		return "from the site defaults"
+	case from == "dzo":
+		return "the default of dzo"
+	}
+	return "own value"
+}
+
+// valueWords is a value with where it comes from: "1h, the default of dzo", or "not set".
+func valueWords(lines []string, source string) string {
+	if len(lines) == 0 {
+		return "not set"
+	}
+	return strings.Join(lines, ", ") + ", " + source
+}
+
+// linesOfField is the value of a setting in the fields of the form: one field for a list
+// entry, and one for the other kinds.
+func linesOfField(f configedit.Field, lines []string, label string) ([]setLine, string) {
+	if f.Kind != configedit.KindTimes && f.Kind != configedit.KindRanges {
+		if len(lines) == 0 {
+			return nil, ""
+		}
+		return nil, lines[0]
+	}
+	out := make([]setLine, len(lines))
+	for i, v := range lines {
+		name := "Remove " + v
+		if v == "" {
+			name = "Remove the empty entry"
+		}
+		out[i] = setLine{Value: v, Label: fmt.Sprintf("%s, entry %d", label, i+1), Name: name}
+	}
+	return out, ""
+}
+
+// quietUseOf is the choice of quiet hours that the file shows: its own ranges, none, or the
+// ranges of the site defaults.
+func quietUseOf(s api.ConfigSetting) string {
+	if len(s.Own) > 0 {
+		if lines, _ := configedit.Texts(s.Field, s.Own); len(lines) > 0 {
+			return "own"
+		}
+		return "off" // an empty list of its own: no quiet hours
+	}
+	if lines, _ := configedit.Texts(s.Field, s.Default); len(lines) > 0 {
+		return "default"
+	}
+	return "off"
+}
+
+// offOf is what the three choices of quiet hours need: the ranges of a switched-off line,
+// and those of the site defaults.
+func offOf(s api.ConfigSetting, def []string) *setOff {
+	off, _ := configedit.Texts(s.Field, s.Off)
+	out := &setOff{Off: off, Default: def, HasDefault: len(def) > 0}
+	return out
+}
+
+// ---- the settings of the form ----
+
+// isSettingEdit says whether an edit changes a setting instead of a mod list.
+func isSettingEdit(e configedit.Edit) bool {
+	switch e.Action {
+	case configedit.Set, configedit.Reset, configedit.QuietOff, configedit.QuietOn:
+		return true
+	}
+	return false
+}
+
+// fileWord is what a change of this kind is in, for a sentence: a list or a file.
+func fileWord(e configedit.Edit) string {
+	if isSettingEdit(e) {
+		return "file"
+	}
+	return "list"
+}
+
+// formFieldError is a fault of the form at one setting: the page shows it at that field, and
+// the review names it.
+type formFieldError struct {
+	Path string
+	Text string
+}
+
+func (e *formFieldError) Error() string { return e.Text }
+
+// settingError is a fault of the form at the field of a setting.
+func settingError(path, text string) error { return &formFieldError{Path: path, Text: text} }
+
+// settingEdits reads the settings of the form of a page, in the order of the fields: a
+// setting that the page did not touch gives no edit. A field that the page did not render is
+// no field of a page, and a value that its kind does not take is a fault at its field.
+func settingEdits(form url.Values, v api.ConfigView, instance string) ([]configedit.Edit, error) {
+	fields := make(map[string]configedit.Field, len(configedit.Fields()))
+	for _, f := range configedit.Fields() {
+		fields[f.Path] = f
+	}
+	for name := range form {
+		path, ok := strings.CutPrefix(name, "use.")
+		if !ok {
+			path, ok = strings.CutPrefix(name, "set.")
+		}
+		if !ok {
+			continue
+		}
+		if _, known := fields[path]; !known {
+			return nil, settingError(path, fmt.Sprintf("the page has no setting %s", path))
+		}
+	}
+	was := make(map[string]api.ConfigSetting, len(v.Settings))
+	for _, s := range v.Settings {
+		was[s.Field.Path] = s
+	}
+	var out []configedit.Edit
+	for _, f := range configedit.Fields() {
+		s, ok := was[f.Path]
+		if !ok {
+			continue // this page does not show it: there is nothing to compare against
+		}
+		e, err := editOfSetting(form, f, s, instance)
+		if err != nil {
+			return nil, err
+		}
+		if e != nil {
+			out = append(out, *e)
+		}
+	}
+	return out, nil
+}
+
+// editOfSetting is the edit that the form of a page asks for at one setting, nil when it
+// asks for none.
+func editOfSetting(form url.Values, f configedit.Field, s api.ConfigSetting, instance string) (*configedit.Edit, error) {
+	use := form.Get("use." + f.Path)
+	switch use {
+	case "":
+		return nil, nil // the page does not carry this setting
+	case "default":
+		if len(s.Own) == 0 {
+			return nil, nil
+		}
+		return &configedit.Edit{Instance: instance, Action: configedit.Reset, Setting: f.Path}, nil
+	case "own", "off":
+	default:
+		return nil, settingError(f.Path, fmt.Sprintf("%q is no way for this setting", use))
+	}
+	texts := form["set."+f.Path]
+	value, err := configedit.FromTexts(f, texts)
+	if err != nil {
+		// A value that the file holds and that its kind does not take goes away as it came in.
+		if lines, problem := configedit.Texts(f, s.Own); problem != "" && slices.Equal(lines, texts) {
+			return nil, nil
+		}
+		return nil, settingError(f.Path, err.Error())
+	}
+	empty, err := isEmptyValue(f, value)
+	if err != nil {
+		return nil, settingError(f.Path, err.Error())
+	}
+	if f.Path == quietHoursPath && (use == "off" || empty) {
+		// "No quiet hours" and a list that a person emptied are the same thing.
+		return quietOffOf(f, s, instance), nil
+	}
+	if use == "off" {
+		return nil, settingError(f.Path, "a setting that is no list cannot be off")
+	}
+	if f.Path == quietHoursPath && len(s.Own) == 0 && configedit.SameValue(f, value, s.Off) {
+		// The ranges of the switched-off line come back in, as they were.
+		return &configedit.Edit{Instance: instance, Action: configedit.QuietOn, Setting: f.Path}, nil
+	}
+	if configedit.SameValue(f, value, s.Own) {
+		return nil, nil // the value of the file, in another form
+	}
+	return &configedit.Edit{Instance: instance, Action: configedit.Set, Setting: f.Path, Value: value}, nil
+}
+
+// quietOffOf is the edit of "no quiet hours": the line goes off, or a server says that it has
+// none against the defaults of the site.
+func quietOffOf(f configedit.Field, s api.ConfigSetting, instance string) *configedit.Edit {
+	if len(s.Own) > 0 {
+		if lines, _ := configedit.Texts(f, s.Own); len(lines) > 0 {
+			return &configedit.Edit{Instance: instance, Action: configedit.QuietOff, Setting: f.Path}
+		}
+		return nil // the file says no quiet hours already
+	}
+	if lines, _ := configedit.Texts(f, s.Default); len(lines) > 0 {
+		// Without a list of its own, the defaults of the site would count.
+		return &configedit.Edit{Instance: instance, Action: configedit.Set, Setting: f.Path, Value: json.RawMessage("[]")}
+	}
+	return nil
+}
+
+// isEmptyValue says whether a value of a list has no entry.
+func isEmptyValue(f configedit.Field, value json.RawMessage) (bool, error) {
+	if f.Kind != configedit.KindTimes && f.Kind != configedit.KindRanges {
+		return false, nil
+	}
+	var ls []string
+	if err := json.Unmarshal(value, &ls); err != nil {
+		return false, errors.New("a list of times cannot be read")
+	}
+	return len(ls) == 0, nil
 }

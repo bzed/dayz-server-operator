@@ -755,6 +755,7 @@ The page of a server
      "editable": false,
      "why": ["the checkout of the servers has changed files: instances/alpha/instance.yaml; commit them with ..."],
      "blocked": "dirty",
+     "zone": "Europe/Berlin (CET)",
      "mods": [{"mod": "3808737783", "id": 3808737783, "on": true, "n": 0, "name": "HASHIMA AGG Halloween"},
               {"mod": "dzo-admin", "id": 0, "server": true, "on": true, "n": 0, "name": "dzo-admin"}],
      "mods_why": "",
@@ -784,6 +785,10 @@ The page of a server
        of the servers), ``unreachable`` (the remote did not answer), ``dirty`` (the checkout has changed files),
        ``ahead`` (the checkout has commits that the branch does not have), ``split`` (the two have parted). The
        field is left out when nothing stands in the way
+   * - ``zone``
+     - the time zone of the host of ``dzo serve``, as a person reads it: the name of the zone with its abbreviation
+       now, for example ``Europe/Berlin (CET)``, else only the abbreviation, for example ``CET``. Left out when the
+       host has no name for it
    * - ``mods``
      - every entry of the mods list of the file, switched on and off, in the order of the file: ``mod`` is the
        workshop id or the name of a local mod, ``id`` is ``0`` for a local mod, ``n`` says which entry of the same
@@ -796,7 +801,9 @@ The page of a server
    * - ``settings``
      - one entry per setting: ``own`` is the value of the file, ``off`` the value of a switched-off line of it, and
        ``default`` the value that counts when the file says nothing, from ``site`` (the defaults of ``site.yaml``)
-       or ``dzo`` (what the code uses). The field is left out when there is none
+       or ``dzo`` (what the code uses). The field is left out when there is none. A value that the kind of its
+       setting cannot read comes as the text of the file, in quotes, so that a caller can show it and leave it as it
+       is: do not take it for a value of that kind
    * - ``ways``
      - how the two restart countdowns reach the players: shown, not edited
    * - ``locals``

@@ -17,6 +17,7 @@ import (
 	"github.com/chromedp/chromedp/kb"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"os/exec"
 
 	"github.com/bzed/dayz-server-operator/internal/api"
 )
@@ -383,4 +384,181 @@ func TestE2ESettingsOnAPhone(t *testing.T) {
 	b.click(t, ".mods .mod:nth-child(1) .rm")
 	require.Eventually(t, func() bool { return !b.barHidden() }, 10*time.Second, 20*time.Millisecond, "the bar is there on a phone too")
 	require.Equal(t, 0, b.scrollX(), "the bar does not widen the page")
+}
+
+// quietSite is the site of a save whose server has quiet hours: the page switches them off and on
+// again, and the file has to come back as it was.
+func quietSite() map[string]string {
+	files := make(map[string]string, len(saveSite))
+	for name, content := range saveSite {
+		files[name] = content
+	}
+	files["instances/alpha/instance.yaml"] = strings.Replace(files["instances/alpha/instance.yaml"],
+		"network: host\n", "network: host\nupdates:\n  quiet_hours: [\"18:00-24:00\"]\n", 1)
+	return files
+}
+
+// file is one file of the branch that the save pushed to.
+func (s *saves) file(t *testing.T, path string) string {
+	t.Helper()
+	return s.remote.git(t, s.remote.bare, "show", "main:"+path)
+}
+
+// read is file for a condition that runs again and again: it does not fail the test itself.
+func (s *saves) read(t *testing.T, path string) func() (string, bool) {
+	return func() (string, bool) {
+		cmd := exec.CommandContext(t.Context(), "git", "show", "main:"+path)
+		cmd.Dir, cmd.Env = s.remote.bare, s.remote.env
+		out, err := cmd.Output()
+		return string(out), err == nil
+	}
+}
+
+// radioOf clicks the radio of the quiet hours with this value.
+func (b *browser) radioOf(t *testing.T, value string) {
+	t.Helper()
+	b.run(t, chromedp.Focus(`input[type=radio][name="use.updates.quiet_hours"][value="`+value+`"]`, chromedp.ByQuery))
+	b.key(t, " ")
+}
+
+// "No quiet hours" and "the ranges of the site defaults" are two choices, and switching the line off
+// and on again gives the file back as it was.
+func TestE2ESettingsSwitchesQuietHoursOffAndOn(t *testing.T) {
+	t.Parallel()
+	s := newSavesAt(t, quietSite())
+	b := s.settingsReady(t, alpha+"/settings")
+	before := s.file(t, "instances/alpha/instance.yaml")
+	require.Contains(t, before, `quiet_hours: ["18:00-24:00"]`)
+
+	// A file with quiet hours of its own: the page says so, and offers no way back to the defaults.
+	b.shows(t, `[data-path="updates.quiet_hours"] .setval`, "18:00-24:00, own value", "the value of the file")
+	assert.Equal(t, 0, b.count(`[data-path="updates.quiet_hours"] input[value="default"]`),
+		"nothing above a server for a setting that has no default of dzo or of the site")
+
+	s.saver.steps.let() // a save of the times downloads nothing
+	b.radioOf(t, "off")
+	require.Eventually(t, func() bool { return !b.barHidden() }, 10*time.Second, 20*time.Millisecond, "a change waits")
+	assert.Equal(t, "1 change, not saved", b.textOf(".setcount"))
+
+	// The review says which line goes, and the save writes it.
+	s.review(t, b)
+	b.shows(t, "#review", "#quiet_hours", "the line that goes off")
+	b.run(t, chromedp.Focus(`#review textarea[name=message]`, chromedp.ByQuery))
+	b.key(t, "No updates at night")
+	b.key(t, kb.Tab)
+	b.focusOn(t, `#review:modal button[type=submit]`, "the focus goes on to Save")
+	b.key(t, kb.Enter)
+	b.shows(t, "#savestate", "and the servers have it", "what came of the save")
+	off := s.read(t, "instances/alpha/instance.yaml")
+	require.Eventually(t, func() bool {
+		text, ok := off()
+		return ok && strings.Contains(text, `  #quiet_hours: ["18:00-24:00"]`)
+	}, 20*time.Second, 100*time.Millisecond, "the line of the file is switched off, not gone")
+
+	// The page of that file offers the ranges back, and takes them in again.
+	b.run(t, chromedp.Navigate(s.env.url(alpha+"/settings")))
+	require.Eventually(t, func() bool {
+		return b.truth(`document.readyState === 'complete' && !!document.querySelector('.setform.live')`)
+	}, 20*time.Second, 50*time.Millisecond, "the script has the form")
+	b.shows(t, ".setswitched", "Switched off: 18:00-24:00", "the line that is off")
+	assert.Equal(t, 0, b.count(`[data-path="updates.quiet_hours"][data-use="own"]`), "the file has no ranges of its own")
+
+	s.saver.steps.let()
+	b.click(t, ".setswitched .setswitchon")
+	require.Eventually(t, func() bool { return !b.barHidden() }, 10*time.Second, 20*time.Millisecond, "a change waits")
+	assert.Equal(t, "18:00-24:00", b.valueOf(`[data-path="updates.quiet_hours"] input[name="set.updates.quiet_hours"]`),
+		"the ranges come back into the field")
+
+	s.review(t, b)
+	b.shows(t, "#review", "quiet hours on", "the change that the review says")
+	b.run(t, chromedp.Focus(`#review textarea[name=message]`, chromedp.ByQuery))
+	b.key(t, "Updates at night again")
+	b.key(t, kb.Tab)
+	b.focusOn(t, `#review:modal button[type=submit]`, "the focus goes on to Save")
+	b.key(t, kb.Enter)
+	now := s.read(t, "instances/alpha/instance.yaml")
+	require.Eventually(t, func() bool {
+		text, ok := now()
+		return ok && text == before
+	}, 20*time.Second, 100*time.Millisecond, "the file is as it was")
+}
+
+// A time that dzo cannot read is a fault at its field: the review says it, and the page marks the field,
+// so that the person finds it after the dialog.
+func TestE2ESettingsABadTimeAtItsField(t *testing.T) {
+	t.Parallel()
+	s := newSavesAt(t, quietSite())
+	b := s.settingsReady(t, alpha+"/settings")
+
+	b.click(t, `[data-path="restarts.schedule"] .setchange`)
+	require.Eventually(t, func() bool {
+		return b.count(`[data-path="restarts.schedule"] input[name="set.restarts.schedule"]`) == 1
+	},
+		10*time.Second, 20*time.Millisecond, "the field of the schedule is there")
+	b.run(t, chromedp.SendKeys(`[data-path="restarts.schedule"] input[name="set.restarts.schedule"]`, "26:00", chromedp.ByQuery))
+	require.Eventually(t, func() bool { return !b.barHidden() }, 10*time.Second, 20*time.Millisecond, "a change waits")
+
+	s.review(t, b)
+	b.shows(t, "#review", "26:00", "the time that the review refuses")
+	b.shows(t, "#review", "The change cannot be saved", "the title of the dialog")
+	assert.Equal(t, 0, b.count("#review button[type=submit]"), "a fault of the form offers no Save")
+
+	// The dialog closes, and the focus is at the field that the fault is about.
+	b.key(t, kb.Escape)
+	b.focusOn(t, `[data-path="restarts.schedule"] input[name="set.restarts.schedule"]`, "the focus is at the field")
+	assert.Equal(t, "true", b.attr(`[data-path="restarts.schedule"] input[name="set.restarts.schedule"]`, "aria-invalid"))
+	require.True(t, b.truth(`!document.querySelector('[data-path="restarts.schedule"] .seterr').hidden`),
+		"the fault stands under the field")
+	assert.False(t, b.barHidden(), "the change stays on the page")
+}
+
+// A list of times is written by keyboard alone: Change, type, one more, type, and take one away again.
+func TestE2ESettingsWritesATimeByKeyboard(t *testing.T) {
+	t.Parallel()
+	s := newSavesAt(t, quietSite())
+	b := s.settingsReady(t, alpha+"/settings")
+	const block = `[data-path="restarts.schedule"]`
+
+	b.run(t, chromedp.Focus(block+" .setchange", chromedp.ByQuery))
+	b.key(t, kb.Enter)
+	b.focusOn(t, block+" input[name=\"set.restarts.schedule\"]", "the field of the new value has the focus")
+	b.key(t, "03:00")
+
+	b.run(t, chromedp.Focus(block+" .setadd", chromedp.ByQuery))
+	b.key(t, kb.Enter)
+	b.focusOn(t, block+" .setone:nth-child(2) input", "the second field has the focus")
+	b.key(t, "06:00")
+	assert.Equal(t, 2, b.count(block+" .setone"), "two entries")
+
+	// The bin takes one away, and the focus goes to the entry that follows it.
+	b.run(t, chromedp.Focus(block+" .setone:nth-child(1) .setrm", chromedp.ByQuery))
+	b.key(t, kb.Enter)
+	b.focusOn(t, block+" input[name=\"set.restarts.schedule\"]", "the entry that is left has the focus")
+	assert.Equal(t, "06:00", b.valueOf(block+" input[name=\"set.restarts.schedule\"]"))
+	assert.Equal(t, 1, b.count(block+" .setone"), "one entry is left")
+	assert.Equal(t, "1 change, not saved", b.textOf(".setcount"))
+}
+
+// At 375 px a setting keeps its label above the value, and nothing scrolls sideways.
+func TestE2ESettingsTimesOnAPhone(t *testing.T) {
+	t.Parallel()
+	s := newSavesAt(t, quietSite())
+	b := s.settingsReady(t, alpha+"/settings")
+	b.run(t, chromedp.EmulateViewport(375, 800))
+	require.Eventually(t, func() bool { return b.truth(`window.innerWidth === 375`) }, 10*time.Second, 20*time.Millisecond)
+	b.run(t, chromedp.Evaluate(`document.querySelector('[data-path="updates.quiet_hours"]').scrollIntoView({block: 'center'})`, nil))
+	require.Equal(t, 0, b.scrollX(), "nothing scrolls sideways")
+	require.True(t, b.truth(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`),
+		"the page is as wide as the window")
+	require.Eventually(t, func() bool {
+		return b.truth(`(function(){
+			var block = document.querySelector('[data-path="updates.quiet_hours"]'),
+				label = block.querySelector('.setlabel').getBoundingClientRect(),
+				body = block.querySelector('.setbody').getBoundingClientRect();
+			return body.top >= label.bottom - 1;
+		})()`)
+	}, 10*time.Second, 20*time.Millisecond, "the label stands above the value")
+	b.click(t, `[data-path="updates.quiet_hours"] input[value="off"]`)
+	require.Eventually(t, func() bool { return !b.barHidden() }, 10*time.Second, 20*time.Millisecond, "the bar is there")
+	require.Equal(t, 0, b.scrollX(), "the field of the ranges does not widen the page")
 }

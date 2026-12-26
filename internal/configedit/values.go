@@ -13,8 +13,22 @@ import (
 )
 
 // Values is what a file says about the settings: Own for every setting that it
-// holds, and Off for the commented-out quiet hours that it keeps.
+// holds, and Off for the commented-out quiet hours that it keeps. A value that its
+// kind cannot hold is an error, because an edit of the file has to keep what the
+// file says.
 func Values(file []byte, instance bool) (map[string]Value, error) {
+	return settings(file, instance, false)
+}
+
+// Settings is Values for a page: a value that its kind cannot hold is the text that
+// the file says, so that the page shows it as it is instead of refusing the file.
+func Settings(file []byte, instance bool) (map[string]Value, error) {
+	return settings(file, instance, true)
+}
+
+// settings is Values and Settings: lenient reports a value that its kind cannot hold
+// as the text of the file instead of refusing it.
+func settings(file []byte, instance, lenient bool) (map[string]Value, error) {
 	d, err := parseDoc(file)
 	if err != nil {
 		return nil, err
@@ -25,7 +39,7 @@ func Values(file []byte, instance bool) (map[string]Value, error) {
 		if !ok {
 			continue
 		}
-		raw, err := nodeJSON(f, s.value)
+		raw, err := valueJSON(f, s.value, lenient)
 		if err != nil {
 			return nil, err
 		}
@@ -43,6 +57,16 @@ func Values(file []byte, instance bool) (map[string]Value, error) {
 		out[quietHours] = v
 	}
 	return out, nil
+}
+
+// valueJSON is nodeJSON, with the text of the file for a value that its kind cannot
+// hold when the page is lenient about it.
+func valueJSON(f Field, n *yaml.Node, lenient bool) (json.RawMessage, error) {
+	raw, err := nodeJSON(f, n)
+	if err == nil || !lenient || n.Kind != yaml.ScalarNode || n.Tag == "!!null" {
+		return raw, err
+	}
+	return json.Marshal(n.Value)
 }
 
 // nodeJSON is the value of a node as Values reports the field, nil for a key that

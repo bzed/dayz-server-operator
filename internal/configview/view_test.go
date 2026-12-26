@@ -176,6 +176,14 @@ func (h *harness) view(name string) api.ConfigView {
 	return v
 }
 
+// defaults is the settings page of the site defaults.
+func (h *harness) defaults() api.ConfigView {
+	h.t.Helper()
+	v, err := h.views.Defaults(h.t.Context())
+	require.NoError(h.t, err, "Defaults")
+	return v
+}
+
 // setting is one setting of a page.
 func setting(t *testing.T, v api.ConfigView, path string) api.ConfigSetting {
 	t.Helper()
@@ -822,4 +830,38 @@ func TestSteamFailureOfACallerThatWentAway(t *testing.T) {
 	require.NoError(t, err, "the caller after it asks again")
 	assert.Equal(t, "More DayZ", got[1].Title)
 	assert.Equal(t, 2, calls)
+}
+
+// The page names the time zone of the host, because every time of a setting counts in it.
+func TestTheZoneOfTheHost(t *testing.T) {
+	h := newHarness(t, defaultSite)
+	h.views.Zone = func() string { return "Europe/Berlin (CET)" }
+	assert.Equal(t, "Europe/Berlin (CET)", h.view("alpha").Zone)
+	assert.Equal(t, "Europe/Berlin (CET)", h.defaults().Zone, "the page of the site defaults names it too")
+
+	// A zone with a name that a person knows says both: its name and its abbreviation.
+	berlin, err := time.LoadLocation("Europe/Berlin")
+	require.NoError(t, err, "the test needs the zoneinfo of Europe/Berlin")
+	assert.Equal(t, "Europe/Berlin (CET)", zoneName(berlin, time.Date(2026, 1, 12, 10, 0, 0, 0, berlin)))
+	assert.Equal(t, "Europe/Berlin (CEST)", zoneName(berlin, time.Date(2026, 7, 12, 10, 0, 0, 0, berlin)))
+	// A zone without one is its abbreviation.
+	assert.Equal(t, "CET", zoneName(time.FixedZone("CET", 3600), time.Date(2026, 1, 12, 10, 0, 0, 0, time.UTC)))
+}
+
+// A value that its kind cannot hold is no reason to refuse the whole file: the page shows
+// it as the file says it, and the settings beside it are what they are.
+func TestAValueThatNoKindCanRead(t *testing.T) {
+	files := map[string]string{}
+	for name, content := range defaultSite {
+		files[name] = content
+	}
+	files["instances/alpha/instance.yaml"] = strings.Replace(files["instances/alpha/instance.yaml"],
+		"  policy: notify\n", "  policy: notify\n  check_interval: banana\n  max_delay: 2h\n", 1)
+	h := newHarness(t, files)
+
+	v := h.view("alpha")
+	assert.Equal(t, `"banana"`, string(setting(t, v, "updates.check_interval").Own))
+	assert.Equal(t, `"2h"`, string(setting(t, v, "updates.max_delay").Own), "the settings beside it are read")
+	assert.NotContains(t, strings.Join(v.Why, " "), "check_interval", "the page is not refused over it")
+	assert.Equal(t, `"notify"`, string(setting(t, v, "updates.policy").Own))
 }
