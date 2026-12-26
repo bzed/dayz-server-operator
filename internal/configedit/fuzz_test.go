@@ -133,15 +133,29 @@ func fuzzEdit(r *rand.Rand, es []Entry) Edit {
 // so that a bug in the package cannot decide what the package has to write.
 func modelEditPlain(es []Entry, e Edit) ([]Entry, error) {
 	out := slices.Clone(es)
-	i := -1
-	switch e.Action {
-	case ModAdd:
-		i = 0
-		for k := range out {
-			if out[k].On {
-				i = k + 1
+	if e.Action == ModAdd {
+		ref, err := addRefPlain(e)
+		if err != nil {
+			return nil, err
+		}
+		// A mod that is on in an entry may not come to the list again.
+		for _, en := range out {
+			if en.On && en.Ref.Key() == ref.Key() {
+				return nil, errors.New("on twice")
 			}
 		}
+		at := 0
+		for k := range out {
+			if out[k].On {
+				at = k + 1
+			}
+		}
+		out = slices.Insert(out, at, Entry{Ref: ref, On: true, Note: notePlain(e.Title)})
+		renumberPlain(out)
+		return out, nil
+	}
+	i := -1
+	switch e.Action {
 	case ModRemove, ModOff, ModOn, ModMove:
 		if e.N < 0 || e.N >= len(out) {
 			return nil, errors.New("no such entry")
@@ -160,17 +174,19 @@ func modelEditPlain(es []Entry, e Edit) ([]Entry, error) {
 	}
 
 	switch e.Action {
-	case ModAdd:
-		ref, err := addRefPlain(e)
-		if err != nil {
-			return nil, err
-		}
-		out = slices.Insert(out, i, Entry{Ref: ref, On: true, Note: notePlain(e.Title)})
 	case ModRemove:
 		out = slices.Delete(out, i, i+1)
 	case ModOff, ModOn:
 		if out[i].On == (e.Action == ModOn) {
 			return nil, errors.New("wrong state")
+		}
+		// Switching an entry on may not make its mod on in two entries.
+		if e.Action == ModOn {
+			for k := range out {
+				if k != i && out[k].On && out[k].Ref.Key() == e.Mod {
+					return nil, errors.New("on twice")
+				}
+			}
 		}
 		out[i].On = e.Action == ModOn
 	case ModMove:
@@ -189,18 +205,21 @@ func addRefPlain(e Edit) (site.ModRef, error) {
 	if e.Mod == "" {
 		return site.ModRef{}, errors.New("no mod")
 	}
+	ref := site.ModRef{Server: e.Server}
 	if e.Local {
-		local := site.ModRef{Local: e.Mod, Server: true}
-		if local.Validate() != nil {
-			return site.ModRef{}, errors.New("bad local name")
+		ref.Local = e.Mod
+	} else {
+		id, err := strconv.ParseUint(e.Mod, 10, 64)
+		if err != nil || id == 0 {
+			return site.ModRef{}, errors.New("no workshop id")
 		}
-		return site.ModRef{Local: e.Mod, Server: e.Server}, nil
+		ref.ID = id
 	}
-	id, err := strconv.ParseUint(e.Mod, 10, 64)
-	if err != nil || id == 0 {
-		return site.ModRef{}, errors.New("no workshop id")
+	// site does not load a line that it refuses, so the package may not write one.
+	if ref.Validate() != nil {
+		return site.ModRef{}, errors.New("no entry that site reads")
 	}
-	return site.ModRef{ID: id, Server: e.Server}, nil
+	return ref, nil
 }
 
 // notePlain is the rule for the comment of an entry: one line, at most 80

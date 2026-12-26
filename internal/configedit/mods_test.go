@@ -255,10 +255,15 @@ func TestEditMods(t *testing.T) {
 		edits: []Edit{{Action: ModAdd, Mod: "dzo-admin", Local: true, Server: true, Title: "Admin"}},
 		want:  "mods:\n  - {id: 1}\n  - {local: dzo-admin, server: true}  # Admin\n",
 	}, {
-		name:  "add a local mod without server",
+		name:    "add a local mod without server",
+		in:      "mods:\n  - {id: 1}\n",
+		edits:   []Edit{{Action: ModAdd, Mod: "spawner", Local: true}},
+		wantErr: "must set server: true",
+	}, {
+		name:  "add a local mod with server",
 		in:    "mods:\n  - {id: 1}\n",
-		edits: []Edit{{Action: ModAdd, Mod: "spawner", Local: true}},
-		want:  "mods:\n  - {id: 1}\n  - {local: spawner}\n",
+		edits: []Edit{{Action: ModAdd, Mod: "spawner", Local: true, Server: true}},
+		want:  "mods:\n  - {id: 1}\n  - {local: spawner, server: true}\n",
 	}, {
 		name:  "add to an empty list in one line, which keeps its comment",
 		in:    "mods: []  # nothing yet\n",
@@ -269,6 +274,16 @@ func TestEditMods(t *testing.T) {
 		in:    "mods: [ ]\n",
 		edits: []Edit{{Action: ModAdd, Mod: "5"}},
 		want:  "mods:\n  - {id: 5}\n",
+	}, {
+		name:  "add keeps the one space of the key line in front of its comment",
+		in:    "mods: # my list\n",
+		edits: []Edit{{Action: ModAdd, Mod: "5"}},
+		want:  "mods: # my list\n  - {id: 5}\n",
+	}, {
+		name:  "the last entry removed put [] in front of the comment",
+		in:    "mods: # my list\n  - {id: 1}\n",
+		edits: []Edit{{Action: ModRemove, Mod: "1"}},
+		want:  "mods: [] # my list\n",
 	}, {
 		name:  "add to a bare key",
 		in:    "mods:  # nothing yet\n",
@@ -291,10 +306,10 @@ func TestEditMods(t *testing.T) {
 		wantErr:  "block scalar",
 		wantKind: "unsafe",
 	}, {
-		name:  "add to a file without a mods key but with site defaults",
+		name:  "add to a file with a defaults block, which stays as it is",
 		in:    "defaults:\n  updates:\n    auto: true\n",
 		edits: []Edit{{Action: ModAdd, Mod: "7"}},
-		want:  "defaults:\n  updates:\n    auto: true\n  mods:\n    - {id: 7}\n",
+		want:  "defaults:\n  updates:\n    auto: true\n\nmods:\n  - {id: 7}\n",
 	}, {
 		name:  "switch on into a list in one line makes the key bare",
 		in:    "mods: []  # nothing yet\n#  - {id: 9}  # Nine\n",
@@ -320,6 +335,21 @@ func TestEditMods(t *testing.T) {
 		in:    "mods:\n  - {id: 1}  # One\n",
 		edits: []Edit{{Action: ModRemove, Mod: "1"}},
 		want:  "mods: []\n",
+	}, {
+		name:    "switch on a mod that is on in another entry of the list",
+		in:      "mods:\n  - {id: 1}  # first\n#  - {id: 1}  # second\n",
+		edits:   []Edit{{Action: ModOn, Mod: "1", N: 1}},
+		wantErr: "in the list and on already",
+	}, {
+		name:    "add a mod that the list has on already",
+		in:      "mods:\n  - {id: 1}  # One\n",
+		edits:   []Edit{{Action: ModAdd, Mod: "1"}},
+		wantErr: "in the list and on already",
+	}, {
+		name:  "add a mod that is only there switched off",
+		in:    "mods:\n  - {id: 2}\n#  - {id: 1}  # One\n",
+		edits: []Edit{{Action: ModAdd, Mod: "1", Title: "again"}},
+		want:  "mods:\n  - {id: 2}\n  - {id: 1}  # again\n#  - {id: 1}  # One\n",
 	}, {
 		name:  "the same mod on and off: N picks the entry",
 		in:    "mods:\n  - {id: 1}  # first\n#  - {id: 1}  # second\n",

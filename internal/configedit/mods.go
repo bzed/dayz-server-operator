@@ -47,14 +47,13 @@ type parsed struct {
 	indent    int // its indentation
 	from, to  int // the lines below the key line that belong to the list: [from, to)
 	spans     []span
-	blockAt   int  // where a new mods block goes when the file has none, -1 at its end
-	blockInd  int  // the indentation of that block's key
+	blockInd  int  // the indentation of a new mods key, at the end of the file
 	blockOpen bool // the last value of the file is a block scalar
 }
 
-// Entries reads the mods list of an instance file, or of the defaults of a site
-// file: the entries that are on and the switched-off ones, in the order of the
-// file. N tells the entries of the same mod apart.
+// Entries reads the mods list of an instance file or of a site file: the entries
+// that are on and the switched-off ones, in the order of the file. N tells the
+// entries of the same mod apart.
 func Entries(file []byte) ([]Entry, error) {
 	p, err := parse(file)
 	if err != nil {
@@ -96,7 +95,7 @@ func parse(file []byte) (*parsed, error) {
 			return nil, unsafe("the file ends its document in the middle of the file")
 		}
 	}
-	p := &parsed{bom: bom, lines: lines, key: -1, blockAt: -1}
+	p := &parsed{bom: bom, lines: lines, key: -1}
 	p.from, p.to = len(lines), len(lines)
 
 	root, err := document(file)
@@ -121,14 +120,8 @@ func parse(file []byte) (*parsed, error) {
 		return nil, unsafe("the file has more than one " + strconv.Quote(dup) + " key")
 	}
 	key, value, n := mappingKey(root, "mods")
-	parent := root
-	dfltKey, defaults, _ := mappingKey(root, "defaults")
-	dkey, dvalue, dn := mappingKey(defaults, "mods")
-	if n+dn > 1 {
+	if n > 1 {
 		return nil, unsafe("the file has more than one mods key")
-	}
-	if dn == 1 {
-		key, value, parent = dkey, dvalue, defaults
 	}
 	if key != nil {
 		p.key = key.Line - 1
@@ -139,14 +132,8 @@ func parse(file []byte) (*parsed, error) {
 		// The list reaches to the next key of the same mapping, or to the end of
 		// the file: comment lines below the last entry belong to it.
 		p.from, p.to = p.key+1, len(lines)
-		if next := nextKey(parent, key); next >= 0 {
+		if next := nextKey(root, key); next >= 0 {
 			p.to = next
-		}
-	} else if dfltKey != nil {
-		// A new list belongs inside the defaults, at the end of that block.
-		p.blockAt, p.blockInd = lastLine(defaults), indentOf(lines[dfltKey.Line-1].text)+2
-		if len(defaults.Content) > 0 {
-			p.blockInd = indentOf(lines[defaults.Content[0].Line-1].text)
 		}
 	} else if len(root.Content) > 0 {
 		// At the end of the file, as a key beside the ones that it has.
@@ -551,14 +538,11 @@ func (p *parsed) add(ref site.ModRef, note string, at int) ([][]byte, error) {
 	return [][]byte{p.finish(ls)}, nil
 }
 
-// appendBlock puts a new mods block where the file makes room: inside the site
-// defaults, or at its end, with a blank line in front of it where the file takes
-// one.
+// appendBlock puts a new mods block at the end of the file, with a blank line in
+// front of it where the file takes one.
 func (p *parsed) appendBlock(ls []line, ref site.ModRef, note string) []line {
 	pos, indent := len(ls), p.blockInd
-	if p.blockAt >= 0 {
-		pos = p.blockAt
-	} else if pos > 0 && !blank(ls[pos-1].text) {
+	if pos > 0 && !blank(ls[pos-1].text) {
 		ls = slices.Insert(ls, pos, line{eol: p.eol()})
 		pos++
 	}
@@ -843,26 +827,40 @@ func cutEmptyFlow(s string) (string, bool) {
 	return s[j+1:], true
 }
 
-// keyLineText writes the mods key line bare or with an empty list in one line, and
-// keeps the comment at its end.
+// keyLineText gives the mods key line the empty list or takes it away, and changes
+// nothing else of the line: the comment and the spaces around it stay as the owner
+// wrote them.
 func keyLineText(text string, flow bool) string {
 	i := strings.IndexByte(text, ':')
 	if i < 0 {
 		return text
 	}
-	head, rest := text[:i+1], keyRest(text)
-	if after, ok := cutEmptyFlow(rest); ok {
-		rest = strings.TrimLeft(after, " ")
-	}
+	rest := keyRest(text)
+	_, has := cutEmptyFlow(rest)
 	switch {
-	case flow && rest == "":
-		return head + " []"
+	case flow && has:
+		return text
 	case flow:
-		return head + " []  " + rest
-	case rest == "":
-		return head
+		return text[:i+1] + " []" + text[i+1:]
+	case !has:
+		return text
 	}
-	return head + "  " + rest
+	// Take the [] away with one space behind it, and no other part of the line.
+	at := len(text) - len(rest)
+	end := at + strings.IndexByte(rest, ']') + 1
+	if end < len(text) && text[end] == ' ' {
+		end++
+	}
+	return strings.TrimRight(text[:at]+text[end:], " ")
+}
+
+// keyHead is the key of a key line with its colon, without the spaces before them.
+func keyHead(text string) string {
+	i := strings.IndexByte(text, ':')
+	if i < 0 {
+		return ""
+	}
+	return strings.TrimRight(text[:i+1], " ")
 }
 
 // flowEntry writes an entry as one line with the comment at its end.

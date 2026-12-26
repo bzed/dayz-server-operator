@@ -64,6 +64,9 @@ func TestCheck(t *testing.T) {
 		name: "the note of an entry changed",
 		next: strings.Replace(good, "# Community Framework", "# Community", 1),
 	}, {
+		name: "the key line with another space, without a list on it",
+		next: strings.Replace(good, "mods:", "mods: ", 1),
+	}, {
 		name: "the mods key renamed",
 		next: strings.Replace(good, "mods:", "modz:", 1),
 	}, {

@@ -122,6 +122,7 @@ func modelEdit(es []Entry, e Edit) ([]Entry, error) {
 	}
 	switch e.Action {
 	case ModAdd:
+		// The same ref that target checked, to write it.
 		ref, err := addRef(e)
 		if err != nil {
 			return nil, err
@@ -130,13 +131,6 @@ func modelEdit(es []Entry, e Edit) ([]Entry, error) {
 	case ModRemove:
 		out = slices.Delete(out, i, i+1)
 	case ModOff, ModOn:
-		if out[i].On == (e.Action == ModOn) {
-			state := "off"
-			if out[i].On {
-				state = "on"
-			}
-			return nil, fmt.Errorf("configedit: mod %s is %s already", e.Mod, state)
-		}
 		out[i].On = e.Action == ModOn
 	default: // mod_move, its place is checked by target
 		moved := out[i]
@@ -148,10 +142,20 @@ func modelEdit(es []Entry, e Edit) ([]Entry, error) {
 }
 
 // target is the index of the entry an edit names, or, for mod_add, the place the
-// new entry gets: behind the last entry that is on.
+// new entry gets: behind the last entry that is on. It refuses an edit that the
+// entries cannot take: a mod that would be on twice, one that is on or off already,
+// a place that is out of range, an entry that is not there.
 func target(es []Entry, e Edit) (int, error) {
 	switch e.Action {
 	case ModAdd:
+		// A mod that the list has on already would be loaded twice.
+		ref, err := addRef(e)
+		if err != nil {
+			return 0, err
+		}
+		if err := notOnTwice(es, ref.Key(), -1); err != nil {
+			return 0, err
+		}
 		at := 0
 		for k := range es {
 			if es[k].On {
@@ -170,13 +174,39 @@ func target(es []Entry, e Edit) (int, error) {
 		if i < 0 {
 			return 0, &GoneError{Mod: e.Mod}
 		}
-		if e.Action == ModMove && (e.To < 0 || e.To >= len(es)) {
-			return 0, fmt.Errorf("configedit: cannot move mod %s to %d, the list has %d entries",
-				e.Mod, e.To, len(es))
+		switch e.Action {
+		case ModOff:
+			if !es[i].On {
+				return 0, fmt.Errorf("configedit: mod %s is off already", e.Mod)
+			}
+		case ModOn:
+			if es[i].On {
+				return 0, fmt.Errorf("configedit: mod %s is on already", e.Mod)
+			}
+			if err := notOnTwice(es, e.Mod, i); err != nil {
+				return 0, err
+			}
+		case ModMove:
+			if e.To < 0 || e.To >= len(es) {
+				return 0, fmt.Errorf("configedit: cannot move mod %s to %d, the list has %d entries",
+					e.Mod, e.To, len(es))
+			}
 		}
 		return i, nil
 	}
 	return 0, fmt.Errorf("configedit: unknown action %q", e.Action)
+}
+
+// notOnTwice refuses an edit that would leave a mod on while the list has it on in
+// another entry: the same mod twice in -mod= is not what the owner means. except is
+// the entry that the edit changes, -1 for a new one.
+func notOnTwice(es []Entry, key string, except int) error {
+	for i, e := range es {
+		if i != except && e.On && e.Ref.Key() == key {
+			return fmt.Errorf("configedit: mod %s is in the list and on already", key)
+		}
+	}
+	return nil
 }
 
 // findEntry is the index of the entry of mod that N selects, -1 without one.
@@ -190,25 +220,25 @@ func findEntry(es []Entry, mod string, n int) int {
 }
 
 // addRef is the entry that mod_add writes: a workshop mod by id, or a local one.
+// site has the rule for what an entry may hold, and the site does not load a line
+// that it refuses, so the ref is checked here and never written as it is.
 func addRef(e Edit) (site.ModRef, error) {
 	if e.Mod == "" {
 		return site.ModRef{}, errors.New("configedit: add without a mod")
 	}
 	ref := site.ModRef{Server: e.Server}
 	if e.Local {
-		// site has the rule for a local name; a server mod passes it.
-		local := site.ModRef{Local: e.Mod, Server: true}
-		if local.Validate() != nil {
-			return site.ModRef{}, fmt.Errorf("configedit: %q is not the name of a local mod", e.Mod)
-		}
 		ref.Local = e.Mod
-		return ref, nil
+	} else {
+		id, err := strconv.ParseUint(e.Mod, 10, 64)
+		if err != nil || id == 0 {
+			return site.ModRef{}, fmt.Errorf("configedit: %q is not a workshop id", e.Mod)
+		}
+		ref.ID = id
 	}
-	id, err := strconv.ParseUint(e.Mod, 10, 64)
-	if err != nil || id == 0 {
-		return site.ModRef{}, fmt.Errorf("configedit: %q is not a workshop id", e.Mod)
+	if err := ref.Validate(); err != nil {
+		return site.ModRef{}, fmt.Errorf("configedit: %w", err)
 	}
-	ref.ID = id
 	return ref, nil
 }
 

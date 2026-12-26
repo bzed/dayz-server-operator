@@ -6,6 +6,7 @@ package configedit
 import (
 	"reflect"
 	"slices"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 
@@ -39,7 +40,22 @@ func check(old, next []byte, want []Entry) error {
 	if err := sameEntries(next, want); err != nil {
 		return err
 	}
-	return sameOtherLines(old, next)
+	return sameLines(old, next)
+}
+
+// sameKeyLine says whether two mods key lines differ at most by the empty list on
+// one of them: with the [] taken away the rest of the line is the same, spaces
+// aside. Without a [] on either of them the lines have to be the same.
+func sameKeyLine(a, b string) bool {
+	if a == b {
+		return true
+	}
+	ra, hasA := cutEmptyFlow(keyRest(a))
+	rb, hasB := cutEmptyFlow(keyRest(b))
+	if !hasA && !hasB || keyHead(a) != keyHead(b) {
+		return false
+	}
+	return strings.TrimSpace(ra) == strings.TrimSpace(rb)
 }
 
 // sameEntries reads a result back and requires the entries that the model has.
@@ -57,18 +73,23 @@ func sameEntries(next []byte, want []Entry) error {
 	return nil
 }
 
-// sameOtherLines requires every line that belongs to no entry to be the same, in
-// the same order, before and after the change.
-func sameOtherLines(old, next []byte) error {
-	oldLines, err := otherLines(old)
+// sameLines requires the mods key line and every line that belongs to no entry to
+// be what they were, in the same order. Only the empty list on the key line may come
+// or go; the rest of the line, the comment included, is the owner's.
+func sameLines(old, next []byte) error {
+	oldP, err := parse(old)
 	if err != nil {
 		return unsafe("the file cannot be read (" + err.Error() + ")")
 	}
-	newLines, err := otherLines(next)
+	newP, err := parse(next)
 	if err != nil {
 		return unsafe("the changed file cannot be read (" + err.Error() + ")")
 	}
-	oldLines, newLines = trimTrailingBlank(oldLines), trimTrailingBlank(newLines)
+	if oldP.key >= 0 && newP.key >= 0 &&
+		!sameKeyLine(oldP.lines[oldP.key].text, newP.lines[newP.key].text) {
+		return unsafe("the change would rewrite the mods line")
+	}
+	oldLines, newLines := trimTrailingBlank(otherLinesOf(oldP)), trimTrailingBlank(otherLinesOf(newP))
 	if len(oldLines) != len(newLines) {
 		return unsafe("the change would add or lose lines of the file")
 	}
@@ -113,6 +134,11 @@ func otherLines(file []byte) ([]line, error) {
 	if err != nil {
 		return nil, err
 	}
+	return otherLinesOf(p), nil
+}
+
+// otherLinesOf is otherLines for a file that is already parsed.
+func otherLinesOf(p *parsed) []line {
 	inEntry := make([]bool, len(p.lines))
 	for _, s := range p.spans {
 		for i := max(s.first, 0); i <= s.last && i < len(inEntry); i++ {
@@ -126,7 +152,7 @@ func otherLines(file []byte) ([]line, error) {
 		}
 		out = append(out, l)
 	}
-	return out, nil
+	return out
 }
 
 // trimTrailingBlank drops the blank lines at the end: a new mods block at the end
@@ -152,7 +178,8 @@ func decodeAny(file []byte) (any, error) {
 	return v, nil
 }
 
-// withoutMods is the parsed file with every mods list taken out.
+// withoutMods is the parsed file with the mods list at its top taken out. Every
+// other key, a nested one named mods included, stays and is compared as it is.
 func withoutMods(v any) any {
 	switch t := v.(type) {
 	case map[string]any:
@@ -161,7 +188,7 @@ func withoutMods(v any) any {
 			if k == "mods" {
 				continue
 			}
-			out[k] = withoutMods(val)
+			out[k] = val
 		}
 		return out
 	case map[any]any:
@@ -171,35 +198,23 @@ func withoutMods(v any) any {
 			if s, ok := k.(string); ok && s == "mods" {
 				continue
 			}
-			out[k] = withoutMods(val)
-		}
-		return out
-	case []any:
-		out := make([]any, len(t))
-		for i, val := range t {
-			out[i] = withoutMods(val)
+			out[k] = val
 		}
 		return out
 	}
 	return v
 }
 
-// refsOf is the mods list of a file, read as site reads it: a local name keeps the
-// characters it has, so it is not read through the generic values above.
+// refsOf is the mods list at the top of a file, read as site reads it: a local name
+// keeps the characters it has, so it is not read through the generic values above.
 func refsOf(file []byte) ([]site.ModRef, error) {
 	var doc struct {
-		Mods     []site.ModRef `yaml:"mods"`
-		Defaults struct {
-			Mods []site.ModRef `yaml:"mods"`
-		} `yaml:"defaults"`
+		Mods []site.ModRef `yaml:"mods"`
 	}
 	if err := yaml.Unmarshal(file, &doc); err != nil {
 		return nil, err
 	}
-	if doc.Mods != nil || doc.Defaults.Mods == nil {
-		return doc.Mods, nil
-	}
-	return doc.Defaults.Mods, nil
+	return doc.Mods, nil
 }
 
 // refsOn is the list of the entries that are on.
