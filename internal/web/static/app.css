@@ -759,7 +759,11 @@ html:has(.setbar:not([hidden])) { scroll-padding-bottom: 4.5rem; }
 /* No box behind the choices: they are part of the line, not a card of their own. */
 .setradio { border: 0; margin: 0; padding: 0; min-width: 0; background: none; }
 .setradio .check { min-height: 2.2rem; }
-.setradio .check + .setlist { margin: -.2rem 0 .3rem 1.6rem; }
+.setradio .check + .setctl { margin: 0 0 .3rem 1.6rem; }
+.setradio .check + .sethint { margin: -.3rem 0 .4rem 1.6rem; }
+/* The buttons stand below several choices, and at the foot of the three numbers. */
+.set[data-field=policy][data-open] .setline { flex-direction: column; align-items: flex-start; }
+.set[data-field=count][data-open] .setline { align-items: flex-end; }
 .setswitched { margin: 0 0 .4rem 1.6rem; display: flex; flex-wrap: wrap; align-items: center; gap: .3rem; max-width: 60ch; }
 .setswitched[hidden] { display: none; }
 .setswitched button { min-height: 2rem; padding: .1rem .45rem; font-size: .9rem; }
@@ -782,7 +786,7 @@ html:has(.setbar:not([hidden])) { scroll-padding-bottom: 4.5rem; }
   .set { grid-template-columns: minmax(0, 1fr); }
   .set .setlabel { margin-bottom: .15rem; }
   .setone input { width: 7.5rem; }
-  .setradio .check + .setlist, .setswitched { margin-left: 0; }
+  .setradio .check + .setctl, .setswitched { margin-left: 0; }
   .setbtns button, .setone button, .setadd, .setswitched button { min-height: 2.5rem; }
   .setnum input[type=number] { width: 5rem; }
 }

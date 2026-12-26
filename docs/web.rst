@@ -700,7 +700,7 @@ the buttons of the value on one line. The value says where it comes from:
 **Change** puts the field of the value in place of the value, and the text of the value goes away: the field says
 the same, and the text would be wrong as soon as somebody types. **Use the default (18:00)** takes the value of the
 server out again, so that the site defaults count, and the default of dzo when the site says nothing. It says which
-value comes back. A value that dzo reads as *not set*, such as ``0`` minutes or an empty message, is refused while
+value comes back, and **Change** then brings back what you had. A value that dzo reads as *not set*, such as ``0`` minutes or an empty message, is refused while
 the site defaults set that key: the site would win and the change would be lost. The review names the value of the
 site defaults; use that value, or one that is not 0.
 
@@ -727,7 +727,7 @@ changed in the meantime is a conflict (see :ref:`web-settings-conflict`).
 The quiet hours
 ~~~~~~~~~~~~~~~
 
-The quiet hours are one line with three choices, because "no quiet hours", the ranges of the server and the ranges of
+The quiet hours are one setting with up to three choices, because "no quiet hours", the ranges of the server and the ranges of
 the site defaults are three different things:
 
 * **No update restarts at these times**, with one field per range: this is the value of the server. A range is
@@ -735,13 +735,11 @@ the site defaults are three different things:
   start goes over midnight, and ``24:00`` is the end of the day. **Add a time** adds a field; the cross at a field
   takes it away.
 * **No quiet hours**: the server has none, also when the site defaults have some.
-* **As the site defaults: 20:00-23:00**: the ranges of the site defaults count. It says ``none`` when the site
-  defaults have no quiet hours, and the server then has none. The page of the site defaults itself has no such
-  choice: nothing is above it there.
+* **As the site defaults: 20:00-23:00**: the ranges of the site defaults count, and the server has no line of its
+  own. This choice is there only when the site defaults have quiet hours.
 
 A server with ranges of its own that chooses **No quiet hours** keeps them: the line says
 ``Switched off: 20:00-23:00`` with **Switch on again**, and that button brings the same ranges back, as they were.
-**Use the default** on a server with ranges of its own takes its line away, and the site defaults count again.
 
 .. _web-settings-defaults:
 

@@ -784,7 +784,12 @@ func TestSettingsShowsTheWayBackToTheSiteDefaults(t *testing.T) {
 	e := newEnv(t, api.RoleAdmin)
 	e.settings(&papers{view: timePage(map[string]string{"updates.quiet_hours": `["18:00-24:00"]`}, nil)})
 	_, body, _ := e.get("/b/main/i/alpha/settings")
-	assert.Contains(t, strip(body), "As the site defaults: none")
+	assert.NotContains(t, body, `value="default"> As the site defaults`, "the site defaults have none")
+
+	e.settings(&papers{view: timePage(map[string]string{"updates.quiet_hours": `["18:00-24:00"]`},
+		map[string]string{"updates.quiet_hours": `["20:00-23:00"]`})})
+	_, body, _ = e.get("/b/main/i/alpha/settings")
+	assert.Contains(t, strip(body), "As the site defaults: 20:00-23:00")
 	assert.Equal(t, `value="default"`, strings.TrimSpace(radioIn(body, "default")), "the choice is not the one of the page")
 }
 
@@ -1309,7 +1314,7 @@ func TestTheCountdownIsOneSetting(t *testing.T) {
 	assert.Equal(t, 1, strings.Count(block, `class="quiet setreset"`))
 	// The value is one sentence for a person, not three numbers.
 	assert.Contains(t, strip(block), "30 minutes, nobody can join from 10, players leave at 1, own value")
-	assert.Contains(t, strip(block), "Players are told this many minutes before the restart.")
+	assert.Contains(t, strip(block), "Players are told this many minutes before the restart. From Lock on nobody can join, and at Kick everybody has to leave.")
 	// Beside the numbers their own short names stand: the name of the line is above them.
 	for _, short := range []string{`>Countdown</span>`, `>Lock</span>`, `>Kick</span>`} {
 		assert.Contains(t, block, short, "the short name of a number")
@@ -1366,12 +1371,18 @@ func TestTheSentencesOfTheSettings(t *testing.T) {
 	// A restart has a countdown, and the sentence says so.
 	assert.Contains(t, text, "The server restarts at these times, and installs the mod updates that wait.")
 	// One sentence for the countdown of a restart and of an update.
-	assert.Equal(t, 2, strings.Count(text, "Players are told this many minutes before the restart."))
+	assert.Equal(t, 2, strings.Count(text, "Players are told this many minutes before the restart. From Lock on nobody can join, and at Kick everybody has to leave."))
 	// What notify and manual do, as the code does it.
 	assert.Contains(t, text, "dzo tells the people who watch the server, and installs the update at the next restart.")
 	assert.Contains(t, text, "dzo only records the update; the next restart installs it.")
 	// The minute of the restart counts only for a restart that dzo starts by itself.
 	assert.Contains(t, text, "It counts only with auto.")
+	// Yes and no are words for a person, true and false are not.
+	const box = "updates.apply_with_scheduled_restart"
+	e.settings(&papers{view: timePage(nil, map[string]string{box: `false`})})
+	_, body, _ = e.get("/b/main/i/alpha/settings")
+	assert.Contains(t, strip(wholeBlock(body, box)), "no, the default of dzo")
+	assert.Contains(t, body, "Use the default (no)")
 }
 
 // A fault of the form names the setting first, so that a person knows which line it is about.

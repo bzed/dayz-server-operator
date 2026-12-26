@@ -691,17 +691,17 @@ var settingTexts = map[string]settingText{
 	"restarts.announce.minutes": {
 		Label: "Countdown",
 		Where: "scheduled restarts",
-		Text:  "Players are told this many minutes before the restart.",
+		Text:  "Players are told this many minutes before the restart. From Lock on nobody can join, and at Kick everybody has to leave.",
 	},
 	"restarts.announce.lock": {
 		Label: "Lock",
 		Where: "scheduled restarts",
-		Text:  "Players are told this many minutes before the restart.",
+		Text:  "From this many minutes before the restart on, nobody can join.",
 	},
 	"restarts.announce.kick": {
 		Label: "Kick",
 		Where: "scheduled restarts",
-		Text:  "Players are told this many minutes before the restart.",
+		Text:  "At this many minutes before the restart, everybody has to leave.",
 	},
 	"restarts.announce.text": {
 		Label: "Message, scheduled restarts",
@@ -753,17 +753,17 @@ var settingTexts = map[string]settingText{
 	"updates.restart_announce.minutes": {
 		Label: "Countdown",
 		Where: "update restarts",
-		Text:  "Players are told this many minutes before the restart.",
+		Text:  "Players are told this many minutes before the restart. From Lock on nobody can join, and at Kick everybody has to leave.",
 	},
 	"updates.restart_announce.lock": {
 		Label: "Lock",
 		Where: "update restarts",
-		Text:  "Players are told this many minutes before the restart.",
+		Text:  "From this many minutes before the restart on, nobody can join.",
 	},
 	"updates.restart_announce.kick": {
 		Label: "Kick",
 		Where: "update restarts",
-		Text:  "Players are told this many minutes before the restart.",
+		Text:  "At this many minutes before the restart, everybody has to leave.",
 	},
 	"updates.restart_announce.text": {
 		Label: "Message, update restarts",
@@ -798,6 +798,7 @@ type setBlock struct {
 	Line                           string // the value of the one field
 	Lines                          []setLine
 	Val                            string // the value that counts, and where it comes from
+	Rest                           string // the same without a value of its own, for the way back to the default
 	Default                        string // the value of the default, for the way back to it
 	Max                            int    // the largest number of a number field
 	Placeholder                    string
@@ -883,6 +884,7 @@ func timesOf(view api.ConfigView, what map[string]api.ConfigSetting, ctl, site b
 			return setBlock{}, false
 		}
 		countdownFrom := ""
+		var rest []setNum // the same numbers without a value of the server
 		block := setBlock{Path: path, Field: "count", Ctl: ctl, Site: site,
 			Label: settingName(path), Text: settingTexts[path].Text, Where: settingTexts[path].Where,
 			ID: "s-" + path, LabelID: "l-" + path, Describe: "e-" + path}
@@ -893,9 +895,11 @@ func timesOf(view api.ConfigView, what map[string]api.ConfigSetting, ctl, site b
 			}
 			n := setNum{Path: p, Label: settingName(p), Short: settingTexts[p].Label,
 				ID: "s-" + p, Describe: "e-" + p, Max: maxCountdown}
-			n.WasUse, n.Was = wasUseOf(was), jsonOf(textsOf(was, was))
-			n.Use, n.Value = useOfSetting(is), firstOf(textsOf(is, is))
+			n.WasUse, n.Was = useOfSetting(was), jsonOf(textsOf(was))
+			n.Use, n.Value = useOfSetting(is), firstOf(textsOf(is))
 			block.Nums = append(block.Nums, n)
+			n.Use, n.Value = "default", firstOf(textsOf(api.ConfigSetting{Field: is.Field, Default: is.Default}))
+			rest = append(rest, n)
 			if countdownFrom == "" {
 				countdownFrom = is.DefaultFrom
 			}
@@ -915,6 +919,7 @@ func timesOf(view api.ConfigView, what map[string]api.ConfigSetting, ctl, site b
 			block.Use = "own"
 		}
 		block.Val = countdownWords(block.Nums, countdownSource(countdownFrom))
+		block.Rest = countdownWords(rest, countdownSource(countdownFrom))
 		return block, true
 	}
 	blocks := func(items ...func() (setBlock, bool)) []setBlock {
@@ -974,22 +979,23 @@ func blockOf(was, is api.ConfigSetting, ctl, site bool) setBlock {
 		b.Max = 59
 	}
 	b.Placeholder = placeholderOf(is.Field, text.Hint)
-	b.WasUse, b.Was = wasUseOf(was), jsonOf(textsOf(was, was))
+	b.WasUse, b.Was = useOfSetting(was), jsonOf(textsOf(was))
 	// The value that the page shows, and where it comes from.
 	def, _ := configedit.Texts(is.Field, is.Default)
 	if len(def) > 0 {
-		b.Default = strings.Join(def, ", ")
+		b.Default = wordsOfValue(is.Field, def)
 	}
+	b.Rest = valueWords(is.Field, def, sourceOf(is.DefaultFrom))
 	if len(is.Own) > 0 {
 		b.Use, b.Own = "own", true
 		lines, problem := configedit.Texts(is.Field, is.Own)
 		// The label of the line is right there: the sentence needs no path.
 		b.Problem = strings.TrimPrefix(problem, is.Field.Path+" ")
-		b.Val = valueWords(lines, "own value")
+		b.Val = valueWords(is.Field, lines, "own value")
 		b.Lines, b.Line = linesOfField(is.Field, lines, settingName(is.Field.Path))
 	} else {
 		b.Use = "default"
-		b.Val = valueWords(def, sourceOf(is.DefaultFrom))
+		b.Val = b.Rest
 		b.Lines, b.Line = linesOfField(is.Field, def, settingName(is.Field.Path))
 	}
 	if b.Problem != "" {
@@ -1002,8 +1008,8 @@ func blockOf(was, is api.ConfigSetting, ctl, site bool) setBlock {
 	return b
 }
 
-// wasUseOf is the way that the file said a setting when the page was made.
-func wasUseOf(s api.ConfigSetting) string {
+// useOfSetting is the way that a setting has its value: its own, the default, or no quiet hours.
+func useOfSetting(s api.ConfigSetting) string {
 	if s.Field.Path == quietHoursPath {
 		return quietUseOf(s)
 	}
@@ -1013,12 +1019,9 @@ func wasUseOf(s api.ConfigSetting) string {
 	return "default"
 }
 
-// useOfSetting is the way of a setting that the page shows.
-func useOfSetting(s api.ConfigSetting) string { return wasUseOf(s) }
-
 // textsOf is the value of a setting as the form of the page writes it: one entry per line of
 // a list, and one field for the other kinds.
-func textsOf(s, _ api.ConfigSetting) []string {
+func textsOf(s api.ConfigSetting) []string {
 	lines, _ := configedit.Texts(s.Field, s.Own)
 	if len(lines) == 0 {
 		lines, _ = configedit.Texts(s.Field, s.Default)
@@ -1129,11 +1132,25 @@ func sourceOf(from string) string {
 }
 
 // valueWords is a value with where it comes from: "1h, the default of dzo", or "not set".
-func valueWords(lines []string, source string) string {
+func valueWords(f configedit.Field, lines []string, source string) string {
 	if len(lines) == 0 {
 		return "not set"
 	}
-	return strings.Join(lines, ", ") + ", " + source
+	return wordsOfValue(f, lines) + ", " + source
+}
+
+// wordsOfValue is a value in the words of a person: a box is yes or no.
+func wordsOfValue(f configedit.Field, lines []string) string {
+	text := strings.Join(lines, ", ")
+	if f.Kind == configedit.KindBool {
+		switch text {
+		case "true":
+			return "yes"
+		case "false":
+			return "no"
+		}
+	}
+	return text
 }
 
 // linesOfField is the value of a setting in the fields of the form: one field for a list

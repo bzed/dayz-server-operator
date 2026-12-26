@@ -138,7 +138,7 @@
    and the buttons that go with them. Without the script the value is text, and nothing is a
    control. */}}
 {{define "setblock"}}{{$b := .}}{{if .Off}}{{template "setquiet" .}}{{else}}<div class="set" data-path="{{.Path}}" data-field="{{.Field}}" data-use="{{.Use}}"
-    data-was-use="{{.WasUse}}" data-was="{{.Was}}"{{if .Own}} data-open{{end}}>
+    data-was-use="{{.WasUse}}" data-was="{{.Was}}" data-rest="{{.Rest}}"{{if .Own}} data-open{{end}}>
   <span class="setlabel" id="{{.LabelID}}">{{.Label}}</span>
   <div class="setbody">
     {{if not .Nums}}<input type="hidden" name="use.{{.Path}}" value="{{.Use}}">{{end}}
@@ -170,11 +170,9 @@
         <span class="setctl">{{template "setlist" .}}</span>
         <label class="check"><input type="radio" name="use.{{.Path}}" value="off"{{if eq .Use "off"}} checked{{end}}> No quiet hours</label>
         {{with .Off.Off}}<p class="mute setswitched" data-off="{{json .}}"{{if ne $b.Use "off"}} hidden{{end}}>Switched off: {{join . ", "}} <button type="button" class="quiet setswitchon" aria-label="Switch the quiet hours on again">Switch on again</button></p>{{end}}
-        {{if not .Site}}<label class="check"><input type="radio" name="use.{{.Path}}" value="default"{{if eq .Use "default"}} checked{{end}}> As the site defaults: {{with .Off.Default}}{{join . ", "}}{{else}}none{{end}}</label>{{end}}
+        {{if and (not .Site) .Off.Default}}<label class="check"><input type="radio" name="use.{{.Path}}" value="default"{{if eq .Use "default"}} checked{{end}}> As the site defaults: {{join .Off.Default ", "}}</label>{{end}}
       </fieldset>{{end}}
-      {{if .Ctl}}<span class="setbtns"><button type="button" class="quiet setreset" aria-label="Use the default: {{.Label}}">Use the default{{with .Default}} ({{.}}){{end}}</button></span>{{end}}
     </div>
-    {{with .Hint}}<p class="sethint mute">For example {{.}}.</p>{{end}}
     {{with .Problem}}<p class="setprob" id="p-{{$b.Path}}">{{.}}. It stays as the file says it until somebody changes it.</p>{{end}}
     <p class="seterr" id="e-{{.Path}}" hidden></p>
   </div>

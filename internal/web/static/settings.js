@@ -679,11 +679,10 @@
     return Array.prototype.slice.call(unit.querySelectorAll('input[name="set.' + path + '"]'));
   }
 
-  // valuesOf is what those fields send: a box says true or nothing.
+  // valuesOf is what those fields say: a box says true or false, and of several choices the picked one counts.
   function valuesOf(unit) {
-    return fieldsOf(unit).map(function (i) {
-      if (i.type === 'checkbox') { return i.checked ? 'true' : ''; }
-      return i.value;
+    return fieldsOf(unit).filter(function (i) { return i.type !== 'radio' || i.checked; }).map(function (i) {
+      return i.type === 'checkbox' ? String(i.checked) : i.value;
     });
   }
 
@@ -805,9 +804,9 @@
   // focusField puts the focus where the person writes the value of a setting.
   function focusField(block) {
     var field = fieldsOf(units(block)[0])[0];
-    if (field && !field.closest('[hidden]')) { field.focus({preventScroll: true}); return; }
-    var then = block.querySelector('.setadd') || block.querySelector('.setchange') || block.querySelector('.setreset');
-    if (then) { then.focus({preventScroll: true}); }
+    var then = [field, block.querySelector('.setadd'), block.querySelector('.setchange'),
+      block.querySelector('input[type=radio]:checked')].filter(function (e) { return e && e.offsetParent; })[0];
+    if (then) { then.focus({preventScroll: false}); }
   }
 
   function labelOf(block) {
@@ -815,28 +814,28 @@
     return label ? label.textContent.trim() : '';
   }
 
-  // on is Change (true), and the way back to the default (false). A countdown keeps the way of
-  // each of its numbers: one that was the default stays the default until somebody types.
+  // on is Change (true), and the way back to the default (false). The fields keep what the person had: Change
+  // brings it back. A countdown keeps the way of each of its numbers, and a number that nobody typed stays the
+  // default. The text of the value says what counts without the fields.
   function on(block, own) {
+    var many = units(block).length > 1;
+    units(block).forEach(function (unit) {
+      if (own && many) { typed(unit); } else { setUse(unit, own ? 'own' : 'default'); }
+    });
     if (own) {
       var list = block.querySelector('.setlist');
-      if (block.getAttribute('data-field') === 'quiet') {
-        setUse(block, 'own');
-      } else if (units(block).length > 1) {
-        units(block).forEach(function (unit) { if (useOf(unit) === 'own') { setUse(unit, 'own'); } });
-      } else {
-        units(block).forEach(function (unit) { setUse(unit, 'own'); });
-        if (list && !fieldsOf(block).length) { entry(list, ''); }
-      }
+      if (list && !fieldsOf(block).length) { entry(list, ''); } // a list without an entry needs a field to write in
       open(block);
     } else {
-      units(block).forEach(function (unit) { setUse(unit, 'default'); });
+      units(block).forEach(unmarkUnit);
+      var val = block.querySelector('.setval');
+      if (val) { val.textContent = block.getAttribute('data-rest'); }
       close(block);
     }
     shown(block);
     countChanges();
     focusField(block);
-    say(own ? labelOf(block) + ' has a value of its own now' : labelOf(block) + ' follows the default again');
+    say(own ? labelOf(block) + ' can be changed now' : labelOf(block) + ' follows the default again');
   }
 
   // addTime is one more field of a list, with the focus in it.

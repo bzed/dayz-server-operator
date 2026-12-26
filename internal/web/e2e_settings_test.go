@@ -432,11 +432,10 @@ func TestE2ESettingsSwitchesQuietHoursOffAndOn(t *testing.T) {
 	before := s.file(t, "instances/alpha/instance.yaml")
 	require.Contains(t, before, `quiet_hours: ["18:00-24:00"]`)
 
-	// A file with quiet hours of its own: the page says so, and the way back to the defaults of
-	// the site is one of the choices, also when they are none.
+	// A file with quiet hours of its own: the page says so. The site defaults are a choice only
+	// when they have quiet hours: without them it would be "No quiet hours" twice.
 	b.shows(t, `[data-path="updates.quiet_hours"] .setval`, "18:00-24:00, own value", "the value of the file")
-	b.shows(t, `[data-path="updates.quiet_hours"]`, "As the site defaults: none", "the way back to the defaults")
-	assert.Equal(t, 1, b.count(`[data-path="updates.quiet_hours"] input[value="default"]`), "one choice for the defaults")
+	assert.Equal(t, 0, b.count(`[data-path="updates.quiet_hours"] input[value="default"]`), "no choice for no defaults")
 
 	s.saver.steps.let() // a save of the times downloads nothing
 	b.radioOf(t, "off")
@@ -715,14 +714,17 @@ func TestE2ESettingsHidesTheValueThatItShows(t *testing.T) {
 // the defaults of the site takes them away again, and the page says which choice that is.
 func TestE2ESettingsTakesTheQuietHoursBackToTheSiteDefaults(t *testing.T) {
 	t.Parallel()
-	s := newSavesAt(t, quietSite())
+	files := quietSite()
+	files["site.yaml"] += "defaults:\n  updates:\n    quiet_hours: [\"20:00-23:00\"]\n"
+	s := newSavesAt(t, files)
 	b := s.settingsReady(t, alpha+"/settings")
 	const block = `[data-path="updates.quiet_hours"]`
 
 	require.True(t, b.truth(`document.querySelector('`+block+`').hasAttribute('data-open')`),
 		"a value of its own shows its fields")
-	b.run(t, chromedp.Focus(block+" .setreset", chromedp.ByQuery))
-	b.key(t, kb.Enter)
+	b.shows(t, block, "As the site defaults: 20:00-23:00", "the choice names them")
+	assert.Equal(t, 0, b.count(block+" .setreset"), "the choice is the way back, and there is no second one")
+	b.radioOf(t, "default")
 	require.Eventually(t, func() bool {
 		return b.truth(`!document.querySelector('` + block + `').hasAttribute('data-open')`)
 	}, 10*time.Second, 20*time.Millisecond, "the ranges are away")
@@ -739,4 +741,87 @@ func TestE2ESettingsTakesTheQuietHoursBackToTheSiteDefaults(t *testing.T) {
 // shownAt is script that says whether the element of a setting is on the page and shown.
 func shownAt(block, sel string) string {
 	return `(function(){ var e = document.querySelector('` + block + ` ` + sel + `'); return !!(e && e.offsetParent); })()`
+}
+
+// The way back to the default says what counts then, and Change brings back what the person had. What the
+// fields show is what the form sends.
+func TestE2ESettingsTheWayBackSaysWhatCounts(t *testing.T) {
+	t.Parallel()
+	files := quietSite()
+	files["instances/alpha/instance.yaml"] = strings.Replace(files["instances/alpha/instance.yaml"],
+		"updates:\n", "updates:\n  check_interval: 4h\n", 1)
+	s := newSavesAt(t, files)
+	b := s.settingsReady(t, alpha+"/settings")
+
+	// One value: the text of the line is the default, not the value that the file still has.
+	const every = `[data-path="updates.check_interval"]`
+	b.run(t, chromedp.Focus(every+" .setreset", chromedp.ByQuery))
+	b.key(t, kb.Enter)
+	b.shows(t, every+" .setval", "1h, the default of dzo", "what counts without the value of the server")
+	b.focusOn(t, every+" .setchange", "the button that takes its place has the focus")
+	b.key(t, kb.Enter)
+	assert.Equal(t, "4h", b.valueOf(every+` input[type=text]`), "the value that the person had")
+	assert.True(t, b.barHidden(), "it is the value of the file again")
+
+	// A countdown: its numbers come back with their ways.
+	const count = `[data-path="restarts.announce.minutes"]`
+	const number = `input[name="set.restarts.announce.minutes"]`
+	b.run(t, chromedp.Focus(count+" .setchange", chromedp.ByQuery))
+	b.key(t, kb.Enter)
+	b.focusOn(t, number, "the first number")
+	b.key(t, kb.Backspace)
+	b.key(t, kb.Delete)
+	b.key(t, "30")
+	require.Equal(t, "30", b.valueOf(number))
+	b.run(t, chromedp.Focus(count+" .setreset", chromedp.ByQuery))
+	b.key(t, kb.Enter)
+	b.shows(t, count+" .setval", "none, the default of dzo", "what counts without the numbers")
+	assert.True(t, b.barHidden(), "nothing is changed")
+	b.run(t, chromedp.Focus(count+" .setchange", chromedp.ByQuery))
+	b.key(t, kb.Enter)
+	b.focusOn(t, number, "the first number")
+	assert.Equal(t, "30", b.valueOf(number), "the number that the person had")
+	assert.Equal(t, "own", b.valueOf(`input[name="use.restarts.announce.minutes"]`), "and it is what the form sends")
+	assert.Equal(t, "1 change, not saved", b.textOf(".setcount"))
+}
+
+// A server with a value of its own for every setting: the page that nobody touched has no change, whatever
+// the kind of the field is.
+func TestE2ESettingsAnUntouchedPageHasNoChange(t *testing.T) {
+	t.Parallel()
+	files := quietSite()
+	files["instances/alpha/instance.yaml"] = strings.Replace(files["instances/alpha/instance.yaml"], "updates:\n",
+		`restarts:
+  schedule: ["06:00", "Mon,Thu 16:00"]
+  announce: {minutes: 30, lock: 10, kick: 1, text: "Restart of the server"}
+updates:
+  policy: notify
+  window: ["01:00-05:00"]
+  min_restart_interval: 90m
+  check_interval: 2h
+  batch_delay: 20m
+  max_delay: 12h
+  restart_minute: 0
+  apply_with_scheduled_restart: false
+  restart_announce: {minutes: 20, lock: 5, kick: 1, text: "Mod update"}
+`, 1)
+	s := newSavesAt(t, files)
+	b := s.settingsReady(t, alpha+"/settings")
+	assert.True(t, b.barHidden(), "nobody touched the page, and it says %q", b.textOf(".setcount"))
+
+	// A choice of the update rule counts, and the way back to it counts no more.
+	pick := func(value string) {
+		b.run(t, chromedp.Evaluate(`document.querySelector('input[name="set.updates.policy"][value=`+value+`]').click()`, nil))
+	}
+	pick("auto")
+	assert.False(t, b.barHidden(), "another rule is a change")
+	pick("notify")
+	assert.True(t, b.barHidden(), "the rule of the file is none")
+
+	// So does a box.
+	const box = `[data-path="updates.apply_with_scheduled_restart"] input[type=checkbox]`
+	b.run(t, chromedp.Evaluate(`document.querySelector('`+box+`').click()`, nil))
+	assert.Equal(t, "1 change, not saved", b.textOf(".setcount"))
+	b.run(t, chromedp.Evaluate(`document.querySelector('`+box+`').click()`, nil))
+	assert.True(t, b.barHidden(), "the box is as the file says it")
 }
