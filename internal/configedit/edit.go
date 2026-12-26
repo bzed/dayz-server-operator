@@ -1,0 +1,232 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+// Package configedit changes the files of the site config repo line by line, so
+// that an edit from the web interface leaves a diff of the lines it changed: the
+// owner's layout, comments and blank lines stay as they are.
+package configedit
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode"
+
+	"github.com/bzed/dayz-server-operator/internal/site"
+)
+
+// Entry is a line (or several) of the mods list, switched on or off.
+type Entry struct {
+	Ref  site.ModRef
+	On   bool
+	N    int    // which of the entries with the same Ref.Key(), 0 is the first
+	Note string // the comment at its end, without "#", "" without one
+}
+
+// Action names what an edit does to a mod list.
+type Action string
+
+const (
+	ModAdd    Action = "mod_add"
+	ModRemove Action = "mod_remove"
+	ModOff    Action = "mod_off"
+	ModOn     Action = "mod_on"
+	ModMove   Action = "mod_move"
+)
+
+// maxNote is how many characters of a title the comment of an entry keeps.
+const maxNote = 80
+
+// Edit is one change. The edits of a file count one after the other: N and To mean
+// the file with those before.
+type Edit struct {
+	Instance string `json:"instance,omitempty"` // "" for the site defaults
+	Action   Action `json:"action"`
+	Mod      string `json:"mod,omitempty"` // site.ModRef.Key()
+	N        int    `json:"n,omitempty"`
+	To       int    `json:"to,omitempty"`    // mod_move: its place among all entries afterwards, on or off
+	Local    bool   `json:"local,omitempty"` // mod_add
+	Server   bool   `json:"server,omitempty"`
+	Title    string `json:"title,omitempty"` // mod_add
+}
+
+// UnsafeError says that the editor will not make a change: the file is written in
+// a way that an edit cannot carry, or the result would not be the wanted one.
+// Path is empty here; the caller names the file.
+type UnsafeError struct{ Path, Why string }
+
+func (e *UnsafeError) Error() string {
+	if e.Path == "" {
+		return e.Why
+	}
+	return e.Path + ": " + e.Why
+}
+
+// GoneError says that the entry an edit names is not in the list.
+type GoneError struct{ Mod string }
+
+func (e *GoneError) Error() string {
+	return fmt.Sprintf("mod %s is not in the mods list", e.Mod)
+}
+
+// unsafe is the error for a file that the editor must not touch; the page tells
+// the owner to make the change in git.
+func unsafe(reason string) *UnsafeError {
+	return &UnsafeError{Why: reason + ", so this change has to be made in git"}
+}
+
+// EditMods applies edits to the mods list of a file and returns the file with them.
+// Only the lines that the edits change differ; every check that the result is the
+// wanted one runs before anything is returned, so an edit either holds or fails.
+func EditMods(file []byte, edits []Edit) ([]byte, error) {
+	model, err := Entries(file)
+	if err != nil {
+		return nil, err
+	}
+	cur := bytes.Clone(file)
+	for _, e := range edits {
+		want, err := modelEdit(model, e)
+		if err != nil {
+			return nil, err
+		}
+		cands, err := editLines(cur, e)
+		if err != nil {
+			return nil, err
+		}
+		var out []byte
+		var lastErr error
+		for _, cand := range cands {
+			if lastErr = check(file, cand, want); lastErr == nil {
+				out = cand
+				break
+			}
+		}
+		if out == nil {
+			return nil, lastErr
+		}
+		cur, model = out, want
+	}
+	return cur, nil
+}
+
+// modelEdit is one edit as a change of the entries alone: the model that the lines
+// have to match. It is the only place that says what an edit means.
+func modelEdit(es []Entry, e Edit) ([]Entry, error) {
+	out := slices.Clone(es)
+	i, err := target(out, e)
+	if err != nil {
+		return nil, err
+	}
+	switch e.Action {
+	case ModAdd:
+		ref, err := addRef(e)
+		if err != nil {
+			return nil, err
+		}
+		out = slices.Insert(out, i, Entry{Ref: ref, On: true, Note: title(e.Title)})
+	case ModRemove:
+		out = slices.Delete(out, i, i+1)
+	case ModOff, ModOn:
+		if out[i].On == (e.Action == ModOn) {
+			state := "off"
+			if out[i].On {
+				state = "on"
+			}
+			return nil, fmt.Errorf("configedit: mod %s is %s already", e.Mod, state)
+		}
+		out[i].On = e.Action == ModOn
+	default: // mod_move, its place is checked by target
+		moved := out[i]
+		out = slices.Delete(out, i, i+1)
+		out = slices.Insert(out, e.To, moved)
+	}
+	renumber(out)
+	return out, nil
+}
+
+// target is the index of the entry an edit names, or, for mod_add, the place the
+// new entry gets: behind the last entry that is on.
+func target(es []Entry, e Edit) (int, error) {
+	switch e.Action {
+	case ModAdd:
+		at := 0
+		for k := range es {
+			if es[k].On {
+				at = k + 1
+			}
+		}
+		return at, nil
+	case ModRemove, ModOff, ModOn, ModMove:
+		if e.Mod == "" {
+			return 0, errors.New("configedit: the edit names no mod")
+		}
+		if e.N < 0 || e.N >= len(es) {
+			return 0, fmt.Errorf("configedit: no entry %d in the mods list", e.N)
+		}
+		i := findEntry(es, e.Mod, e.N)
+		if i < 0 {
+			return 0, &GoneError{Mod: e.Mod}
+		}
+		if e.Action == ModMove && (e.To < 0 || e.To >= len(es)) {
+			return 0, fmt.Errorf("configedit: cannot move mod %s to %d, the list has %d entries",
+				e.Mod, e.To, len(es))
+		}
+		return i, nil
+	}
+	return 0, fmt.Errorf("configedit: unknown action %q", e.Action)
+}
+
+// findEntry is the index of the entry of mod that N selects, -1 without one.
+func findEntry(es []Entry, mod string, n int) int {
+	for i, e := range es {
+		if e.Ref.Key() == mod && e.N == n {
+			return i
+		}
+	}
+	return -1
+}
+
+// addRef is the entry that mod_add writes: a workshop mod by id, or a local one.
+func addRef(e Edit) (site.ModRef, error) {
+	if e.Mod == "" {
+		return site.ModRef{}, errors.New("configedit: add without a mod")
+	}
+	ref := site.ModRef{Server: e.Server}
+	if e.Local {
+		// site has the rule for a local name; a server mod passes it.
+		local := site.ModRef{Local: e.Mod, Server: true}
+		if local.Validate() != nil {
+			return site.ModRef{}, fmt.Errorf("configedit: %q is not the name of a local mod", e.Mod)
+		}
+		ref.Local = e.Mod
+		return ref, nil
+	}
+	id, err := strconv.ParseUint(e.Mod, 10, 64)
+	if err != nil || id == 0 {
+		return site.ModRef{}, fmt.Errorf("configedit: %q is not a workshop id", e.Mod)
+	}
+	ref.ID = id
+	return ref, nil
+}
+
+// title is the comment of a new entry. A title comes from Steam and is untrusted:
+// it must stay one line of at most 80 printable characters, so that a line break
+// or a bidi override in it cannot reach the file.
+func title(s string) string {
+	var b strings.Builder
+	n := 0
+	for _, r := range s {
+		if !unicode.IsPrint(r) {
+			continue
+		}
+		if n == maxNote {
+			break
+		}
+		b.WriteRune(r)
+		n++
+	}
+	return strings.TrimSpace(b.String())
+}
