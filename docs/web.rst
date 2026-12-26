@@ -678,62 +678,70 @@ The times of a server
 ---------------------
 
 Below the mods the page shows when a server restarts and what it does with a mod update. It needs the role
-``operator`` and above; a change needs ``config.edit``. Above the lines the page names the clock that counts:
-``Times are those of the host, Europe/Berlin (CET).`` The keys are the ones of ``updates`` and ``restarts`` in
-:doc:`configuration`.
+``operator`` and above; a change needs ``config.edit``. The heading is **Restarts and updates**. Below it the page
+names the clock that counts: ``Times are those of the host, Europe/Berlin (CET).`` The keys are the ones of
+``updates`` and ``restarts`` in :doc:`configuration`.
 
-The group **Scheduled restarts** holds the times of the planned restarts and the countdown of every one of them.
-The group **Restarts for mod updates** holds what dzo does when a mod has a new version, the quiet hours (see
-:ref:`web-settings-quiet`), the least distance to the last restart and the countdown of an update restart. A
-countdown is one line: ``Countdown``, ``Lock`` and ``Kick``, with a sentence that says who reads it
-(:doc:`operations`). **More settings** is folded away and holds the window, the interval of the check, the
-gathering of updates, the oldest update, the minute of the restart, the planned restart for updates and the two
-messages of the countdowns. It opens by itself when the server has one of those values of its own, or when the
-file holds a value that dzo cannot read.
+The group **Scheduled restarts** holds ``restarts.schedule`` and ``restarts.announce``. The group **Restarts for mod
+updates** holds ``updates.policy``, the quiet hours (see :ref:`web-settings-quiet`), ``updates.min_restart_interval``
+and ``updates.restart_announce``. **More settings** is folded away and holds ``updates.window``,
+``updates.check_interval``, ``updates.batch_delay``, ``updates.max_delay``, ``updates.restart_minute``,
+``updates.apply_with_scheduled_restart`` and the two messages of the countdowns. It opens by itself when the server
+has one of those values of its own, or when the file holds a value that dzo cannot read.
 
-Every line has a label, the value and one sentence that says what the value does. Below the value stands where it
-comes from:
+A line has its label at the left. At the right it has one sentence that says what the value does, then the value and
+the buttons of the value on one line. The value says where it comes from:
 
 * ``18:00, own value``: the server says it in ``instances/<server>/instance.yaml``;
 * ``18:00, from the site defaults``: ``defaults:`` of ``site.yaml`` says it (see :ref:`web-settings-defaults`);
 * ``18:00, the default of dzo``: neither says anything, and this is what dzo does;
-* ``not set``: the value stays empty, for example no planned restart.
+* ``not set``: the value stays empty, for example no scheduled restart.
 
-**Change** puts a field in place of the value. **Use the default (18:00)** takes the value of the server out again,
-so that the site defaults count, and the default of dzo when the site says nothing. A value that dzo reads as
-*not set*, such as ``0`` minutes or an empty message, is refused while the site defaults set that key: the site
-would win and the change would be lost. The review names the value of the site defaults; use that value, or one
-that is not 0.
+**Change** puts the field of the value in place of the value, and the text of the value goes away: the field says
+the same, and the text would be wrong as soon as somebody types. **Use the default (18:00)** takes the value of the
+server out again, so that the site defaults count, and the default of dzo when the site says nothing. It says which
+value comes back. A value that dzo reads as *not set*, such as ``0`` minutes or an empty message, is refused while
+the site defaults set that key: the site would win and the change would be lost. The review names the value of the
+site defaults; use that value, or one that is not 0.
+
+A countdown is one line with one **Change**: ``30 minutes, nobody can join from 10, players leave at 1, own value``,
+or ``none, the default of dzo``. **Change** shows its three numbers side by side, each with its label,
+``Countdown``, ``Lock`` and ``Kick``. A number that somebody types becomes a value of the server; a number that is
+back at what the page showed stays at the default. **Use the default** puts all three back. The ways of a countdown
+(``ways``) are not on the page: the line says that they are set in git. The bar counts a countdown once, whatever of
+its numbers changed.
 
 A value that dzo cannot read stays as the file writes it, and its line says what is wrong with it, for example
-``18-24`` in place of ``18:00-24:00``. Every other change on the page stays, and the save is refused until somebody
-changes that value (see :ref:`web-settings-save`).
+``18-24`` in place of ``18:00-24:00``, and that dzo keeps the value of the file until somebody changes it. Every other
+change on the page stays, and a save of it is refused (see :ref:`web-settings-save`).
 
-The ways of a countdown (``ways``) are not on the page. The line says that they are set in git.
-
-A value that a person leaves untouched is no change, whatever the page shows: the page compares a value with the one
-that it rendered, not the text of it. So ``18:00-24:00`` and ``18:00-24:00 `` are the same, and so are ``90m`` and
-``1h30m``.
+A value that a person leaves as the page showed it is no change, also when somebody else changed the file in the
+meantime: the page compares the values with the ones that it rendered, not with the file. A text that reads the same
+in another form, ``90m`` for ``1h30m``, counts as a change on the page until the review is asked: the review then
+holds no edit, and says ``There is nothing to save: the page says the same as the repository.`` with **Back** only.
+A value that the person changed goes to ``dzo serve`` as a change of that value, and a file that somebody else
+changed in the meantime is a conflict (see :ref:`web-settings-conflict`).
 
 .. _web-settings-quiet:
 
 The quiet hours
 ~~~~~~~~~~~~~~~
 
-The quiet hours are one line with three choices, because "no quiet hours" and "the quiet hours of the site defaults"
-are two different things:
+The quiet hours are one line with three choices, because "no quiet hours", the ranges of the server and the ranges of
+the site defaults are three different things:
 
 * **No update restarts at these times**, with one field per range: this is the value of the server. A range is
   ``HH:MM-HH:MM`` in the clock of the host, the start included and the end not. A range whose end is not after its
-  start goes over midnight, and ``24:00`` is the end of the day. **Add a time** adds a field; the bin takes one away.
-  A list that you empty is **No quiet hours**.
+  start goes over midnight, and ``24:00`` is the end of the day. **Add a time** adds a field; the cross at a field
+  takes it away.
 * **No quiet hours**: the server has none, also when the site defaults have some.
-* **As the site defaults: 20:00-23:00**: the choice of a server that says nothing. It is there only when the site
-  defaults have quiet hours, and it names them. On the page of a server without a value of its own it is checked,
-  and it is no change.
+* **As the site defaults: 20:00-23:00**: the ranges of the site defaults count. It says ``none`` when the site
+  defaults have no quiet hours, and the server then has none. The page of the site defaults itself has no such
+  choice: nothing is above it there.
 
 A server with ranges of its own that chooses **No quiet hours** keeps them: the line says
 ``Switched off: 20:00-23:00`` with **Switch on again**, and that button brings the same ranges back, as they were.
+**Use the default** on a server with ranges of its own takes its line away, and the site defaults count again.
 
 .. _web-settings-defaults:
 
@@ -742,12 +750,16 @@ The site defaults
 
 The page without a server is **Site defaults**, at ``/b/<installation>/settings``. It needs ``config.edit``. Its
 values count for every server that does not say something else itself (``defaults:`` in :doc:`configuration`). The
-page has no mods. It also has no line that says where a value comes from, because every value on it is a value of
-``site.yaml``, or the default of dzo when ``site.yaml`` says nothing.
+page has no mods. A value on it says where it comes from: ``auto, the default of dzo`` when ``site.yaml`` says
+nothing about that key, and ``auto, own value`` otherwise, because every value of this page is a value of
+``site.yaml``. The quiet hours have two choices here: no quiet hours, and the ranges of ``site.yaml``.
 
 **Site defaults** on the page of a server, and **Settings** on the dashboard beside **Start all** and **Stop all…**,
-are the two ways to this page. The bar, the review and the save work as on the page of a server, and the review
-shows the lines of ``site.yaml``. A save here changes all servers, so the review names their pages.
+are the two ways to this page. The bar, the review and the save work as on the page of a server. The review shows
+the lines of ``site.yaml``, under the title ``site defaults (site.yaml)``, and what the change does, for example
+``at the next update check``. It names no server: a server that says something of its own keeps it, and the new
+default counts for the servers that say nothing. An ended save of this page gives the page of the site defaults
+back, and so does **Open these changes again** after a save that failed.
 
 Pages
 -----
