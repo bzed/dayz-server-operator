@@ -338,6 +338,26 @@ func TestAFailedListSnapshotIsSaidOnce(t *testing.T) {
 	assert.Len(t, notes, 1, "one note")
 }
 
+// A shutdown of the host that ends the snapshot is no failure of it: the job goes on after the boot, and nobody
+// gets an alert.
+func TestAShutdownDuringTheListSnapshotIsNoFailure(t *testing.T) {
+	e := lostMod(t, btrfsData(t))
+	e.snapshotsFail(true)
+	c, errs := testCmd()
+	ctx, shutdown := context.WithCancel(t.Context())
+	var notes []string
+	down := deployFunc(c, e.cfg, e.cfgPath, "x", instance.Lifecycle{UserMode: true}, func(text string) { notes = append(notes, text) })
+	_, err := down(ctx, jobs.Record{}, func(point string) bool {
+		if point == pointSnapshot {
+			shutdown()
+		}
+		return false
+	}, func(string) error { return nil })
+	require.Error(t, err, "the job does not go on")
+	assert.Empty(t, notes)
+	assert.NotContains(t, errs.String(), "no snapshot before the changed mod list")
+}
+
 // With a mod that waits, a snapshot that fails holds the update back as it does today: the generations that
 // ran start again, with the list that the person applied.
 func TestAFailedSnapshotWithAWaitingUpdateHoldsTheUpdate(t *testing.T) {

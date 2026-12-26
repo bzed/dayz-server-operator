@@ -504,6 +504,9 @@ func (d *downtime) listSnapshot(ctx context.Context, r jobs.Record, note func(st
 	err := d.point(pointSnapshot, func() error {
 		return d.snapshot(ctx, "the server starts with the new list", backup.ModUpdate)
 	})
+	if ctx.Err() != nil { // a shutdown: the job goes on after the boot, and the snapshot is taken then
+		return err
+	}
 	if err != nil {
 		d.snapshotFailed(ctx, r, err, note) // the point stays open, and the job goes on
 	}
