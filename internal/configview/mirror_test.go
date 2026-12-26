@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -405,4 +406,129 @@ func readAt(t *testing.T, path string) string {
 	b, err := os.ReadFile(path) //nolint:gosec // a test reads its own temporary files
 	require.NoError(t, err)
 	return string(b)
+}
+
+// TestAFetchThatFailsKeepsTheClone requires the clone of the mirror to stay where it is when
+// the remote does not answer: a page reads a tree of it at that moment.
+func TestAFetchThatFailsKeepsTheClone(t *testing.T) {
+	rem := newGitRepo(t)
+	rem.write(t, "site.yaml", "image: img\n")
+	first := rem.commit(t, "first")
+	clk := newClock()
+	m, dir := newMirror(t, rem.bare, clk.Now)
+
+	commit, tree, release, err := m.Newest(t.Context())
+	require.NoError(t, err, "Newest")
+	require.Equal(t, first, commit)
+
+	// The remote is away, and the fetch is due.
+	away := rem.bare + ".away"
+	require.NoError(t, os.Rename(rem.bare, away))
+	clk.Advance(31 * time.Second)
+	_, _, rel, err := m.Newest(t.Context())
+	rel()
+	require.Error(t, err, "Newest against a remote that is not there")
+
+	assert.DirExists(t, filepath.Join(dir, "view.git"), "the clone of the branch stays")
+	assert.NoDirExists(t, filepath.Join(dir, "view.git.new"), "no clone beside it stays")
+	assert.Equal(t, "image: img\n", readAt(t, filepath.Join(tree, "site.yaml")),
+		"the tree that a caller holds is still there")
+	release()
+
+	// The remote is there again: the old clone brings the branch.
+	require.NoError(t, os.Rename(away, rem.bare))
+	rem.write(t, "site.yaml", "image: other\n")
+	second := rem.commit(t, "second")
+	clk.Advance(31 * time.Second)
+	commit, _, release, err = m.Newest(t.Context())
+	require.NoError(t, err, "Newest")
+	release()
+	assert.Equal(t, second, commit)
+	assert.Equal(t, []string{"tree-" + second, "view.git"}, names(t, dir))
+}
+
+// TestABrokenCloneIsReplaced requires a clone that git cannot read to be made anew, in a
+// directory of its own, and the old one to go only when the new one brought the branch.
+func TestABrokenCloneIsReplaced(t *testing.T) {
+	rem := newGitRepo(t)
+	rem.write(t, "site.yaml", "image: img\n")
+	first := rem.commit(t, "first")
+	m, dir := newMirror(t, rem.bare, time.Now)
+
+	commit, _, release, err := m.Newest(t.Context())
+	require.NoError(t, err, "Newest")
+	release()
+	require.Equal(t, first, commit)
+
+	// The objects of the clone are gone: git cannot read a thing there, and its error reads
+	// like one of a remote that does not answer.
+	require.NoError(t, os.RemoveAll(filepath.Join(dir, "view.git", "objects")))
+	rem.write(t, "site.yaml", "image: other\n")
+	second := rem.commit(t, "second")
+	m.Forget()
+
+	commit, tree, release, err := m.Newest(t.Context())
+	require.NoError(t, err, "Newest")
+	assert.Equal(t, second, commit, "the branch of the clone that was made anew")
+	assert.Equal(t, "image: other\n", readAt(t, filepath.Join(tree, "site.yaml")))
+	release()
+	assert.Equal(t, []string{"tree-" + second, "view.git"}, names(t, dir))
+}
+
+// TestTheTreesGoBeforeAFetchEnds requires a fetch to clear the trees of the commits before it
+// away before it counts as one that has ended: a caller that comes then gets a tree that is
+// there.
+func TestTheTreesGoBeforeAFetchEnds(t *testing.T) {
+	rem := newGitRepo(t)
+	rem.write(t, "site.yaml", "image: img\n")
+	first := rem.commit(t, "first")
+	clk := newClock()
+	m, dir := newMirror(t, rem.bare, clk.Now)
+
+	commit, _, release, err := m.Newest(t.Context())
+	require.NoError(t, err, "Newest")
+	release()
+	require.Equal(t, first, commit)
+
+	// Trees of commits that nobody reads, so that clearing them away takes a while.
+	for i := range 400 {
+		fake := filepath.Join(dir, "tree-"+fmt.Sprintf("%040d", i))
+		require.NoError(t, os.MkdirAll(filepath.Join(fake, "instances"), 0o750))
+		require.NoError(t, os.WriteFile(filepath.Join(fake, "instances", "x"), []byte("x\n"), 0o600))
+	}
+	rem.write(t, "site.yaml", "image: other\n")
+	second := rem.commit(t, "second")
+	clk.Advance(31 * time.Second)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _, rel, err := m.Newest(t.Context())
+		rel()
+		assert.NoError(t, err)
+	}()
+	// A caller that comes when the fetch has the branch and clears away the trees of the
+	// commits before it.
+	for {
+		m.mu.Lock()
+		running, newest := m.running, m.newest
+		m.mu.Unlock()
+		if !running && newest == second {
+			break
+		}
+		runtime.Gosched()
+	}
+	others := map[string]bool{}
+	for _, name := range names(t, dir) {
+		if strings.HasPrefix(name, "tree-") && name != "tree-"+second {
+			others[name] = true
+		}
+	}
+	assert.Empty(t, others, "the trees of the commits before are gone when the fetch has ended")
+	_, tree, release, err := m.Newest(t.Context())
+	require.NoError(t, err, "Newest")
+	assert.Equal(t, "image: other\n", readAt(t, filepath.Join(tree, "site.yaml")),
+		"a tree that a caller is given is there")
+	release()
+	<-done
 }

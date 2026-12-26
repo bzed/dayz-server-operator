@@ -92,7 +92,9 @@ func (m *Mirror) removeLeftovers() {
 	for _, e := range entries {
 		name := e.Name()
 		switch {
-		case strings.HasPrefix(name, "tree-"),
+		case name == filepath.Base(m.asideDir()),
+			strings.HasPrefix(name, "."+filepath.Base(m.asideDir())+"-clone-"),
+			strings.HasPrefix(name, "tree-"),
 			strings.HasPrefix(name, ".tree-") && (strings.Contains(name, "-export-") || strings.Contains(name, "-index-")):
 			_ = os.RemoveAll(filepath.Join(m.Dir, name)) // the names carry a commit: no other process writes them for us
 		}
@@ -163,64 +165,89 @@ func (m *Mirror) start() {
 		commit, err := m.fetchAll(ctx)
 		cancel()
 		m.mu.Lock()
-		m.running = false
 		if err == nil {
 			m.newest = commit
-		}
-		m.lastErr, m.lastEnd = err, m.now()
-		m.mu.Unlock()
-		if err == nil {
+			// The trees of the commits before go while the fetch still counts as one that
+			// runs: no caller takes a tree that is about to be removed, and Close waits
+			// for the removal.
 			m.dropOtherTrees(commit)
 		}
+		m.lastErr, m.lastEnd = err, m.now()
+		m.running = false
+		m.mu.Unlock()
 	}()
 }
 
 // fetchAll fetches the branch and exports its tip. A clone that Ensure accepted can be
-// broken, and its error reads like one of a remote that does not answer: it is made anew
-// once, and then given up.
+// broken, and its error reads like one of a remote that does not answer: it is told apart
+// from one by a clone beside it, and then given up.
 func (m *Mirror) fetchAll(ctx context.Context) (string, error) {
 	commit, err := m.fetch(ctx)
 	if err == nil || ctx.Err() != nil {
 		return commit, err
 	}
-	if err := os.RemoveAll(m.Repo.Dir); err != nil {
-		return "", fmt.Errorf("configview: %w", err)
-	}
-	return m.fetch(ctx)
+	return m.refetch(ctx)
 }
 
-// fetch brings the branch into the clone and writes its tip into a tree.
-func (m *Mirror) fetch(ctx context.Context) (string, error) {
-	if err := m.Repo.Ensure(ctx, true); err != nil {
+// refetch makes a clone beside the clone of the branch, in a directory of its own, and takes
+// it in the place of the old clone only when it brought the branch. A remote that does not
+// answer leaves the clone that a caller may read as it is.
+func (m *Mirror) refetch(ctx context.Context) (string, error) {
+	aside := *m.Repo
+	aside.Dir = m.asideDir()
+	_ = os.RemoveAll(aside.Dir) // what a try before this one left behind
+	commit, err := m.fetchAt(ctx, &aside)
+	if err != nil {
+		_ = os.RemoveAll(aside.Dir)
 		return "", err
 	}
-	commit, err := m.Repo.Fetch(ctx)
+	if err := os.RemoveAll(m.Repo.Dir); err != nil {
+		_ = os.RemoveAll(aside.Dir)
+		return "", fmt.Errorf("configview: %w", err)
+	}
+	if err := os.Rename(aside.Dir, m.Repo.Dir); err != nil {
+		_ = os.RemoveAll(aside.Dir)
+		return "", fmt.Errorf("configview: %w", err)
+	}
+	return commit, nil
+}
+
+// asideDir is the clone beside the clone of the branch: a new clone is made there, and only
+// one that brought the branch takes the place of the old one.
+func (m *Mirror) asideDir() string { return m.Repo.Dir + ".new" }
+
+// fetch brings the branch into the clone of the mirror and writes its tip into a tree.
+func (m *Mirror) fetch(ctx context.Context) (string, error) { return m.fetchAt(ctx, m.Repo) }
+
+// fetchAt brings the branch into this clone and writes its tip into a tree.
+func (m *Mirror) fetchAt(ctx context.Context, repo *site.Repo) (string, error) {
+	if err := repo.Ensure(ctx, true); err != nil {
+		return "", err
+	}
+	commit, err := repo.Fetch(ctx)
 	if err != nil {
 		return "", err
 	}
-	return commit, m.Repo.Export(ctx, commit, m.treeDir(commit))
+	return commit, repo.Export(ctx, commit, m.treeDir(commit))
 }
 
-// dropOtherTrees deletes the trees that are neither this commit nor held by a caller.
+// dropOtherTrees deletes the trees that are neither this commit nor held by a caller. The
+// caller holds the lock.
 func (m *Mirror) dropOtherTrees(commit string) {
-	m.mu.Lock()
-	var old []string
 	entries, err := os.ReadDir(m.Dir)
-	if err == nil {
-		for _, e := range entries {
-			name := e.Name()
-			if !strings.HasPrefix(name, "tree-") || name == "tree-"+commit {
-				continue
-			}
-			if m.held[strings.TrimPrefix(name, "tree-")] > 0 {
-				continue
-			}
-			old = append(old, filepath.Join(m.Dir, name))
-		}
+	if err != nil {
+		return
 	}
-	m.mu.Unlock()
-	for _, dir := range old {
-		_ = os.RemoveAll(dir) // a tree of an older commit, below the cache of dzo
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasPrefix(name, "tree-") || name == "tree-"+commit {
+			continue
+		}
+		if m.held[strings.TrimPrefix(name, "tree-")] > 0 {
+			continue
+		}
+		// A tree of an older commit, below the cache of dzo.
+		_ = os.RemoveAll(filepath.Join(m.Dir, name))
 	}
 }
 
