@@ -432,6 +432,11 @@ func (h *Hub) Layers() []Layer {
 	out := []Layer{}
 	for _, l := range h.layers {
 		seen[l.Name] = true
+		// The rule of the layer says who sees it, as it does for its markers; without one the visibility of the
+		// layer the mod defines stays.
+		if v := h.Styles[l.Name].Visibility; v != "" {
+			l.Visibility = v
+		}
 		out = append(out, l)
 	}
 	for _, m := range markers {
@@ -451,8 +456,9 @@ func (h *Hub) styledLocked(ms []Marker) []Marker {
 	for i := range out {
 		m := &out[i]
 		site := h.Styles[m.Layer]
-		// The mod marks every marker admin-only; the rule of a watched layer says who sees it.
-		if m.Source == "watch" && site.Visibility != "" {
+		// The mod marks every marker admin-only; the rule of the layer says who sees it, for a watched object as
+		// for a marker the mod computes itself (the place an Expansion plane plans to drop at).
+		if (m.Source == "watch" || m.Source == "airdrops") && site.Visibility != "" {
 			m.Visibility = site.Visibility
 		}
 		if m.Icon != "" && m.Color != "" {

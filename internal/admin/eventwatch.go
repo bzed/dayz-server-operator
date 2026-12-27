@@ -17,6 +17,16 @@ func VanillaEventWatch() []WatchRule {
 		{Layer: "Helicopter crashes", Icon: "helicopter", Color: "#d9822b", Label: "Helicopter crash",
 			Classes: []string{"Wreck_UH1Y", "Wreck_Mi8_Crashed", "StaticObj_Wreck_Mi24_TK*", "StaticObj_Wreck_Chinook*"}},
 		{Layer: "Santa's sleigh", Icon: "gift", Color: "#c0392b", Label: "Santa's sleigh", Classes: []string{"Wreck_SantasSleigh"}},
+		// Airdrops of two mods: a real plane brings a crate. Deer Isle puts a flare at the next drop position
+		// minutes before the plane, and the plane drops a crate that falls and lands. DayZ Expansion's planes
+		// are houses and its containers are containers. The static airfield wrecks keep their own layer below.
+		//
+		// A crate brings the best loot of the map, and the plane marks where it comes down before any player sees
+		// a crate: an airdrop is an event that operators see, and only them.
+		{Layer: "Airdrop planes", Icon: "plane", Color: "#0f7bd1", Label: "Airdrop plane", Visibility: "operator", Classes: []string{
+			"jmc_plane", "ExpansionAirdropPlane*", "ExpansionAirdropStarDestroyer"}},
+		{Layer: "Airdrop targets", Icon: "bullseye", Color: "#ef2d56", Label: "Airdrop target", Visibility: "operator", Classes: []string{"jmc_airdrop_target"}},
+		{Layer: "Airdrop crates", Icon: "cube", Color: "#d4ac0d", Label: "Airdrop crate", Visibility: "operator", Classes: []string{"jmc_airdrop_crate*", "ExpansionAirdropContainer*"}},
 		{Layer: "Airplane crates", Icon: "archive", Color: "#8a5a2b", Label: "Airplane supply crate", Classes: []string{"StaticObj_Misc_SupplyBox*_DE"}},
 		{Layer: "Trains", Icon: "train", Color: "#6b6b6b", Label: "Train", Classes: []string{"StaticObj_Wreck_Train_*_DE"}},
 		{Layer: "Police cars", Icon: "car", Color: "#2f6fb5", Label: "Police car", Classes: []string{
@@ -41,9 +51,12 @@ func VanillaEventWatch() []WatchRule {
 		{Layer: "Brick piles", Icon: "cubes", Color: "#a0522d", Label: "Bricks", Classes: []string{"PileOfBricks"}},
 		{Layer: "Plank piles", Icon: "cubes", Color: "#8b6b3d", Label: "Planks", Classes: []string{"PileOfWoodenPlanks"}},
 	}
-	// Events are not secret: everyone who sees the map sees them.
+	// The other events are not secret: everyone who sees the map sees them. A rule that names its own visibility
+	// keeps it, and a site can replace the rule of a layer with its own.
 	for i := range rules {
-		rules[i].Visibility = "viewer"
+		if rules[i].Visibility == "" {
+			rules[i].Visibility = "viewer"
+		}
 	}
 	return rules
 }

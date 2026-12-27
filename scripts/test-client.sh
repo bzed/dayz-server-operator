@@ -18,6 +18,11 @@
 # build of a flag part with the flag's oid, the repair of a rebuilt house part with the house's oid) and starts no
 # game, so it can run while a DayZ client is open. With --expansion it also loads Expansion and checks an Expansion
 # territory (made by the probe on the server, no client needed).
+# --deerisle loads the Deer Isle workshop mod (1750506510) and checks its airdrop on the map, through the marker
+# API of dzo serve: the probe starts a real airdrop of the mod (the flare at the drop position, then the plane, then
+# the crate) without waiting its timer, and dzo must show all three. The mod is loaded on the standard test
+# mission (its own mission files are not on this machine), which is enough for the airdrop. --deerisle
+# --expansion runs both airdrop checks in one run.
 # --bicycles loads the Survivor Animations, DayZBicycle and ArmA Bikes workshop mods on the server, without
 # a client, and checks that their bicycles are listed with kind bicycle (it also runs the checks of
 # --no-client, so the vanilla motorbike stays one).
@@ -41,23 +46,24 @@
 # --restart stops the server at the end of the client run (so that the game writes its mission storage), starts it
 # again and checks that the flag the player built is back in the game, listed once in the bases list with the same
 # builder. It needs the client run: only the real player makes a record (see the bases checks).
-# Usage: scripts/test-client.sh [--exp] [--keep] [--no-client] [--bicycles] [--bans] [--expansion] [--bike-view] [--old-mod] [--restart]
+# Usage: scripts/test-client.sh [--exp] [--keep] [--no-client] [--deerisle] [--bicycles] [--bans] [--expansion] [--bike-view] [--old-mod] [--restart]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 dev=${DAYZ_DEV_SCRIPTS:-$HOME/.claude/skills/dayz-dev/scripts}
-exp=() keep=0 noclient=0 bicycles=0 bans=0 expansion=0 bikeview=0 oldmod=0 restart=0 product=stable
+exp=() keep=0 noclient=0 deerisle=0 bicycles=0 bans=0 expansion=0 bikeview=0 oldmod=0 restart=0 product=stable
 for a in "$@"; do
 	case $a in
 	--exp) exp=(-e) product=experimental ;;
 	--keep) keep=1 ;;
 	--no-client) noclient=1 ;;
+	--deerisle) deerisle=1 ;;
 	--bicycles) bicycles=1 noclient=1 ;;
 	--bans) bans=1 ;;
 	--expansion) expansion=1 ;;
 	--bike-view) bikeview=1 ;;
 	--old-mod) oldmod=1 ;;
 	--restart) restart=1 ;;
-	*) echo "usage: $0 [--exp] [--keep] [--no-client] [--bicycles] [--bans] [--expansion] [--bike-view] [--old-mod] [--restart]" >&2; exit 2 ;;
+	*) echo "usage: $0 [--exp] [--keep] [--no-client] [--deerisle] [--bicycles] [--bans] [--expansion] [--bike-view] [--old-mod] [--restart]" >&2; exit 2 ;;
 	esac
 done
 # --restart reads the record of the flag the connected player built, and it runs at the end of the plain client
@@ -94,6 +100,21 @@ bad() { echo "FAIL $1"; fail=$((fail + 1)); }
 # verdict <name> <status>: PASS when the status is 0.
 verdict() { if [ "$2" = 0 ]; then ok "$1"; else bad "$1"; fi; }
 waitfor() { timeout "$1" bash -c "until $2; do sleep 3; done"; }
+# compile_errors <log> <deerisle 0|1>: the SCRIPT (E) blocks of a run, one per line group; empty when the scripts
+# compiled. BunkerBroadcast is vanilla noise (the experimental server logs it without any mod). With the Deer Isle
+# mod, the blocks whose stack names DeerIsle_FinderOuter are left out and every other block stays an error.
+compile_errors() {
+	awk -v deerisle="$2" '
+		function flush() { if (blk != "" && !(deerisle == 1 && blk ~ /DeerIsle_FinderOuter/)) print blk; blk = "" }
+		/^[0-9:.]+ +SCRIPT/ { flush(); if ($0 ~ /\(E\)/ && $0 !~ /BunkerBroadcast/) blk = $0; next }
+		blk != "" { blk = blk "\n" $0 }
+		END { flush() }
+	' "$1"
+}
+# mk: the markers of the map, as dzo serve sends them.
+mk() { curl -s -H "Authorization: Bearer $(cat "$work/api.token")" "http://127.0.0.1:$api/api/v1/instances/t1/map/markers"; }
+# mkl <layer>: the markers of a layer, one compact JSON object per line (props and points hold braces, which grep -o cannot span).
+mkl() { mk | python3 -I -c 'import json,sys;[print(json.dumps(m,separators=(",",":"),ensure_ascii=False)) for m in json.load(sys.stdin) if m.get("layer")==sys.argv[1]]' "$1" || true; }
 
 # web_tests: the browser (internal/web/live_test.go, chromedp) against this real server and dzo serve. It
 # needs Chrome/Chromium and the JavaScript assets of docs/development.rst (DZO_E2E_CHROME, DZO_E2E_ASSETS).
@@ -476,12 +497,215 @@ heli_checks() {
 	done
 }
 
+# airdrop_tests: the airdrops of the mods on the map, through the marker API of the running dzo serve. --deerisle
+# starts a real airdrop of Deer Isle: first the flare of the next drop, then the plane, then the crate. --expansion
+# starts a real airdrop of DayZ Expansion: its plane, the place that it plans to drop at, then the container. Both
+# need no client, because the probes are server mods. The probe speeds the planes up: a flight of either mod takes
+# ten minutes at the speed it ships with. Every check names the marker after the object that carries it ("w" and the
+# id of the object, "p" and the id of the plane for the place that Expansion plans to drop at), so the plane or the
+# crate of another airdrop, or of the other mod, cannot pass a check of this one.
+airdrop_tests() {
+	local s line x z a b n0 i id m tid pid seen_target seen_crate
+	# atm <layer>: the markers of a layer, one JSON per line; acount <layer>: how many there are.
+	atm() { mkl "$1"; }
+	acount() { atm "$1" | grep -c . || true; }
+	# aids <layer>: the ids of the markers of that layer, sorted.
+	aids() { atm "$1" | jq -r '.id' | sort; }
+	# aid <layer> <id>: the marker of that id, empty when it is not on the map.
+	aid() {
+		[ -n "$2" ] || return 1
+		atm "$1" | jq -c --arg id "$2" 'select(.id == $id)' | head -1
+	}
+	# atp <layer> <x> <z> [<m>]: the first marker of that layer within <m> (5 m) of that place. An unknown place
+	# (the probe printed none) has no marker: 1, never a pass.
+	atp() {
+		[ -n "$2" ] && [ -n "$3" ] || return 1
+		atm "$1" | jq -c --argjson x "$2" --argjson z "$3" --argjson r "${4:-5}" \
+			'select(((.x - $x) * (.x - $x) + (.z - $z) * (.z - $z)) < ($r * $r))' | head -1
+	}
+	# anewat <layer> <file of the older ids> <x> <z> <m> <seconds>: waits for a marker of that layer that the file
+	# does not name and that stands within <m> of the place; id and m are the ones of that marker; 1 when none
+	# comes.
+	anewat() {
+		local l=$1 old=$2 px=$3 pz=$4 r=$5 k
+		for _ in $(seq $(($6 / 3))); do
+			for k in $(comm -23 <(aids "$l") <(sort -u "$old")); do
+				m=$(aid "$l" "$k")
+				[ -n "$m" ] || continue
+				if jq -e --argjson x "$px" --argjson z "$pz" --argjson r "$r" \
+					'((.x - $x) * (.x - $x) + (.z - $z) * (.z - $z)) < ($r * $r)' <<<"$m" >/dev/null; then
+					id=$k
+					return 0
+				fi
+			done
+			sleep 3
+		done
+		return 1
+	}
+	# agoneat <layer> <x> <z> <seconds>: waits until no marker of that layer is at that place; 1 when one stays or
+	# when the place is unknown.
+	agoneat() {
+		[ -n "$2" ] && [ -n "$3" ] || return 1
+		for _ in $(seq $(($4 / 3))); do
+			[ -z "$(atp "$1" "$2" "$3")" ] && return 0
+			sleep 3
+		done
+		return 1
+	}
+	# amoves <layer> <id>: that marker is 20 m or more away within 12 s, in x and z together (a plane of Deer Isle
+	# flies 20 m in x and 180 m in z over the whole flight, so one axis is not enough); a and b are its two places
+	# as "x z".
+	amoves() {
+		local p q
+		p=$(aid "$1" "$2")
+		[ -n "$p" ] || return 1
+		a=$(jq -r '"\(.x) \(.z)"' <<<"$p")
+		for _ in $(seq 4); do
+			sleep 3
+			q=$(aid "$1" "$2")
+			[ -n "$q" ] || return 1
+			b=$(jq -r '"\(.x) \(.z)"' <<<"$q")
+			awk -v a="$a" -v b="$b" 'BEGIN{split(a, p, " "); split(b, q, " "); dx = p[1] - q[1]; dz = p[2] - q[2]; exit !(dx * dx + dz * dz > 400)}' && return 0
+		done
+		return 1
+	}
+	# xz <tag>: the place that the probe printed for that tag ("DZO-PROBE airdrop <tag> at <x> <z>") into x and z.
+	# The script log puts the time, the module and a colon before the line, so the place is looked up after "at".
+	xz() {
+		line=$(grep "DZO-PROBE airdrop $1 at " "$script" | tail -1 || true)
+		x=$(awk '{for (i = 1; i <= NF; i++) if ($i == "at") {print $(i + 1); exit}}' <<<"$line")
+		z=$(awk '{for (i = 1; i <= NF; i++) if ($i == "at") {print $(i + 2); exit}}' <<<"$line")
+		[ -n "$x" ] && [ -n "$z" ]
+	}
+	# afield <tag> <key>: the value of "<key>=<number>" on the last line of the probe with that tag, which is the id
+	# of the object that the line names (the plane, the flare).
+	afield() {
+		line=$(grep "DZO-PROBE airdrop $1 " "$script" | tail -1 || true)
+		sed -n "s/.* $2=\([0-9][0-9]*\).*/\1/p" <<<"$line"
+	}
+	# The economy of the map loads after the mission script starts, and with the world content of Deer Isle that takes
+	# minutes: the airdrop of Deer Isle needs the ground under its flare, so wait for an event object of the economy,
+	# which is a marker of the map when the world is up.
+	s=0
+	waitfor 900 "curl -s -H 'Authorization: Bearer $(cat "$work/api.token")' http://127.0.0.1:$api/api/v1/instances/t1/map/markers | grep -q 'Police cars'" || s=1
+	verdict "airdrop: the world is up (an event object of the economy is a marker)" $s
+	if [ "$deerisle" = 1 ]; then
+		# The flare of the next drop, before any plane: a marker of the "Airdrop targets" layer at its place.
+		n0=$(acount "Airdrop planes")
+		aids "Airdrop crates" >"$work/crates.before"
+		s=0
+		touch "$tree/profiles/dzo_probe/airdroptarget"
+		for i in $(seq 20); do
+			grep -q 'DZO-PROBE airdrop target at ' "$script" && break
+			sleep 3
+		done
+		xz target || s=1
+		tid=$(afield 'target at' id)
+		[ -n "$tid" ] || s=1
+		verdict "deerisle: the probe planned an airdrop at ${x:-?} ${z:-?} (flare $tid)" $s
+		s=1
+		seen_target=0
+		for i in $(seq 20); do
+			m=$(aid "Airdrop targets" "w$tid")
+			[ -n "$m" ] && seen_target=1 && break
+			sleep 3
+		done
+		[ "$seen_target" = 1 ] && [ -n "$(atp "Airdrop targets" "$x" "$z")" ] && s=0
+		[ "$s" = 0 ] || atm "Airdrop targets" >&2
+		verdict "deerisle: the flare is an Airdrop target marker at its place" $s
+		s=1
+		[ "$(acount "Airdrop planes")" -le "$n0" ] && s=0
+		verdict "deerisle: no plane is on the map before the flight ($n0 before, $(acount "Airdrop planes") now)" $s
+		# The plane, and it moves with every marker sync: amoves reads both x and z of the same marker.
+		s=0
+		touch "$tree/profiles/dzo_probe/airdropfly"
+		for i in $(seq 20); do
+			grep -q 'DZO-PROBE airdrop flight plane=' "$script" && break
+			sleep 3
+		done
+		pid=$(afield flight plane)
+		[ -n "$pid" ] || s=1
+		for i in $(seq 40); do
+			[ -n "$(aid "Airdrop planes" "w$pid")" ] && s=0 && break
+			sleep 3
+		done
+		verdict "deerisle: the plane is on the map (plane $pid)" $s
+		s=0
+		amoves "Airdrop planes" "w$pid" || s=1
+		verdict "deerisle: the plane moves ($a -> $b)" $s
+		# The crate of the drop, a marker that was not on the map before and that stands at the place, and the
+		# flare is gone with it. The flare goes with the end of the event too, so "gone" needs the crate.
+		s=1
+		seen_crate=0
+		anewat "Airdrop crates" "$work/crates.before" "$x" "$z" 20 300 && seen_crate=1 && s=0
+		verdict "deerisle: the crate of the airdrop is on the map at the drop place (crate ${id:-?})" $s
+		s=1
+		[ "$seen_crate" = 1 ] && [ "$seen_target" = 1 ] && agoneat "Airdrop targets" "$x" "$z" 60 && s=0
+		verdict "deerisle: the flare is gone after the drop" $s
+	fi
+	if [ "$expansion" = 1 ]; then
+		# A real airdrop of Expansion: the place it plans to drop at, then the plane, then the container. The
+		# plane flies at 250 m/s, so the place is checked first: the drop takes the target marker away. The
+		# probe prints the id of the plane, so the markers of this airdrop are "p<id>" and "w<id>", and the
+		# airdrops of Expansion's own missions (which run on this map too) cannot pass these checks.
+		aids "Airdrop crates" >"$work/crates.before"
+		s=0
+		touch "$tree/profiles/dzo_probe/expairdrop"
+		for i in $(seq 20); do
+			grep -q 'DZO-PROBE airdrop expansion at ' "$script" && break
+			sleep 3
+		done
+		xz expansion || s=1
+		pid=$(afield 'expansion at' plane)
+		[ -n "$pid" ] || s=1
+		verdict "expansion: the probe started an airdrop at ${x:-?} ${z:-?} (plane $pid)" $s
+		s=1
+		seen_target=0
+		for i in $(seq 20); do
+			m=$(aid "Airdrop targets" "p$pid")
+			[ -n "$m" ] && seen_target=1 && break
+			sleep 3
+		done
+		# The planned position is no object, so the mod reports it itself, for operators: a crate brings the best
+		# loot of the map. dzo's rule for the layer says the same, and a site can change it with a rule of its own.
+		[ "$seen_target" = 1 ] && [ -n "$(atp "Airdrop targets" "$x" "$z")" ] && [ "$(jq -r '.visibility' <<<"$m")" = operator ] && s=0
+		[ "$s" = 0 ] || atm "Airdrop targets" >&2
+		verdict "expansion: the planned drop position is an Airdrop target marker at the place of the plane, for operators" $s
+		s=1
+		for i in $(seq 40); do
+			[ -n "$(aid "Airdrop planes" "w$pid")" ] && s=0 && break
+			sleep 3
+		done
+		verdict "expansion: the plane is on the map" $s
+		s=0
+		amoves "Airdrop planes" "w$pid" || s=1
+		verdict "expansion: the plane moves ($a -> $b)" $s
+		s=0
+		anewat "Airdrop crates" "$work/crates.before" "$x" "$z" 20 300 || s=1
+		verdict "expansion: the container is on the map at the drop place (crate ${id:-?})" $s
+		s=1
+		[ "$seen_target" = 1 ] && agoneat "Airdrop targets" "$x" "$z" 120 && s=0
+		verdict "expansion: the planned drop position is gone after the drop" $s
+		s=1
+		for i in $(seq 80); do
+			[ -z "$(aid "Airdrop planes" "w$pid")" ] && s=0 && break
+			sleep 3
+		done
+		verdict "expansion: the plane is gone when it leaves the map" $s
+	fi
+}
+
 # server_tests: needs the server, dzo serve and the probe, no client.
 server_tests() {
 # Motorbike is not a Car, dzo-admin keeps a registry for it.
 # The world already has motorbikes of the economy: the probe's is the id that is new.
 vl() { "$work/dzo" vehicle list t1 --config "$work/config.yaml" --token-file "$work/api.token" "$@"; }
 waitfor 120 "[ -d '$tree/profiles/dzo_probe' ] && '$work/dzo' vehicle list t1 --config '$work/config.yaml' --token-file '$work/api.token' >/dev/null 2>&1" # the probe and the mod are up
+# The airdrops come first: a plane of either mod is on the map only for minutes, and a run that loads a mod with its
+# own world content (Deer Isle) can fail later for a reason that has nothing to do with the airdrop.
+if [ "$deerisle" = 1 ] || [ "$expansion" = 1 ]; then
+	airdrop_tests
+fi
 vl | awk '$2 == "motorbike" {print $1}' | sort >"$work/bikes.before"
 touch "$tree/profiles/dzo_probe/bike"
 s=0
@@ -777,9 +1001,6 @@ verdict "spawn item: quantity 3 of ammo with a stack size of 1 is three items" $
 # own, like the wrecks the events place) is a marker when a watch rule selects its class, wildcards included.
 touch "$tree/profiles/dzo_probe/event"
 ev() { curl -s -H "Authorization: Bearer $(cat "$work/api.token")" "http://127.0.0.1:$api/api/v1/instances/t1/events"; }
-mk() { curl -s -H "Authorization: Bearer $(cat "$work/api.token")" "http://127.0.0.1:$api/api/v1/instances/t1/map/markers"; }
-# mkl <layer>: the markers of a layer, one compact JSON object per line (props and points hold braces, which grep -o cannot span).
-mkl() { mk | python3 -I -c 'import json,sys;[print(json.dumps(m,separators=(",",":"),ensure_ascii=False)) for m in json.load(sys.stdin) if m.get("layer")==sys.argv[1]]' "$1" || true; }
 s=0
 waitfor 60 "curl -s -H 'Authorization: Bearer $(cat "$work/api.token")' http://127.0.0.1:$api/api/v1/instances/t1/map/markers | grep -q 'Police cars'" || s=1
 verdict "event object: the police car wreck is a marker of its layer" $s
@@ -852,8 +1073,14 @@ verdict "charge: the codelock of the flag is filled and counted" $s
 # client); the feed reports the end of it.
 s=0
 touch "$tree/profiles/dzo_probe/destroyflag"
-waitfor 60 "curl -s -H 'Authorization: Bearer $(cat "$work/api.token")' http://127.0.0.1:$api/api/v1/instances/t1/map/markers | grep -q '\"x\":765'" || s=1
-dfid=$(fl | jq -r 'select((.x - 7650 | fabs) < 5) | .id' | head -1)
+# The flag and the car come with the next marker syncs and the next vehicle list: both are waited for, so that a
+# slow sync is not a failure.
+dfid=
+for _ in $(seq 20); do
+	dfid=$(fl | jq -r 'select((.x - 7650 | fabs) < 5) | .id' | head -1)
+	[ -n "$dfid" ] && break
+	sleep 3
+done
 dcar=
 for _ in $(seq 20); do
 	dcar=$(vl | awk '$4 > 7640 && $4 < 7660 && $5 > 7660 && $5 < 7680 {print $1}' | head -1)
@@ -889,7 +1116,9 @@ dn=$(grep -o 'destroying [0-9]* objects' <<<"$out" | grep -o '[0-9]*' || true)
 [ "${dn:-0}" -ge 3 ] || { s=1; echo "$out" >&2; }
 verdict "destroy: confirmed by the flag's id, the answer counts the objects ($dn)" $s
 s=0
-waitfor 120 "! curl -s -H 'Authorization: Bearer $(cat "$work/api.token")' http://127.0.0.1:$api/api/v1/instances/t1/map/markers | grep -q '\"x\":765'" || s=1
+# The marker of that flag, not any marker near its place: the car of the radius has a marker too, and the vehicle
+# list reaches dzo a few seconds later than the map.
+waitfor 120 "! curl -s -H 'Authorization: Bearer $(cat "$work/api.token")' http://127.0.0.1:$api/api/v1/instances/t1/map/markers | grep -q '\"id\":\"$dfid\"'" || s=1
 verdict "destroy: the flag is gone" $s
 s=0
 [ -z "$(vl | awk -v id="$dcar" '$1 == id')" ] || s=1
@@ -1110,7 +1339,13 @@ if [ "$expansion" = 1 ]; then
 	waitfor 60 "! curl -s -H 'Authorization: Bearer $(cat "$work/api.token")' http://127.0.0.1:$api/api/v1/instances/t1/map/markers | grep -q '\"source\":\"territory\"'" || s=1
 	verdict "territory destroy: the territory is gone" $s
 fi
-# The game events of the event feed, made by the probe without a player (characters without an identity).
+# The game events of the event feed, made by the probe without a player (characters without an identity). A run with
+# Deer Isle leaves them out: the probe's victim classes are the survivors of that mod then, and their collision ends
+# the server on a map that is not their own (a crash of the mod, not of dzo; see docs/development.rst).
+if [ "$deerisle" = 1 ]; then
+	echo "SKIP event feed: the survivors of Deer Isle end the server on a map that is not their own"
+fi
+if [ "$deerisle" = 0 ]; then
 touch "$tree/profiles/dzo_probe/feed"
 waitfor 40 "grep -q 'DZO-PROBE feed: done' '$script'" || true
 sleep 8 # the events reach dzo with the next syncs
@@ -1144,6 +1379,7 @@ if [ "$expansion" = 1 ]; then
 	[ "$s" = 0 ] || grep '"target_ai"' "$work/events.jsonl" >&2
 	verdict "event feed: an Expansion AI victim is named, AI \"Name\" (Faction), without a raw string key" $s
 fi
+fi
 if [ "$expansion" = 1 ]; then
 	garage_tests
 	keys_tests
@@ -1164,8 +1400,8 @@ if [ "$oldmod" = 1 ]; then
 else
 	"$work/dzo" servermods build --src servermods --out "$work/built" >/dev/null
 fi
-mkdir "$work/tsrc" && cp -r testmods/dzo-client-probe testmods/dzo-garage-probe testmods/dzo-client-view "$work/tsrc/"
-for p in dzo-client-probe dzo-garage-probe dzo-client-view; do
+mkdir "$work/tsrc" && cp -r testmods/dzo-client-probe testmods/dzo-deerisle-probe testmods/dzo-garage-probe testmods/dzo-client-view "$work/tsrc/"
+for p in dzo-client-probe dzo-deerisle-probe dzo-garage-probe dzo-client-view; do
 	git -C "$work/tsrc/$p" init -q && git -C "$work/tsrc/$p" add -A && git -C "$work/tsrc/$p" -c user.name=t -c user.email=t@t commit -qm probe
 done # dzo-be-test is built with armake2, not by dzo; the garage probe is inert without Expansion and its make flag
 "$work/dzo" servermods build --src "$work/tsrc" --out "$work/tbuilt" >/dev/null
@@ -1223,7 +1459,10 @@ serve: {installation: t, listen: "127.0.0.1:$api", mod_listen: "127.0.0.1:$mod",
 Y
 tok=$(head -c16 /dev/urandom | od -An -tx1 | tr -d ' \n')
 echo "$tok" >"$work/secrets/admin/t1.token"
-echo "{\"version\":1,\"endpoint\":\"http://127.0.0.1:$mod/\",\"token\":\"$tok\",\"sync_ms\":500,\"players_s\":2,\"vehicles_s\":5,\"markers_s\":10,\"events_s\":5,\"allow_spawn\":true,\"watch\":[{\"layer\":\"Police cars\",\"classes\":[\"Land_Wreck_sed01_aban1_police*\"],\"icon\":\"car\",\"label\":\"Police car\"},{\"layer\":\"lights\",\"classes\":[\"Chemlight_Red\"],\"icon\":\"flare\",\"label\":\"watched chemlight\",\"max\":20}]}" >"$tree/profiles/dzo/admin/config.json"
+# The rules of the airdrop layers are always there: a class of a mod that this run does not load matches nothing.
+# The icon and the colour are those of dzo's own rules (internal/admin/eventwatch.go), so the marker of the
+# planned drop position of an Expansion plane, which the mod reports itself, looks like the flare of Deer Isle.
+echo "{\"version\":1,\"endpoint\":\"http://127.0.0.1:$mod/\",\"token\":\"$tok\",\"sync_ms\":500,\"players_s\":2,\"vehicles_s\":5,\"markers_s\":10,\"events_s\":5,\"allow_spawn\":true,\"watch\":[{\"layer\":\"Police cars\",\"classes\":[\"Land_Wreck_sed01_aban1_police*\"],\"icon\":\"car\",\"label\":\"Police car\"},{\"layer\":\"lights\",\"classes\":[\"Chemlight_Red\"],\"icon\":\"flare\",\"label\":\"watched chemlight\",\"max\":20},{\"layer\":\"Airdrop planes\",\"classes\":[\"jmc_plane\",\"ExpansionAirdropPlane*\",\"ExpansionAirdropStarDestroyer\"],\"icon\":\"plane\",\"label\":\"Airdrop plane\"},{\"layer\":\"Airdrop targets\",\"classes\":[\"jmc_airdrop_target\"],\"icon\":\"bullseye\",\"label\":\"Airdrop target\"},{\"layer\":\"Airdrop crates\",\"classes\":[\"jmc_airdrop_crate*\",\"ExpansionAirdropContainer*\"],\"icon\":\"cube\",\"label\":\"Airdrop crate\"}]}" >"$tree/profiles/dzo/admin/config.json"
 chmod 600 "$work/secrets/admin/t1.token" "$tree/profiles/dzo/admin/config.json"
 "$work/dzo" token create tester --role admin --config "$work/config.yaml" >"$work/api.token"
 chmod 600 "$work/api.token"
@@ -1248,7 +1487,7 @@ start_serve() {
 start_server() {
 	local log="$1"
 	(cd "$tree" && ulimit -c 0 && exec ./DayZServer -config=serverDZ.cfg -profiles=profiles \
-		"${modargs[@]}" "-servermod=@dzo-admin;@dzo-client-probe;@dzo-garage-probe" -port="$game" -nosplash -nopause -dologs -adminlog "${beargs[@]}") >"$log" 2>&1 &
+		"${modargs[@]}" "-servermod=$servermods" -port="$game" -nosplash -nopause -dologs -adminlog "${beargs[@]}") >"$log" 2>&1 &
 	server=$!
 	pids+=("$server")
 	until grep -q 'CREATED -> CONNECTED' "$log" 2>/dev/null; do
@@ -1265,6 +1504,8 @@ feed_has() { grep -Eq "\"kind\":\"$1\".*\"$2\":\"$3\"${4:+.*\"$4\":\"$5\"}" "$wo
 ln -sfn "$work/built/dzo-admin" "$tree/@dzo-admin"
 ln -sfn "$work/tbuilt/dzo-client-probe" "$tree/@dzo-client-probe"
 ln -sfn "$work/tbuilt/dzo-garage-probe" "$tree/@dzo-garage-probe"
+# The probe of the airdrop of Deer Isle names the classes of that mod, so it joins the server only with --deerisle.
+servermods="@dzo-admin;@dzo-client-probe;@dzo-garage-probe"
 modargs=() clientmods=() smods= cmods=
 if [ "$expansion" = 1 ]; then
 	# server folder -> workshop id, and the folder the client knows the same mod by
@@ -1311,6 +1552,24 @@ if [ "$expansion" = 1 ]; then
 }
 J
 fi
+if [ "$deerisle" = 1 ]; then
+	# Deer Isle (1750506510) is a workshop mod with the map and the scripts: the scripts load on any mission, which is
+	# what its airdrop needs. Its scripts build on Community Framework (its atv mod modifies JMAnimRegister of CF), so
+	# CF loads with it. -mod takes one list, so the names are appended to Expansion's list when both are on.
+	ws=${WORKSHOP:-$HOME/.local/share/Steam/steamapps/workshop/content/221100}
+	for m in CF:1559212036:@9dd22c91 DeerIsle:1750506510:@1750506510; do
+		IFS=: read -r name id cname <<<"$m"
+		[ -d "$ws/$id" ] || { echo "workshop mod $id ($name) is missing in $ws (WORKSHOP)" >&2; exit 2; }
+		[ -e "$tree/@$name" ] && continue # --expansion linked it already
+		ln -sfn "$ws/$id" "$tree/@$name"
+		for k in "$ws/$id"/keys/*.bikey; do ln -sf "$k" "$tree/keys/"; done
+		smods="$smods@$name;" cmods="$cmods$cname;"
+	done
+	modargs=("-mod=${smods%;}")
+	clientmods=("-mod=${cmods%;}")
+	ln -sfn "$work/tbuilt/dzo-deerisle-probe" "$tree/@dzo-deerisle-probe"
+	servermods="$servermods;@dzo-deerisle-probe"
+fi
 if [ "$bicycles" = 1 ]; then
 	# The DayZBicycle mod needs the Survivor Animations mod loaded first (its scripts build on it), and
 	# ArmA Bikes builds on DayZBicycle. All three are workshop mods: dzo loads those as client mods
@@ -1343,10 +1602,18 @@ beargs=()
 [ "$bans" = 1 ] && beargs=("-BEpath=$tree/profiles/battleye")
 echo "== $product server $srv, game port $game, work dir $work"
 start_server "$work/server.log"
-# The experimental server logs 'Leaked BunkerBroadcastManager' without any mod.
+# The experimental server logs 'Leaked BunkerBroadcastManager' without any mod. Every other SCRIPT (E) is an error,
+# a runtime exception too, with or without a stack: the one that the Deer Isle mod raises at its start is left out,
+# and only that one (its FinderOuter addon fills the search manager with items whose temperature component the
+# mission lacks), and only when the mod is on.
+note=""
+[ "$deerisle" = 1 ] && note=" and the start of the Deer Isle mod"
 s=0
-grep -E 'SCRIPT +\(E\)' "$script" | grep -qv 'BunkerBroadcast' && s=1
-verdict "scripts compile: no SCRIPT (E) beyond vanilla noise" $s
+if [ -n "$(compile_errors "$script" "$deerisle")" ]; then
+	compile_errors "$script" "$deerisle" >&2
+	s=1
+fi
+verdict "scripts compile: no SCRIPT (E) beyond vanilla noise$note" $s
 
 if [ "$bans" = 1 ]; then
 	waitfor 60 "'$work/dzo' rcon exec --addr 127.0.0.1:$rcon --password '$rconpw' version >/dev/null 2>&1" || { bad "rcon: BattlEye answers"; exit 1; }

@@ -483,6 +483,69 @@ func TestFlagMarkersAreOperatorOnly(t *testing.T) {
 	}
 }
 
+// The airdrops are for operators and above: a crate brings the best loot of the map, and a plane marks where it
+// comes down. The rule of the layer says who sees it, for a watched object as for the place that dzo-admin reports
+// itself (source "airdrops"), and for the layer entry of the list.
+func TestAirdropLayersAreOperatorOnly(t *testing.T) {
+	e := newEnv(t)
+	// As dzo serve wires it: the shipped rules of the map, merged with the site's rules (a site rule replaces the
+	// shipped one of the same layer).
+	style := func(rules ...admin.WatchRule) {
+		e.alpha.Styles = map[string]admin.Layer{}
+		for _, r := range rules {
+			e.alpha.Styles[r.Layer] = admin.Layer{Name: r.Layer, Icon: r.Icon, Color: r.Color, Visibility: r.Visibility}
+		}
+	}
+	count := func(role Role, path string) int {
+		t.Helper()
+		c, b := e.do("GET", "/api/v1/instances/alpha/"+path, e.token(role, nil, false), "")
+		require.Equal(t, 200, c)
+		var list []json.RawMessage
+		require.NoError(t, json.Unmarshal(b, &list))
+		return len(list)
+	}
+	// The mod sends its markers admin-only. "Airdrop planes" is a layer of a watch rule only, "Airdrop targets" is
+	// a layer the mod defines.
+	sync := func(targets ...admin.Marker) {
+		markers := []admin.Marker{{Layer: "Airdrop planes", ID: "w1", Shape: "point", X: 1, Z: 2, Icon: "plane", Source: "watch", Visibility: "admin"}}
+		e.alpha.Sync(admin.SyncRequest{Proto: 1, Hello: true, ModVersion: "0.13.0", World: "chernarusplus",
+			Markers: append(markers, targets...),
+			Layers:  []admin.Layer{{Name: "Airdrop targets", Icon: "bullseye", Color: "#ef2d56", Visibility: "operator"}},
+		})
+	}
+	watched := admin.Marker{Layer: "Airdrop targets", ID: "w2", Shape: "point", X: 3, Z: 4, Icon: "bullseye", Source: "watch", Visibility: "admin"}
+	planned := admin.Marker{Layer: "Airdrop targets", ID: "p1", Shape: "point", X: 3, Z: 4, Icon: "bullseye", Source: "airdrops", Visibility: "admin"}
+
+	style(admin.VanillaEventWatch()...)
+	sync(planned)
+	for role, want := range map[Role]int{RoleViewer: 0, RoleModerator: 0, RoleOperator: 2, RoleAdmin: 2} {
+		assert.Equal(t, want, count(role, "map/markers"), "markers, %s", role)
+		assert.Equal(t, want, count(role, "layers"), "layers, %s", role)
+	}
+
+	// A site replaces the rule of that layer: it counts for the watched flare and for the planned position, and the
+	// layer entry says the same.
+	style(append(admin.VanillaEventWatch(), admin.WatchRule{Layer: "Airdrop targets", Icon: "bullseye", Color: "#ef2d56", Visibility: "moderator"})...)
+	for role, want := range map[Role]int{RoleViewer: 0, RoleModerator: 1, RoleOperator: 2, RoleAdmin: 2} {
+		assert.Equal(t, want, count(role, "map/markers"), "override, %s", role)
+		assert.Equal(t, want, count(role, "layers"), "override layers, %s", role)
+	}
+	// The flare and the planned position of that layer follow the rule together; the plane of the other layer is
+	// still for operators only.
+	sync(watched, planned)
+	assert.Equal(t, 2, count(RoleModerator, "map/markers"), "the flare and the planned position follow the rule")
+	assert.Equal(t, 1, count(RoleModerator, "layers"), "one layer for the site's moderator")
+
+	// Without a rule of the layer (vanilla_events: false) the visibility of the mod stays: the mod's own marker is
+	// for operators, and a watched marker without a rule is admin-only, as every marker without a visibility is.
+	style()
+	sync(admin.Marker{Layer: "Airdrop targets", ID: "p1", Shape: "point", X: 3, Z: 4, Icon: "bullseye", Source: "airdrops", Visibility: "operator"})
+	assert.Equal(t, 0, count(RoleViewer, "map/markers"), "no rule: the viewer sees none")
+	assert.Equal(t, 1, count(RoleOperator, "map/markers"), "no rule: the operator sees the planned position")
+	assert.Equal(t, 1, count(RoleOperator, "layers"), "no rule: the operator sees that layer")
+	assert.Equal(t, 2, count(RoleAdmin, "map/markers"), "no rule: the watched marker of the mod is admin-only")
+}
+
 // Raising a flag needs the flag.raise permission: moderators have it not, operators do.
 func TestRaiseFlagNeedsOperator(t *testing.T) {
 	e := newEnv(t)

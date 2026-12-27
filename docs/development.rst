@@ -352,6 +352,26 @@ the player (``DZO-VIEW`` lines in the client's own script log). The server's veh
 says where the server has a vehicle. The check is that a moved bike appears at the new place and
 on the ground, in the client's view. That check is the only one that catches a move that never
 reaches the players.
+``--deerisle`` loads the Deer Isle workshop mod (1750506510) on the server and checks its airdrop on the map,
+through the marker API of ``dzo serve``. The mod needs Community Framework, so that loads with it. A probe starts a
+real airdrop of the mod, so no run waits for its timer: the plane flies a short flight at a low speed, and the mod
+drops the crate when the plane passes the drop position. The checks are: the flare is a marker of the
+``Airdrop targets`` layer at the drop position, before any plane; the plane is a marker of the
+``Airdrop planes`` layer, and that marker moves in x and z; after the drop a marker of the ``Airdrop crates`` layer
+that was not there before stands at the drop position, and the flare is gone. The mod brings its own map, and its
+mission files are not in the Steam workshop cache, so the run loads it on the standard test mission, which is enough
+for an airdrop. A run with ``--deerisle`` leaves the checks of the event feed out: the victim classes of the probe
+are the survivors of that mod then, and their collision ends the server on a map that is not their own (a crash of
+the mod, not of dzo). ``--deerisle --expansion`` runs both airdrop checks in one run.
+
+The airdrop checks of DayZ Expansion (``--expansion``) are the same for its own airdrop: a real plane of the mod
+flies to a place of the test with a container. The place that the plane plans to drop at is a marker of the
+``Airdrop targets`` layer, with the icon and the colour of the flare of Deer Isle and for operators, before the
+drop. Its plane is a marker of the ``Airdrop planes`` layer, and that marker moves in x and z. After the drop a new
+marker of the ``Airdrop crates`` layer stands at the drop place, the place is gone, and the plane is gone when it
+leaves the map. The checks name the markers of this airdrop after the id of its plane, so an airdrop that
+Expansion's own missions start on the same map cannot pass them.
+
 ``--bicycles`` loads the Survivor Animations mod (2918418331), the DayZBicycle mod (2971190303)
 and ArmA Bikes (2971993210) on the server, without a client. The bicycle mods need Survivor
 Animations first. It checks that their bicycles are listed with the kind ``bicycle``. The bicycles
