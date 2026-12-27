@@ -339,7 +339,9 @@ installation (default: the local ``serve.listen``). They need the
      - spawn a vehicle with its parts and fuel at a position, 0.3 m above the highest surface there (a boat: 1 m above the water). The
        answer holds the id of the new vehicle: ``n<low>.<high>`` until the game gives it a persistent id, then ``v...``; both work
    * - ``dzo vehicle repair <instance> <id> [--scope all|engine|parts|wheels|fluids|missing]``
-     - repair a vehicle; ``all`` also refuels it and fits missing parts
+     - repair a vehicle; ``all`` also refuels it and fits missing parts. ``parts`` and ``all`` fill every battery
+       that the vehicle carries to full, after its health is repaired (a damaged battery stores less); ``wheels``
+       leaves the batteries alone, because a battery is no wheel
    * - ``dzo vehicle flip <instance> <id>``
      - stand a vehicle upright on its wheels, with speed and spin at zero; it keeps its height when that is above the highest surface
    * - ``dzo vehicle uncover <instance> <id>``

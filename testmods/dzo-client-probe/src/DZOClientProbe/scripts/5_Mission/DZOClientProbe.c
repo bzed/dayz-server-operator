@@ -15,7 +15,10 @@
 // the base the "destroyflag" trigger makes, and a file $profile:dzo_probe/base builds a flag kit with the
 // first player as its builder, so the bases list names them. The player is the only thing the probe touches.
 // Without a player, a codelock with a battery ("codelock", for the charge of a flag) and a plain flag with a
-// crate and an uncrewed car inside its radius ("destroyflag", for the destroy) go up.
+// crate and an uncrewed car inside its radius ("destroyflag", for the destroy) go up, and a file
+// $profile:dzo_probe/battery makes a car at 7700 7700 whose battery is at 20 % and half of its health
+// ("DZO-PROBE battery made ..."); a file $profile:dzo_probe/charge reports that battery again, after dzo
+// repaired the car ("DZO-PROBE battery after ... charge=1.00").
 modded class MissionServer
 {
 	// How many component indices of an object the part lookup below reads. A component index is not
@@ -33,6 +36,10 @@ modded class MissionServer
 	// The bolt of the last "bolt" trigger: the player line reports whether it is still stuck (it has a parent)
 	// or lies on the ground.
 	protected EntityAI m_Bolt;
+	// The car of the "battery" trigger: its battery starts at 20 % and half of its health, and the "charge"
+	// trigger reports it after dzo repaired the car. A damaged battery stores less, so a charge before the
+	// repair would stay below full.
+	protected EntityAI m_BatteryCar;
 
 	override void OnInit()
 	{
@@ -175,6 +182,16 @@ modded class MissionServer
 			DeleteFile("$profile:dzo_probe/parts");
 			DZOProbeParts(Vector(7400, 0, 7400), "bare");
 			DZOProbeParts(Vector(7600, 0, 7600), "spawned");
+		}
+		if (FileExist("$profile:dzo_probe/battery"))
+		{
+			DeleteFile("$profile:dzo_probe/battery");
+			DZOProbeBatteryMake();
+		}
+		if (FileExist("$profile:dzo_probe/charge"))
+		{
+			DeleteFile("$profile:dzo_probe/charge");
+			DZOProbeBatteryCharge();
 		}
 		if (FileExist("$profile:dzo_probe/ground"))
 		{
@@ -608,6 +625,78 @@ modded class MissionServer
 				parts = parts + car.GetInventory().GetAttachmentFromIndex(a).GetType() + "+";
 			Print("DZO-PROBE parts " + tag + " " + car.GetType() + " " + parts);
 		}
+	}
+
+	// The battery of a car of this mod: every battery of a vehicle is a VehicleBattery in the scripts (CarBattery,
+	// TruckBattery, AircraftBattery, and the vehicles of the Expansion pack carry the vanilla ones). The cast
+	// decides, not IsKindOf: the config has no class of that name, so IsKindOf is false for every battery.
+	VehicleBattery DZOProbeBattery(EntityAI car)
+	{
+		if (!car)
+			return null;
+		GameInventory inv = car.GetInventory();
+		for (int i = 0; inv && i < inv.AttachmentCount(); i++)
+		{
+			VehicleBattery battery = VehicleBattery.Cast(inv.GetAttachmentFromIndex(i));
+			if (battery)
+				return battery;
+		}
+		return null;
+	}
+
+	// DZO-PROBE battery <tag> <type> charge=<0..1> health=<0..1> max=<j>: the battery of the car of the
+	// "battery" trigger. A damaged battery stores less (reduceMaxEnergyByDamageCoef), so "charge" must be 1.00
+	// only when the charge came after the repair.
+	void DZOProbeBatteryLine(string tag, EntityAI car, VehicleBattery battery)
+	{
+		string type = "none";
+		if (car)
+			type = car.GetType();
+		// One statement per line: Enforce Script ends a statement at the end of its line.
+		string text = "DZO-PROBE battery " + tag + " " + type;
+		text = text + " charge=" + DZOProbeF2(battery.GetCompEM().GetEnergy0To1());
+		text = text + " health=" + DZOProbeF2(battery.GetHealth01("", "")) + " max=" + DZOProbeF2(battery.GetCompEM().GetEnergyMax());
+		Print(text);
+	}
+
+	// The "battery" trigger: a car at 7700 7700 whose battery is at 20 % of its health-limited maximum, and at
+	// half of its health.
+	void DZOProbeBatteryMake()
+	{
+		vector pos = Vector(7700, 0, 7700);
+		pos[1] = GetGame().SurfaceY(pos[0], pos[2]);
+		Object car = GetGame().CreateObjectEx("CivilianSedan", pos, ECE_PLACE_ON_SURFACE | ECE_CREATEPHYSICS);
+		m_BatteryCar = EntityAI.Cast(car);
+		if (!m_BatteryCar)
+		{
+			Print("DZO-PROBE battery made none");
+			return;
+		}
+		m_BatteryCar.OnDebugSpawn();
+		// types.xml gives these cars 3 seconds, and no player is near to keep them alive.
+		m_BatteryCar.SetLifetimeMax(3600);
+		m_BatteryCar.SetLifetime(3600);
+		VehicleBattery battery = DZOProbeBattery(m_BatteryCar);
+		if (!battery)
+		{
+			Print("DZO-PROBE battery made " + m_BatteryCar.GetType() + " without a battery");
+			return;
+		}
+		battery.SetHealth("", "", battery.GetMaxHealth("", "") * 0.5);
+		battery.GetCompEM().SetEnergy0To1(0.2);
+		DZOProbeBatteryLine("made", m_BatteryCar, battery);
+	}
+
+	// The "charge" trigger: the battery of that car again, after dzo repaired the car.
+	void DZOProbeBatteryCharge()
+	{
+		VehicleBattery battery = DZOProbeBattery(m_BatteryCar);
+		if (!battery)
+		{
+			Print("DZO-PROBE battery after none");
+			return;
+		}
+		DZOProbeBatteryLine("after", m_BatteryCar, battery);
 	}
 
 	// DZO-PROBE vehicle <type> x=<x> z=<z> clearance=<m> tilt=<deg>: every Transport in the world. clearance is the

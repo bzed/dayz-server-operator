@@ -649,6 +649,43 @@ line=$(grep "DZO-PROBE parts spawned Offroad_02 " "$script" | tail -1 || true)
 [ "$s" = 0 ] || echo "$line" >&2
 verdict "spawn vehicle: with both headlights and the battery" $s
 
+# A repair fills the battery too. The game lowers the energy that a battery stores with its damage, so the
+# charge comes after the repair of its health: the probe's car has a battery at 20 % of its damaged maximum and
+# half of its health, and it must be at 1.00 afterwards (a charge before the repair would stay below full).
+s=0
+touch "$tree/profiles/dzo_probe/battery"
+waitfor 60 "grep -q 'DZO-PROBE battery made CivilianSedan charge=' '$script'" || s=1
+# the probe reports the charge it set: a car without a battery would not do (it says so on that line)
+made=$(grep 'DZO-PROBE battery made CivilianSedan charge=' "$script" | tail -1 || true)
+if [ -n "$made" ]; then
+	mc=$(sed -n 's/.*charge=\([0-9.]*\).*/\1/p' <<<"$made")
+	mh=$(sed -n 's/.*health=\([0-9.]*\).*/\1/p' <<<"$made")
+	awk -v c="$mc" -v h="$mh" 'BEGIN{exit !(c > 0.1 && c < 0.3 && h > 0.4 && h < 0.6)}' || s=1
+fi
+[ "$s" = 0 ] || echo "battery made: '$made'" >&2
+verdict "battery: the probe made a car with a battery at 20 % (${made#*DZO-PROBE })" $s
+battery=
+for _ in $(seq 20); do
+	battery=$(vl | awk '$3 == "CivilianSedan" && $4 > 7695 && $4 < 7705 {print $1}' | head -1)
+	[ -n "$battery" ] && break
+	sleep 3
+done
+s=0
+[ -n "$battery" ] || s=1
+verdict "battery: the car is listed" $s
+if [ -n "$battery" ]; then
+	s=0
+	"$work/dzo" vehicle repair t1 "$battery" --config "$work/config.yaml" --token-file "$work/api.token" >/dev/null || s=1
+	verdict "battery: repair" $s
+	touch "$tree/profiles/dzo_probe/charge"
+	waitfor 60 "grep -q 'DZO-PROBE battery after CivilianSedan' '$script'" || true
+	line=$(grep 'DZO-PROBE battery after CivilianSedan ' "$script" | tail -1 || true)
+	s=1
+	grep -q 'charge=1.00' <<<"$line" && grep -q 'health=1.00' <<<"$line" && s=0
+	[ "$s" = 0 ] || echo "battery after the repair: '$line'" >&2
+	verdict "battery: full after the repair (${line#*DZO-PROBE })" $s
+fi
+
 # The probe reports the clearance and the tilt of the vehicles: a spawned car stands on the ground.
 s=0
 "$work/dzo" vehicle spawn t1 OffroadHatchback --x 7600 --z 7650 --config "$work/config.yaml" --token-file "$work/api.token" >/dev/null || s=1
