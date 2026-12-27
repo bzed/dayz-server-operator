@@ -81,8 +81,12 @@ The backup policy is the ``backup:`` block in the site repository. Put it in
 (see :doc:`configuration`). A key the instance leaves unset is taken from the
 defaults, so the instance only needs the values that differ. This applies to
 ``keep_by_reason`` as a whole, not per reason. Keys set in neither place get the
-built-in values. Commit the change. Then run ``dzo site pull`` on the host.
-``dzo site validate`` checks the file.
+built-in values.
+
+Commit the change. Then run ``dzo site pull`` on the host.
+``dzo site validate`` checks the file. Then run ``dzo instance apply <name>``,
+``dzo units sync``, or **Apply** in the web interface (:ref:`web-config-notice`), so the
+``backup.schedule`` timers take effect.
 
 .. code-block:: yaml
 

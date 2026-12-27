@@ -621,7 +621,8 @@ Changed configuration
 A change of the site has no effect until it is applied (:ref:`applying`). These routes tell if there is such a change,
 and apply it.
 
-``GET /config/state`` answers ``200``:
+``GET /config/state`` compares the checkout of the host (``paths.site``) with the site that ``dzo serve``
+loaded. It answers ``200``:
 
 .. code-block:: json
 
@@ -644,7 +645,7 @@ and apply it.
        or disable yet, because a step failed. An empty list means that everything is applied. A unit that
        dzo holds back because an update waits for the next restart job is not in the list
    * - ``more``
-     - ``true`` when there are other changed files that are not in ``changed``: you may not see them, or there are too many
+     - ``true`` when there are other changed files that are not in ``changed``: you cannot see them, or there are too many
    * - ``error``
      - why the configuration does not load, for example a syntax error in an ``instance.yaml``. The field is left out when
        there is no error. While there is one, you cannot apply the configuration
@@ -655,21 +656,24 @@ and apply it.
        ``true`` only if each step worked: the write of the units, ``daemon-reload``, ``enable``, ``disable`` and the reload of
        ``dzo serve``. An update that waits is not an error, and a mod that is not downloaded yet is not one either:
        the server keeps the unit that it has, or gets none if it is new, and ``output`` has a warning. ``ok`` is
-       ``false`` also when the unit did not start, when a signal or the time limit of five minutes ended it, and when it
+       ``false`` also when the unit did not start, when a signal or the time limit of 5 minutes ended it, and when it
        ended without a result. ``output`` has the reason. An apply on the command line is not here
    * - ``announce``
      - the countdown in ``defaults.restarts.announce`` of ``site.yaml``, for a form that stops all servers
 
-``dzo serve`` compares the files when somebody asks, but at most once a minute, and again after a reload and
-after an apply. So a change can show up to one minute late. It compares the content: a file with only a new time is not
-changed. Files of git (``.git``) do not count. dzo does not follow symbolic links, but a link to another target is a
-change. With more than 50000 files in the site there is no comparison: ``error`` says so. Then apply the configuration
-on the command line.
+``dzo serve`` compares the files when somebody asks, but at most once per minute, and again after a reload and
+after an apply. So a change can show up to 1 minute late. It compares the content: a file with only a new time is not
+changed. Files of git (``.git``) do not count.
+
+dzo does not follow symbolic links, but a link to another target is a change. With more than 50000 files in the
+site there is no comparison: ``error`` says so. Then apply the configuration on the command line.
 
 dzo does not read a file above 64 MiB. In one look, it reads at most 256 MiB of files that are new or changed, the
-smallest files first. For all other files it compares the size and the time of the last change. So dzo does not notice a
-change of such a file if the size stays the same and a tool sets the old time again. If only the time changes, such a file
-is in ``changed``. A look has 25 seconds for its answer (``504`` after that). The next request continues with it.
+smallest files first. For all other files it compares the size and the time of the last change.
+
+So dzo does not notice a change of such a file if the size stays the same and a tool sets the old time again. If
+only the time changes, such a file is in ``changed``. A look has 25 seconds for its answer (``504`` after that).
+The next request continues with it.
 
 What you see depends on your role:
 
@@ -683,16 +687,26 @@ A person who used the web interface has their name in ``actor``, as in the state
 A person without a name stays ``<token name>:<Steam ID>``.
 
 ``POST /config/apply`` runs ``dzo units sync`` as the systemd unit ``dzo-apply@site.service``. It has no body and needs
-``config.apply`` (``admin`` on ``*``). It writes the units and the timers, and ``dzo serve`` reads the site again. It does not
-start, stop or restart a game server. dzo examines the configuration first. The answer is ``202`` with
-``{"applying": true}`` when the unit has started. If that takes more than 25 seconds, the answer is also ``202``, and dzo
-continues. The unit can then still fail to start, for example because the configuration has an error. In both cases, ask for
-``GET /config/state`` until ``applying`` is gone, and look at ``last``: it also has the reason why the unit did not start.
+``config.apply`` (``admin`` on ``*``). It writes the units and the timers, and ``dzo serve`` reads the site again. It
+does not run ``dzo site pull``: a commit that somebody pushed to ``site.remote`` arrives with ``dzo site pull``, or in
+the ``behind`` box of the **Settings** page (**Fetch and apply**, see :ref:`web-settings-behind`). It does not start,
+stop or restart a game server.
 
-The errors have ``{"error"}``: ``409`` when the configuration has an error (the text has it) or is being applied already,
-``400`` for a body other than ``{}``, ``403`` without the permission, ``429`` for the rate limit of 30 per minute,
-``502`` or ``504`` when systemd did not start the unit, and ``503`` when this ``dzo serve`` cannot do it. Each request
-with the permission writes an audit entry with the action ``config.apply``.
+dzo examines the configuration first. The answer is ``202`` with ``{"applying": true}`` when the unit has started. If
+that takes more than 25 seconds, the answer is also ``202``, and dzo continues. The unit can then still fail to start,
+for example because the configuration has an error. In both cases, ask for ``GET /config/state`` until ``applying`` is
+gone. Then look at ``last``: it also has the reason why the unit did not start.
+
+The errors have ``{"error"}``:
+
+* ``409``: the configuration has an error (the text has it), or an apply already runs
+* ``400``: a body other than ``{}``
+* ``403``: no permission
+* ``429``: the rate limit of 30 per minute
+* ``502`` or ``504``: systemd did not start the unit
+* ``503``: this ``dzo serve`` cannot do it
+
+Each request with the permission writes an audit entry with the action ``config.apply``.
 
 The unit runs ``dzo units sync --result <paths.db>/apply.json``. ``--result`` is an internal flag. It writes the result to the
 file that ``last`` comes from.
@@ -783,8 +797,8 @@ The page of a server
    * - ``blocked``
      - ``auto_push`` (``site.auto_push`` is false), ``remote`` (``site.remote`` is not set, or there is no checkout
        of the servers), ``unreachable`` (the remote did not answer), ``dirty`` (the checkout has changed files),
-       ``ahead`` (the checkout has commits that the branch does not have), ``split`` (the two have parted). The
-       field is left out when nothing stands in the way
+       ``ahead`` (the checkout has commits that the branch does not have), ``split`` (the branch and the checkout
+       have parted). The field is left out when nothing stands in the way
    * - ``zone``
      - the time zone of the host of ``dzo serve``, as a person reads it: the name of the zone with its abbreviation
        now, for example ``Europe/Berlin (CET)``, else only the abbreviation, for example ``CET``. Left out when the
@@ -805,7 +819,7 @@ The page of a server
        setting cannot read comes as the text of the file, in quotes, so that a caller can show it and leave it as it
        is: do not take it for a value of that kind
    * - ``ways``
-     - how the two restart countdowns reach the players: shown, not edited
+     - how the 2 restart countdowns reach the players: shown, not edited
    * - ``locals``
      - the local mods of the repository that the server does not list
    * - ``behind``
@@ -840,10 +854,10 @@ The body of a review and of a save
    * - ``quiet_off``, ``quiet_on`` ``{"setting"}``
      - comments the line out, or takes it back in
 
-``base`` is the commit that the page was made from. dzo compares only what the edits change: if that is the same in
-the newest commit, they go on top of it, whatever else changed. ``message`` is the commit message: valid UTF-8, at
-most 2000 bytes, no control characters but the ends of its lines. Without one dzo proposes it from the changes. The
-author is the name of the person in dzo, else the name of the token: never the Steam ID.
+``base`` is the commit that the page was made from. dzo compares only what the edits change. If that part is the
+same in the newest commit, the edits go on top of it, whatever else changed. ``message`` is the commit message:
+valid UTF-8, at most 2000 bytes, no control characters but the ends of its lines. Without one dzo proposes it from
+the changes. The author is the name of the person in dzo, else the name of the token: never the Steam ID.
 
 The review
 ~~~~~~~~~~
@@ -861,15 +875,16 @@ The review
    }
 
 The lines are only the changed ones of each file: never other lines of a file, and never a secret of the site.
-``effects`` say what happens and when, ``warnings`` what a person should know, ``also_in`` the same change on another
-server, ready to add to the same save, and ``along`` the commits of others that come to the servers with this save.
+``effects`` say what happens and when. ``warnings`` say what a person must know. ``also_in`` is the same change on
+another server, ready to add to the same save. ``along`` is the commits of others that come to the servers with
+this save.
 
 The save and its phases
 ~~~~~~~~~~~~~~~~~~~~~~~
 
 ``POST /config/save`` answers ``202 {"id": "..."}`` when the service of the save has started. The save runs as the
-systemd unit ``dzo-apply@save.service`` and outlives the request and a restart of ``dzo serve``. One save runs at a
-time: while its unit runs, a second one answers ``409`` with the record of the first, who began it and when.
+systemd unit ``dzo-apply@save.service`` and outlives the request and a restart of ``dzo serve``. One save runs at
+a time. While its unit runs, a second one answers ``409`` with the record of the first, who began it and when.
 
 ``GET /config/save`` answers the record:
 
@@ -889,7 +904,7 @@ time: while its unit runs, a second one answers ``409`` with the record of the f
    * - ``began``, ``updated``, ``ended``
      - when the save began, when the record changed last, and when it ended
    * - ``download``
-     - the mod that is being downloaded: ``mod``, ``title``, ``done``, ``total``, and ``waiting`` while it waits for
+     - the mod that dzo downloads: ``mod``, ``title``, ``done``, ``total``, and ``waiting`` while it waits for
        another download of Steam
    * - ``round``
      - the second or third try, when the branch got a commit while the save worked on it
@@ -904,11 +919,11 @@ time: while its unit runs, a second one answers ``409`` with the record of the f
    * - ``audited``
      - ``true`` when the audit log has the end of this save
    * - ``running``
-     - ``true`` while the service of the save runs. It is ``true`` as well while systemd does not answer: nobody may
-       be told that a save ended while it may run. An ended save is not asked about: ``running`` is ``false``
+     - ``true`` while the service of the save runs. It is ``true`` as well while systemd does not answer: nobody can
+       be told that a save ended while it can still run. An ended save is not asked about: ``running`` is ``false``
 
-``POST /config/save/cancel`` answers when the record says how the save ended, and after ten seconds at the latest: a
-save that has not ended then is no error, and ``GET /config/save`` says how far it is. Until ``pushing`` a cancel
+``POST /config/save/cancel`` answers when the record says how the save ended, and after 10 seconds at the latest.
+A save that has not ended then is no error: ``GET /config/save`` says how far it is. Until ``pushing`` a cancel
 works, also while the save waits for Steam. From ``pushing`` on, and for an ended save, the answer is ``409``.
 
 The errors
@@ -943,7 +958,7 @@ The errors of these routes have ``{"error"}`` and, when it is known, the field o
      - the remote, Steam or the last save did not answer. Nothing was started
    * - ``503``
      - none
-     - systemd did not say whether the save runs, and it may run: ``GET /config/save`` says what its record holds,
+     - systemd did not say whether the save runs, and it can still run: ``GET /config/save`` says what its record holds,
        and ``dzo serve`` settles it
    * - ``500``
      - none

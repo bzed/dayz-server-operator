@@ -383,8 +383,9 @@ example, 04:00 with ``minutes: 30`` fires at 03:30. Give every server its own ti
 
 The service of the timer runs ``dzo restart <name> --scheduled --minutes N --lock N --kick N``. These are the numbers
 of ``announce`` at the time of the last ``apply``. A change of the numbers or of the times in ``instance.yaml`` has no
-effect until the next ``dzo instance apply`` or ``dzo units sync``, or until a save of the web interface
-(:ref:`web-settings-times`). So the restart does not move before you apply it.
+effect until the next ``dzo instance apply`` or ``dzo units sync``, or until **Apply** in the web interface
+(:ref:`web-config-notice`), or a save of the web interface (:ref:`web-settings-times`). So the restart does not move
+before you apply it.
 The ``text`` is not in the service: the restart reads it when it starts. The timer fires with an accuracy of one
 second.
 
@@ -435,6 +436,7 @@ If systemd does not read, enable or disable a unit, the command exits with an er
 when no file changed. A restart job prints a warning for a failed ``enable`` or ``disable`` and starts the server.
 
 ``dzo serve`` can do the same for an admin, and it tells which changes are not applied yet: see :ref:`config-routes`.
+In the web interface **Apply** runs it, and the notice on the dashboard lists what waits (:ref:`web-config-notice`).
 
 HTTPS for the web interface and the API, certificate renewal and port 443 are in :ref:`web-https`.
 
@@ -443,7 +445,8 @@ Saving from the web interface
 
 An admin of the whole installation changes the mods and the update times in the web interface
 (:ref:`mods-and-times`). One save makes one commit on the branch and puts it on the servers. It needs
-``site.remote`` and ``site.auto_push: true`` (:doc:`configuration`).
+``site.remote`` and ``site.auto_push: true`` (:doc:`configuration`). :ref:`web-settings-save-what` lists
+the steps of a save and the phase names that the page shows.
 
 A save runs as the transient user service ``dzo-apply@save.service``, which runs ``dzo site save --id <id>``. It
 outlives the browser and a restart of ``dzo serve``, and its name is fixed: two saves never run at once, a second
