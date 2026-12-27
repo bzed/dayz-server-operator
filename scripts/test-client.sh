@@ -421,6 +421,24 @@ bicycle_tests() {
 
 # vjson prints the vehicle list of the API (the height a boat is reported at is its y).
 vjson() { curl -s -H "Authorization: Bearer $(cat "$work/api.token")" "http://127.0.0.1:$api/api/v1/instances/t1/vehicles"; }
+# vlife <type> <x> <z>: the "max" lifetime of the vehicle of that type within 5 m, as the probe reports it
+# (DZO-PROBE vehicle <type> ... max=<seconds> ...), or nothing when the probe has no such line after 24 s.
+vlife() {
+	local type=$1 x=$2 z=$3 line n
+	n=$(wc -l <"$script")
+	touch "$tree/profiles/dzo_probe/vehicles"
+	for _ in $(seq 8); do
+		sleep 3
+		line=$(tail -n +$((n + 1)) "$script" | grep "DZO-PROBE vehicle $type " | awk -v x="$x" -v z="$z" '{
+			for (i = 1; i <= NF; i++) { if ($i ~ /^x=/) px = substr($i, 3); if ($i ~ /^z=/) pz = substr($i, 3); if ($i ~ /^max=/) mx = substr($i, 5) }
+			if (px - x < 5 && x - px < 5 && pz - z < 5 && z - pz < 5) l = mx
+		} END { print l }')
+		[ -n "$line" ] && break
+		touch "$tree/profiles/dzo_probe/vehicles"
+	done
+	echo "$line"
+}
+
 # vprobe <type> <x> <z> [radius] prints "clearance tilt x z" of the vehicle of that type within radius m (default 5)
 # of x/z, as the probe reports it (DZO-PROBE vehicle <type> x= z= clearance= tilt=), or nothing when the probe has
 # no such line after 24 s.
@@ -771,6 +789,21 @@ y=$(bikeat "$bike" .y)
 awk -v y="$y" 'BEGIN{exit !(y != "" && y > 304 && y < 306)}' || s=1
 verdict "motorbike: moved on top of the object at the point (y $y, its top 305.06)" $s
 "$work/dzo" vehicle delete t1 "$bike" --config "$work/config.yaml" --token-file "$work/api.token" >/dev/null || true
+
+# A vehicle that dzo spawns lives at least a day of game time, so that the economy does not take it while players are
+# online; a class whose types.xml lifetime is longer keeps that lifetime, because only a shorter one is raised.
+s=0
+"$work/dzo" vehicle spawn t1 OffroadHatchback --x 7490 --z 7490 --config "$work/config.yaml" --token-file "$work/api.token" | grep -q ok || s=1
+life=$(vlife OffroadHatchback 7490 7490)
+awk -v m="$life" 'BEGIN{exit !(m != "" && m == 86400)}' || s=1
+[ "$s" = 0 ] || echo "lifetime of a spawned OffroadHatchback: '$life' (types.xml has 3)" >&2
+verdict "spawn vehicle: a short lifetime is raised to a day (max $life)" $s
+s=0
+"$work/dzo" vehicle spawn t1 Offroad_02 --x 7510 --z 7490 --config "$work/config.yaml" --token-file "$work/api.token" | grep -q ok || s=1
+life=$(vlife Offroad_02 7510 7490)
+awk -v m="$life" 'BEGIN{exit !(m != "" && m == 3888000)}' || s=1
+[ "$s" = 0 ] || echo "lifetime of a spawned Offroad_02: '$life' (types.xml has 3888000 here)" >&2
+verdict "spawn vehicle: a longer lifetime of types.xml stays (max $life)" $s
 
 # Boats (1.30): BoatScript is not a Car either. Spawned in the water off the coast west of Chernogorsk (far out at
 # sea, at z 300, the server removed them within seconds), they must be listed as kind
@@ -1412,6 +1445,20 @@ done # dzo-be-test is built with armake2, not by dzo; the garage probe is inert 
 
 srv=$("$dev/find-dayzserver.sh" "${exp[@]}")
 "$dev/make-server-tree.sh" "$tree" "$srv" >/dev/null
+# The lifetime of a spawned vehicle is raised to a day, and a longer one of types.xml stays: the test spawns a class
+# whose entry here is above a day (Offroad_02, which the economy never spawns itself, nominal 0) and checks both.
+python3 - "$tree/mpmissions/dayzOffline.chernarusplus/db/types.xml" <<'PY'
+import re
+import sys
+
+path = sys.argv[1]
+s = open(path).read()
+block = re.search(r'(<type name="Offroad_02">.*?</type>)', s, re.S)
+assert block, "types.xml: no entry for Offroad_02"
+entry = re.sub(r'<lifetime>[0-9]+</lifetime>', '<lifetime>3888000</lifetime>', block.group(1), count=1)
+s = s.replace(block.group(1), entry, 1)
+open(path, 'w').write(s)
+PY
 read -r -a ports <<<"$("$dev/free-ports.sh" 4)" # the ports come on one line
 set -- "${ports[@]}"
 game=$1 query=$2 api=$3 mod=$4

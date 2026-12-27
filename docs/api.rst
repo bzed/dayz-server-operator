@@ -1033,7 +1033,9 @@ Acting
      - spawn an item on the ground at a position, as ``give`` with ``target`` ``ground`` does at a player
    * - ``POST /instances/<i>/spawn-vehicle`` ``{"type", "x", "z"}``
      - ``operator``
-     - spawn a vehicle on the ground at a position, with the parts and fuel of the game's debug spawn
+     - spawn a vehicle on the ground at a position, with the parts and fuel of the game's debug spawn. A lifetime
+       that ``types.xml`` gives its class and that is shorter than a day of game time is raised to a day, so the
+       economy does not delete it while players are online; a longer lifetime stays
    * - ``POST /instances/<i>/vehicles/<id>/repair`` ``{"scope"}``
      - ``operator``
      - ``all`` (repair, refuel and fit missing parts), ``engine``, ``parts``,

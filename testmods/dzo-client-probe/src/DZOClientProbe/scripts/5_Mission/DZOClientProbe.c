@@ -792,7 +792,9 @@ modded class MissionServer
 			}
 			vector ori = t.GetOrientation();
 			float tilt = Math.Max(Math.AbsFloat(ori[1]), Math.AbsFloat(ori[2]));
-			Print("DZO-PROBE vehicle " + t.GetType() + " x=" + DZOProbeF2(pos[0]) + " z=" + DZOProbeF2(pos[2]) + " clearance=" + clearance + " tilt=" + DZOProbeF2(tilt) + " boxy=" + DZOProbeF2(box[0][1]) + " y=" + DZOProbeF2(pos[1]) + " ground=" + DZOProbeF2(GetGame().SurfaceY(pos[0], pos[2])));
+			// max= and rest= are the lifetime the economy gives the vehicle and what it has left (EntityAI
+			// GetLifetimeMax/GetLifetime, seconds): dzo's spawn raises a short one to a day and leaves a longer one.
+			Print("DZO-PROBE vehicle " + t.GetType() + " x=" + DZOProbeF2(pos[0]) + " z=" + DZOProbeF2(pos[2]) + " clearance=" + clearance + " tilt=" + DZOProbeF2(tilt) + " boxy=" + DZOProbeF2(box[0][1]) + " y=" + DZOProbeF2(pos[1]) + " ground=" + DZOProbeF2(GetGame().SurfaceY(pos[0], pos[2])) + " max=" + DZOProbeF2(t.GetLifetimeMax()) + " rest=" + DZOProbeF2(t.GetLifetime()));
 		}
 	}
 

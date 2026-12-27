@@ -337,7 +337,9 @@ installation (default: the local ``serve.listen``). They need the
        entity-storage file is lost is marked as having no storage file)
    * - ``dzo vehicle spawn <instance> <class> --x <x> --z <z>``
      - spawn a vehicle with its parts and fuel at a position, 0.3 m above the highest surface there (a boat: 1 m above the water). The
-       answer holds the id of the new vehicle: ``n<low>.<high>`` until the game gives it a persistent id, then ``v...``; both work
+       answer holds the id of the new vehicle: ``n<low>.<high>`` until the game gives it a persistent id, then ``v...``; both work.
+       A lifetime that ``types.xml`` gives its class and that is shorter than a day of game time is raised to a
+       day, so the economy does not delete the vehicle while players are online; a longer lifetime stays
    * - ``dzo vehicle repair <instance> <id> [--scope all|engine|parts|wheels|fluids|missing]``
      - repair a vehicle; ``all`` also refuels it and fits missing parts. ``parts`` and ``all`` fill every battery
        that the vehicle carries to full, after its health is repaired (a damaged battery stores less); ``wheels``
