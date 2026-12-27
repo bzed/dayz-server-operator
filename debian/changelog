@@ -15,9 +15,10 @@ dayz-server-operator (0.14.0-1) trixie; urgency=medium
     role admin on all servers (config.edit). Without the key the pages
     stay read-only.
   * A restart or a start with a changed mod list takes the mod_update
-    snapshot first. A snapshot that fails does not stop the start: the
-    server starts with the new list, with an alert and a note in the
-    restart history.
+    snapshot first, if backup.before has it (the default). If this
+    snapshot fails and no mod update waits, the server starts with the
+    new list, with an alert and a note in the restart history. If an
+    update waits, a failed snapshot still stops the change, as before.
   * dzo mod add, dzo mod remove and dzo instance mods move keep the
     layout and the comments of instance.yaml. dzo mod add writes the
     title of the mod as a comment.
