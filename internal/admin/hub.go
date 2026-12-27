@@ -422,6 +422,9 @@ func (h *Hub) Events() []Event {
 	return out
 }
 
+// airdropTargetLayer is the one layer that dzo-admin defines with a visibility of its own.
+const airdropTargetLayer = "Airdrop targets"
+
 // Layers returns the defined marker layers, plus the layers markers use
 // without defining them.
 func (h *Hub) Layers() []Layer {
@@ -434,8 +437,13 @@ func (h *Hub) Layers() []Layer {
 		seen[l.Name] = true
 		// The rule of the layer says who sees it, as it does for its markers; without one the visibility of the
 		// layer the mod defines stays.
-		if v := h.Styles[l.Name].Visibility; v != "" {
-			l.Visibility = v
+		if rule, ok := h.Styles[l.Name]; ok {
+			switch {
+			case rule.Visibility != "":
+				l.Visibility = rule.Visibility
+			case l.Name == airdropTargetLayer:
+				l.Visibility = "admin"
+			}
 		}
 		out = append(out, l)
 	}
@@ -455,11 +463,14 @@ func (h *Hub) styledLocked(ms []Marker) []Marker {
 	out := append([]Marker(nil), ms...)
 	for i := range out {
 		m := &out[i]
-		site := h.Styles[m.Layer]
-		// The mod marks every marker admin-only; the rule of the layer says who sees it, for a watched object as
-		// for a marker the mod computes itself (the place an Expansion plane plans to drop at).
-		if (m.Source == "watch" || m.Source == "airdrops") && site.Visibility != "" {
+		site, ruled := h.Styles[m.Layer]
+		// The mod marks a watched object admin-only, and the place an Expansion plane plans to drop at
+		// "operator". The rule of the layer says who sees both; a rule without a visibility is admin-only.
+		switch {
+		case (m.Source == "watch" || m.Source == "airdrops") && site.Visibility != "":
 			m.Visibility = site.Visibility
+		case m.Source == "airdrops" && ruled:
+			m.Visibility = "admin"
 		}
 		if m.Icon != "" && m.Color != "" {
 			continue

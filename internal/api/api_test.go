@@ -536,6 +536,13 @@ func TestAirdropLayersAreOperatorOnly(t *testing.T) {
 	assert.Equal(t, 2, count(RoleModerator, "map/markers"), "the flare and the planned position follow the rule")
 	assert.Equal(t, 1, count(RoleModerator, "layers"), "one layer for the site's moderator")
 
+	// A site rule without a visibility makes the layer admin-only, for the planned position of the mod too.
+	style(admin.WatchRule{Layer: "Airdrop targets", Icon: "bullseye", Color: "#ef2d56"})
+	sync(admin.Marker{Layer: "Airdrop targets", ID: "p1", Shape: "point", X: 3, Z: 4, Icon: "bullseye", Source: "airdrops", Visibility: "operator"})
+	assert.Equal(t, 0, count(RoleOperator, "map/markers"), "rule without visibility: the operator sees none")
+	assert.Equal(t, 0, count(RoleOperator, "layers"), "rule without visibility: the operator sees no layer")
+	assert.Equal(t, 2, count(RoleAdmin, "map/markers"), "rule without visibility: the admin sees both")
+
 	// Without a rule of the layer (vanilla_events: false) the visibility of the mod stays: the mod's own marker is
 	// for operators, and a watched marker without a rule is admin-only, as every marker without a visibility is.
 	style()
