@@ -164,25 +164,27 @@ the file and print what is wrong. A key dzo does not know is ignored.
       An SSH private key (normally below ``paths.secrets``) used to fetch and push the
       site repository. Empty uses ssh's own keys and agent.
    ``auto_push``
-      ``true`` pushes the commit of ``dzo site commit -m <message>`` to ``remote`` at once. ``false`` only
-      commits it in the checkout.
+      ``true`` pushes the commit of ``dzo site commit -m <message>`` to the checkout's ``origin`` remote at
+      once. ``false`` only commits it in the checkout.
 
       ``dzo mod add``, ``dzo mod remove`` and ``dzo instance mods move`` edit
       ``instances/<name>/instance.yaml`` and leave the change uncommitted. Commit it with
-      ``dzo site commit -m <message>``. With ``true`` that command also pushes it.
+      ``dzo site commit -m <message>``. With ``true`` that command also pushes it to ``origin``.
 
       The web interface needs ``true`` to change the site. A save always commits and pushes to ``remote``. With
       ``false`` the pages of the mods and the update times are read-only, and ``dzo site save`` and the save
       routes refuse to run with the reason and the key to set (:ref:`mods-and-times`).
 
-      A save needs a remote that answers and a deploy key that can push to ``branch``. The save fetches the
-      branch and makes the edited lines. It downloads the mods that the change needs and checks the whole site.
-      Then it commits the edited files, pushes them and applies them on the servers. It writes one commit, with
-      the name of the person who saved.
+      A save needs a remote that answers and credentials that can push to ``branch`` (for example,
+      ``deploy_key_path``, SSH keys or HTTPS credentials). The save fetches the branch and makes the edited
+      lines. It downloads the mods that the change needs and checks the whole site. Then it commits the edited
+      files, pushes them and applies them on the servers. It writes one commit, with the name of the person who
+      saved.
 
       A change of ``auto_push`` counts at the next look at the pages, without a restart. ``remote``,
-      ``branch`` and ``deploy_key_path`` are read when ``dzo serve`` starts. A changed key or URL counts after
-      a restart of ``dzo serve``.
+      ``branch`` and ``deploy_key_path`` are read when ``dzo serve`` starts. A changed key or URL counts for
+      web saves after a restart of ``dzo serve``; for ``dzo site commit``, also update the checkout's remote
+      with ``git -C <paths.site> remote set-url origin <new URL>``.
 
 ``steam.account``
    The Steam account steamcmd logs in with for downloads. ``dzo steam login`` creates the
