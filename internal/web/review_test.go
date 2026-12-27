@@ -817,6 +817,39 @@ func TestTheListCountsFromTheNextStart(t *testing.T) {
 	assert.Contains(t, body, `<dialog id="ctl"`, "the dialog of a restart")
 }
 
+// A restart that counts down takes the new list at its own time, not at the time of the timer.
+func TestTheListCountsAtTheRestartThatCountsDown(t *testing.T) {
+	e, p := reviewEnv(t)
+	now := time.Date(2026, 12, 24, 14, 48, 0, 0, time.Local)
+	evening := time.Date(2026, 12, 24, 20, 0, 0, 0, time.Local)
+	down := time.Date(2026, 12, 24, 15, 0, 0, 0, time.Local)
+	e.srv.now = func() time.Time { return now }
+	restart := jobs.Record{
+		Request: jobs.Request{ID: "9f2c41d07be6a835", Kind: jobs.KindRestart, Reason: jobs.ReasonManual},
+		Phase:   jobs.PhaseAnnouncing, DownAt: down,
+	}
+	e.hub.SetRestart(jobs.State{Server: "active", Next: &evening, Job: &restart})
+	p.with(func(p *papers) {
+		p.state = ended(savejob.PhaseDone, false)
+		p.view.Mods[2].Running = api.RunningStarts
+	})
+
+	_, body, _ := e.get("/b/main/i/alpha/settings")
+	text := strip(body)
+	assert.Contains(t, text, "The new list counts from the next start, at 15:00", "the restart comes first")
+	assert.NotContains(t, text, "at 20:00", "the time of the timer is not the next start")
+
+	// A stop leaves the server down, so no start has a time to name.
+	stop := restart
+	stop.Kind = jobs.KindStop
+	e.hub.SetRestart(jobs.State{Server: "active", Next: &evening, Job: &stop})
+	_, body, _ = e.get("/b/main/i/alpha/settings")
+	text = strip(body)
+	assert.Contains(t, text, "The new list counts from the next start.")
+	assert.NotContains(t, text, "at 20:00")
+	assert.NotContains(t, text, "at 15:00")
+}
+
 // A server that systemd gave up on gets a start, not a restart.
 func TestTheNewListInAServerThatIsDown(t *testing.T) {
 	e, p := reviewEnv(t)

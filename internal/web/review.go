@@ -845,8 +845,11 @@ func (s *Server) afterOf(r *http.Request, b *Backend, inst string, st admin.Stat
 	after := &afterSave{}
 	if rec.Phase == savejob.PhaseDone && modsBehind(view) && changesList(rec.Edits) {
 		after.Text = "The new list counts from the next start"
-		if at := s.lineFor(r, b.Name, st).At; !at.IsZero() {
-			after.Text += ", at " + clock(at, s.now())
+		// A restart that counts down takes the list before the timer does, and a stop names no start.
+		if st.Restart != nil {
+			if at := st.Restart.NextStart(); !at.IsZero() {
+				after.Text += ", at " + clock(at, s.now())
+			}
 		}
 		after.Text += "."
 		if st.Restart != nil && canOn(r, inst).Control {

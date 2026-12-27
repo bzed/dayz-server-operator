@@ -344,17 +344,18 @@ func (c *Control) savingNow(ctx context.Context) bool {
 	return err != nil || up // nobody runs two applies
 }
 
-// Next is the next scheduled restart of a server, the zero time when there is none or when systemd did not
-// say. Watch keeps it for the pages of the configuration.
+// Next is when a server starts next, which is when a configuration that is saved now counts: the time that a
+// restart which counts down goes down and starts the server again, else the next scheduled restart. The zero
+// time means that no start has a time to name, see jobs.State.NextStart. Watch keeps the state for the pages
+// of the configuration.
 func (c *Control) Next(name string) time.Time {
 	c.mu.Lock()
-	a := c.answer
-	c.mu.Unlock()
-	next := a.units.NextRestart(name)
-	if !next.Known {
+	defer c.mu.Unlock()
+	known := c.servers[name]
+	if known == nil {
 		return time.Time{}
 	}
-	return next.Next
+	return compose(name, *known, c.answer, c.oldest()).NextStart()
 }
 
 // saveLookDue reports whether Watch looks at the record of a save now: its file changed, or the record that
