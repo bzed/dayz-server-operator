@@ -77,6 +77,7 @@ func (s State) WithoutActors() State {
 	}
 	if s.Last != nil {
 		s.Last.Error = texts.Replace(s.Last.Error)
+		s.Last.Note = texts.Replace(s.Last.Note)
 	}
 	return s
 }
@@ -115,7 +116,7 @@ func (s State) WithoutDetails() State {
 		s.Maintenance.Message = ""
 	}
 	if s.Last != nil {
-		s.Last.Error = ""
+		s.Last.Error, s.Last.Note = "", ""
 	}
 	return s
 }

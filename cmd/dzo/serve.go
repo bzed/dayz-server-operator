@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/bzed/dayz-server-operator/internal/admin"
 	"github.com/bzed/dayz-server-operator/internal/api"
 	"github.com/bzed/dayz-server-operator/internal/config"
+	"github.com/bzed/dayz-server-operator/internal/configview"
 	"github.com/bzed/dayz-server-operator/internal/control"
 	"github.com/bzed/dayz-server-operator/internal/instance"
 	"github.com/bzed/dayz-server-operator/internal/serve"
@@ -41,6 +43,38 @@ func newServeCmd() *cobra.Command {
 			}
 			logf := func(f string, a ...any) { _, _ = fmt.Fprintf(cmd.ErrOrStderr(), f+"\n", a...) }
 			hubs := admin.NewRegistry(serve.TokenDir(cfg))
+			// The web interface edits the site in a clone of its own, and shows the newest commit of the
+			// branch: neither is the checkout that the servers read.
+			branch := cfg.Site.Branch
+			if branch == "" {
+				branch = "main"
+			}
+			web := filepath.Join(cfg.Paths.Cache, "web")
+			mirror := &configview.Mirror{
+				Repo: &site.Repo{Dir: filepath.Join(web, "view.git"), RemoteURL: cfg.Site.Remote, Branch: branch,
+					DeployKeyPath: cfg.Site.DeployKeyPath, Batch: true},
+				Dir: web,
+			}
+			defer func() { mirror.Close() }() // after the API has stopped
+			ctl := control.New(control.Options{
+				Cfg: cfg, Hubs: hubs, Lifecycle: instance.Lifecycle{UserMode: true}, Launcher: launcherOf(cmd, cfg, configPath), Logf: logf,
+				Units: siteUnits(configPath), Scrub: scrubberOfAll(cfg),
+				Edit: control.EditOptions{
+					Mirror: mirror,
+					Clone: &site.Repo{Dir: saveCloneDir(cfg), RemoteURL: cfg.Site.Remote, Branch: branch,
+						DeployKeyPath: cfg.Site.DeployKeyPath, Batch: true},
+					Audit: admin.NewAudit(serve.AuditLog(cfg)),
+				},
+			})
+			viewer := &configview.Viewer{
+				Mirror: mirror,
+				Servers: &site.Repo{Dir: cfg.Paths.Site, RemoteURL: cfg.Site.Remote, Branch: branch,
+					DeployKeyPath: cfg.Site.DeployKeyPath, Batch: true},
+				Units:   siteUnits(configPath),
+				Details: steamDetails,
+				Next:    ctl.Next,
+				Scrub:   scrubberOfAll(cfg),
+			}
 			return serve.Run(ctx, cfg, serve.Options{
 				Version: version.String(), Reload: reload,
 				Load: func() (*site.Tree, error) { return site.LoadTree(cfg.Paths.Site) },
@@ -48,10 +82,7 @@ func newServeCmd() *cobra.Command {
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "api on %s, mod endpoint on %s\n", apiAddr, modAddr)
 				},
 				Logf: logf, Notify: newNotifier(cfg), Lookups: true,
-				Hubs: hubs, Control: control.New(control.Options{
-					Cfg: cfg, Hubs: hubs, Lifecycle: instance.Lifecycle{UserMode: true}, Launcher: launcherOf(cmd, cfg, configPath), Logf: logf,
-					Units: siteUnits(configPath), Scrub: scrubberOfAll(cfg),
-				}),
+				Hubs: hubs, Control: ctl, Editor: control.NewEditor(ctl, viewer),
 			})
 		},
 	}

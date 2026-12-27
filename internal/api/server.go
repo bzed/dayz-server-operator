@@ -49,6 +49,8 @@ type Server struct {
 	Moderation Moderation
 	// Control restarts, stops and starts the servers; nil answers these routes 503.
 	Control Control
+	// Editor reads, reviews and saves the site from the web interface; nil answers these routes 503.
+	Editor Editor
 	// Vehicles holds the last driver of each vehicle (the vehicle records); nil lists the vehicles as the mod reports them.
 	Vehicles VehicleRecords
 	// Structures holds the builder and the last worker of each base object (the structure records); nil
@@ -168,6 +170,9 @@ type Info struct {
 	Role Role `json:"role"`
 	// User is set when the request acts for a logged-in person: what they may do where.
 	User *UserInfo `json:"user,omitempty"`
+	// Settings says that this dzo serve offers the settings of the servers: everything under
+	// /instances/{instance}/config and /config. An older one does not send it.
+	Settings bool `json:"settings,omitempty"`
 }
 
 // UserInfo is the person behind a request and what they may do: their effective role per instance (the
@@ -388,6 +393,13 @@ func (s *Server) Handler() http.Handler {
 	route("POST "+base+"/instances/start", PermServerControlAll, false, s.controlled(s.startAll))
 	route("GET "+base+"/config/state", PermView, false, s.controlled(s.configState))
 	route("POST "+base+"/config/apply", PermConfigApply, false, s.controlled(s.applyConfig))
+	route("GET "+base+"/instances/{instance}/config", PermView, true, s.edited(s.instanceConfig))
+	route("GET "+base+"/config/defaults", PermConfigEdit, false, s.edited(s.defaultsConfig))
+	route("GET "+base+"/config/mods/{id}", PermConfigEdit, false, s.edited(s.workshopItem))
+	route("POST "+base+"/config/preview", PermConfigEdit, false, s.edited(s.reviewConfig))
+	route("POST "+base+"/config/save", PermConfigEdit, false, s.edited(s.saveConfig))
+	route("GET "+base+"/config/save", PermConfigEdit, false, s.edited(s.saveStateRoute))
+	route("POST "+base+"/config/save/cancel", PermConfigEdit, false, s.edited(s.cancelSave))
 	route("GET "+base+"/bans", PermBanView, false, s.listBans)
 	route("POST "+base+"/bans", PermBanInstance, false, s.createBan)
 	route("GET "+base+"/bans/{id}", PermBanView, false, s.getBan)
@@ -544,7 +556,8 @@ func (s *Server) info(w http.ResponseWriter, _ *http.Request, c *call) {
 	if c.who.User != nil {
 		name = c.actor
 	}
-	info := Info{Installation: s.Installation, Version: s.Version, APIVersion: APIVersion, Principal: name, Role: c.who.TopRole()}
+	info := Info{Installation: s.Installation, Version: s.Version, APIVersion: APIVersion, Principal: name, Role: c.who.TopRole(),
+		Settings: s.Editor != nil}
 	if u := c.who.User; u != nil {
 		info.User = &UserInfo{SteamID: u.SteamID, Name: u.Name, Username: u.Username, Roles: map[string]Role{}, Installation: []string{}}
 		for _, n := range s.Hubs.Names() {

@@ -22,6 +22,7 @@ import (
 
 	"github.com/bzed/dayz-server-operator/internal/backup"
 	"github.com/bzed/dayz-server-operator/internal/config"
+	"github.com/bzed/dayz-server-operator/internal/configedit"
 	"github.com/bzed/dayz-server-operator/internal/instance"
 	"github.com/bzed/dayz-server-operator/internal/jobs"
 	"github.com/bzed/dayz-server-operator/internal/mission"
@@ -302,13 +303,15 @@ func upgradeFunc(cmd *cobra.Command, cfg *config.Config, configPath, name string
 		if !done(pointSnapshot) {
 			mods = d.waiting()
 			reasons := []backup.Reason{backup.Update}
-			if len(mods) > 0 {
+			// A list that the server did not run is a change of the world too: DayZ deletes the items of a
+			// mod that is gone from it at the next start.
+			if added, removed := units.ListChanged(d.inst); len(mods) > 0 || len(added) > 0 || len(removed) > 0 {
 				reasons = append(reasons, backup.ModUpdate)
 			}
 			if err := d.note(mods); err != nil {
 				return nil, err
 			}
-			if err := d.point(pointSnapshot, func() error { return d.snapshot(ctx, reasons...) }); err != nil {
+			if err := d.point(pointSnapshot, func() error { return d.snapshot(ctx, unchanged(d.done), reasons...) }); err != nil {
 				return nil, err
 			}
 		}
@@ -342,7 +345,7 @@ func upgradeFunc(cmd *cobra.Command, cfg *config.Config, configPath, name string
 			// The first mods came after the snapshot, which was not for them. An update snapshot or the one
 			// before a wipe covers them, both are of the same world.
 			if len(mods) > 0 && len(d.noted) == 0 && !r.Wipe && !slices.Contains(d.inst.Backup.Before, string(backup.Update)) {
-				if err := d.snapshot(ctx, backup.ModUpdate); err != nil {
+				if err := d.snapshot(ctx, unchanged(d.done), backup.ModUpdate); err != nil {
 					return nil, err
 				}
 				if mods, err = d.lookAgain(); err != nil {
@@ -364,6 +367,12 @@ func upgradeFunc(cmd *cobra.Command, cfg *config.Config, configPath, name string
 				return nil
 			})
 			if errors.Is(err, errMoreMods) {
+				continue
+			}
+			if errors.Is(err, errSiteChanged) {
+				if rerr := d.reload(); rerr != nil {
+					d.sayNotUsed(rerr) // the job goes on with the site that it read
+				}
 				continue
 			}
 			if err != nil {
@@ -427,7 +436,7 @@ func newInstanceModsCmd() *cobra.Command {
 			if (before == "") == (after == "") {
 				return errors.New("give --before or --after, one of them")
 			}
-			_, tree, err := loadSite(configPath)
+			cfg, tree, err := loadSite(configPath)
 			if err != nil {
 				return err
 			}
@@ -438,7 +447,10 @@ func newInstanceModsCmd() *cobra.Command {
 			if after != "" {
 				other, isAfter = after, true
 			}
-			return site.MoveMod(filepath.Join(tree.Dir, "instances", args[0], "instance.yaml"), args[1], other, isAfter)
+			path := filepath.Join(tree.Dir, "instances", args[0], "instance.yaml")
+			return editModList(cmd.Context(), cfg, path, func(file []byte) (configedit.Edit, error) {
+				return moveEdit(path, file, args[1], other, isAfter)
+			}, func() error { return site.MoveMod(path, args[1], other, isAfter) })
 		},
 	}
 	move.Flags().StringVar(&before, "before", "", "put the mod right before this one")
@@ -458,14 +470,17 @@ func newModRemoveCmd() *cobra.Command {
 			"until nothing uses it (dzo update gc); the server drops it at the next dzo restart or dzo start.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			_, tree, err := loadSite(configPath)
+			cfg, tree, err := loadSite(configPath)
 			if err != nil {
 				return err
 			}
 			if _, err := tree.Instance(instName); err != nil {
 				return err
 			}
-			return site.RemoveMod(filepath.Join(tree.Dir, "instances", instName, "instance.yaml"), args[0])
+			path := filepath.Join(tree.Dir, "instances", instName, "instance.yaml")
+			return editModList(cmd.Context(), cfg, path, func(file []byte) (configedit.Edit, error) {
+				return removeEdit(path, file, args[0])
+			}, func() error { return site.RemoveMod(path, args[0]) })
 		},
 	}
 	configFlag(c, &configPath)

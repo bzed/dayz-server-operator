@@ -462,3 +462,50 @@ func TestTheKeysOfAStartReplaceThoseOfTheLast(t *testing.T) {
 	writeFile(t, key, "key")
 	assert.Equal(t, "key of g2", start())
 }
+
+// A mod update waits while the list changes. The unit that is held gets the list of the site, and the start that
+// systemd does after a crash loads what the unit names: the generations that the server runs, and the new mods.
+func TestAStartAfterAListChangeLoadsTheNewList(t *testing.T) {
+	e := newJobEnv(t, t.TempDir())
+	keys := func() []string {
+		m, err := filepath.Glob(filepath.Join(e.data, "instances", "x", "runtime", "keys", "*mod.bikey"))
+		require.NoError(t, err)
+		for i := range m {
+			m[i] = filepath.Base(m[i])
+		}
+		return m
+	}
+	tools := product.LocalModStore(e.cfg.Paths.Cache, "tools")
+	writeFile(t, filepath.Join(tools.Root, "g1", "keys", "oldmod.bikey"), "k")
+	e.mod("g2") // waits for the restart
+	writeFile(t, filepath.Join(tools.Root, "g2", "keys", "newmod.bikey"), "k")
+
+	siteYAML := filepath.Join(e.data, "site", "site.yaml")
+	b, err := os.ReadFile(siteYAML) //nolint:gosec // test fixture
+	require.NoError(t, err)
+	writeFile(t, siteYAML, string(b)+"  more: {path: "+e.data+"/moresrc}\n")
+	b, err = os.ReadFile(e.yaml())
+	require.NoError(t, err)
+	writeFile(t, e.yaml(), strings.Replace(string(b), "{local: tools, server: true}",
+		"{local: tools, debug_client: true}, {local: more, debug_client: true}", 1))
+	more := product.LocalModStore(e.cfg.Paths.Cache, "more")
+	dir, err := more.NewGeneration("m1")
+	require.NoError(t, err)
+	writeFile(t, filepath.Join(dir, "addons", "a.pbo"), "m1")
+	writeFile(t, filepath.Join(dir, "keys", "moremod.bikey"), "k")
+	require.NoError(t, more.SetCurrent("m1"))
+
+	out, err := runCmd(t, "units", "sync", "--config", e.cfgPath)
+	require.NoError(t, err, out)
+	assert.Contains(t, e.unit(), "/tools/g1:", "the held unit keeps the generation that the server runs")
+	assert.NotContains(t, e.unit(), "/tools/g2:")
+	assert.Contains(t, e.unit(), "/more/m1:", "and it gets the mod that joined the list")
+	assert.Contains(t, out, "@tools pending", "the update waits for the restart")
+
+	out, err = runCmd(t, "instance", "render", "x", "--config", e.cfgPath, "--generations", e.startArg())
+	require.NoError(t, err, out)
+	assert.Equal(t, []string{"moremod.bikey", "oldmod.bikey"}, keys(), "the start loads the mods that the unit names")
+	running, ok := units.Running(e.inst())
+	require.True(t, ok)
+	assert.Equal(t, map[string]string{"@more": "m1", "@tools": "g1"}, running.Mods)
+}

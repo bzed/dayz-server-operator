@@ -50,6 +50,10 @@ type Options struct {
 	// real clock, once a second.
 	Now  func() time.Time
 	Tick <-chan time.Time
+	// Edit are the parts of a save that Watch settles and notes. The zero value looks after none.
+	Edit EditOptions
+	// SavePoll is how often a cancel looks at the record of a save. Nil means every 200 ms; tests set it.
+	SavePoll <-chan time.Time
 }
 
 // Control follows the servers of the site that Reloaded was given.
@@ -61,6 +65,15 @@ type Control struct {
 	config   applied
 	// wake makes Watch look at once.
 	wake chan struct{}
+
+	// saveLock is the one save of the web interface: a channel of one place, so that a caller can wait for it
+	// with its context. The look at the record of a save holds it for all of its work.
+	saveLock chan struct{}
+	// lookMu guards when Watch looks at the record of a save next, and what it saw there.
+	lookMu     sync.Mutex
+	lookStamps []stamp   // of the record file when it was looked at last
+	lookAgain  bool      // the record that was read last is not over and noted
+	lookNext   time.Time // when it may be looked at again although its file does not change
 
 	// mu guards what the states are made of. It is held while they go to the hubs, so that an older state
 	// never replaces a newer one.
@@ -119,7 +132,8 @@ func New(o Options) *Control {
 	store := jobs.Store{Dir: o.Cfg.Paths.DB}
 	o.Launcher.Store = store
 	return &Control{o: o, store: store, launcher: o.Launcher, mods: modCache{cfg: o.Cfg},
-		config: applied{looking: make(chan struct{}, 1)}, wake: make(chan struct{}, 1), logged: map[string]string{}}
+		config: applied{looking: make(chan struct{}, 1)}, wake: make(chan struct{}, 1), logged: map[string]string{},
+		saveLock: make(chan struct{}, 1)}
 }
 
 // Reloaded gives the site that dzo serve works with now, whose servers have their hubs already. Each gets a

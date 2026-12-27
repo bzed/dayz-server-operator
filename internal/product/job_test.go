@@ -6,6 +6,7 @@ package product
 import (
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -307,7 +308,7 @@ esac
 
 func TestTheLoginCheckDoesNotWaitForAnotherJob(t *testing.T) {
 	in := &Installer{CacheRoot: t.TempDir(), Command: writeFakeSteamcmd(t, ""), Account: "bob"}
-	unlock, err := in.lockSteam()
+	unlock, err := in.lockSteam(t.Context())
 	require.NoError(t, err)
 	done := make(chan error, 1)
 	go func() { done <- in.CheckLogin(t.Context()) }()
@@ -325,6 +326,35 @@ func TestALoginReportsWhenItStarted(t *testing.T) {
 		assert.False(t, r.Started.Before(last), "%v", r)
 		last = r.Started
 	}
+}
+
+// TestRunWorkshopDownloadTellsEveryItem reports the items that steamcmd begins, so that a caller with
+// a record can show how far the download is.
+func TestRunWorkshopDownloadTellsEveryItem(t *testing.T) {
+	script := writeFakeSteamcmd(t, `
+case "$*" in
+  *workshop_download_item*)
+    echo "Downloading item 111111 ..."
+    echo "Success. Downloaded item 111111 to..."
+    printf 'Downloading item 222222'
+    sleep 0.1
+    printf ' ...\n'
+    echo "Success. Downloaded item 222222 to..."
+    ;;
+esac
+`)
+	var mu sync.Mutex
+	var seen []uint64
+	result, err := RunWorkshopDownload(t.Context(), WorkshopDownloadOptions{
+		Command: script, Account: "bob", WorkshopAppID: 221100, ItemIDs: []uint64{111111, 222222},
+		OnItem: func(id uint64) { mu.Lock(); seen = append(seen, id); mu.Unlock() },
+	})
+	require.NoError(t, err, "RunWorkshopDownload")
+	require.True(t, result.Success, "result = %+v", result)
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, []uint64{111111, 222222}, seen, "a line that two writes complete is still one item")
+	assert.Contains(t, result.Log, "Downloading item 111111", "the whole log stays")
 }
 
 func TestJobsNeedTheirDirectory(t *testing.T) {

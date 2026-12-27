@@ -258,7 +258,7 @@ func (p *progress) steps() []string {
 
 func (e *jobEnv) deploy() downFunc {
 	c, _ := testCmd()
-	return deployFunc(c, e.cfg, e.cfgPath, "x", instance.Lifecycle{UserMode: true})
+	return deployFunc(c, e.cfg, e.cfgPath, "x", instance.Lifecycle{UserMode: true}, func(string) {})
 }
 
 func (e *jobEnv) upgrade() downFunc {
@@ -320,7 +320,7 @@ func TestDeployWithATimerThatIsNotEnabled(t *testing.T) {
 	writeFile(t, e.yaml(), string(b)+"restarts: {schedule: [\"04:00\"]}\n")
 	e.let("enable-fails", true)
 	c, errs := testCmd()
-	mods, err := new(progress).run(t.Context(), deployFunc(c, e.cfg, e.cfgPath, "x", instance.Lifecycle{UserMode: true}), jobs.Record{})
+	mods, err := new(progress).run(t.Context(), deployFunc(c, e.cfg, e.cfgPath, "x", instance.Lifecycle{UserMode: true}, func(string) {}), jobs.Record{})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"@tools"}, mods)
 	assert.Contains(t, errs.String(), "no enable")

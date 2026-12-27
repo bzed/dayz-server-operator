@@ -452,9 +452,9 @@ func percent(f float64) string { return fmt.Sprintf("%.1f%%", 100*min(1, max(0, 
 
 // restartRow is one line of the list of the last restarts.
 type restartRow struct {
-	Time                         time.Time
-	When, What, Why, Result, Err string
-	Bad                          bool // it failed
+	Time                               time.Time
+	When, What, Why, Result, Err, Note string
+	Bad                                bool // it failed
 }
 
 func restartRowsOf(h []jobs.Entry, info api.Info, now time.Time) []restartRow {
@@ -462,7 +462,8 @@ func restartRowsOf(h []jobs.Entry, info api.Info, now time.Time) []restartRow {
 	for i, e := range h {
 		me(info, &e.Actor)
 		me(info, &e.EndedBy)
-		row := restartRow{Time: e.Time, When: clock(e.Time, now), What: string(e.Kind), Why: reasonInFull(e.Reason, e.Mods, e.Build, e.Actor), Result: string(e.Result), Err: e.Error}
+		row := restartRow{Time: e.Time, When: clock(e.Time, now), What: string(e.Kind), Why: reasonInFull(e.Reason, e.Mods, e.Build, e.Actor),
+			Result: string(e.Result), Err: e.Error, Note: e.Note}
 		switch e.Result {
 		case jobs.PhaseDone:
 			if e.Reason == jobs.ReasonCrash && e.Error != "" {

@@ -38,7 +38,11 @@ Site repository
    A git repository with your configuration: shared mod integrations, overlays
    and one directory per instance. dzo reads it from a checkout and can commit
    changes it makes on your behalf, so every change has an author and a
-   history.
+   history. An admin can change the mods and the times of a server in the web
+   interface too: each save that changes something is one commit, with the name
+   of the person who saved, on the branch of ``site.remote``
+   (:ref:`web-settings`). ``dzo serve`` keeps a clone of its own for these
+   saves, below ``paths.cache`` (:doc:`operations`).
 
 Mission
    The DayZ mission folder (``mpmissions/<map>``). The **pristine mission** comes
@@ -99,6 +103,14 @@ What runs on the host
      - the API, the endpoint of the dzo-admin mods, the logins and the ban database (``dzo serve``); written when an instance runs dzo-admin or ``serve.enabled`` is true. It also writes the regular database backups (``serve.db_backup_hours``)
    * - ``dzo-web.service``
      - optional web interface (``dzo web``), written once the web interface is set up (``web.api`` or ``web.token``)
+   * - ``dzo-job@<name>.service``
+     - one restart, stop or start of a server, transient: from a command, a timer, the web interface or the API
+       (:ref:`jobs`)
+   * - ``dzo-apply@site.service``
+     - one run of ``dzo units sync``, transient: **Apply** in the web interface and the API start it (:ref:`config-routes`)
+   * - ``dzo-apply@save.service``
+     - one save of the web interface, transient: the commit on the branch, and its configuration on the servers
+       (:doc:`operations`)
 
 All periodic work runs as systemd timers. dzo never uses cron.
 

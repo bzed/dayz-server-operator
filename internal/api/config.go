@@ -48,7 +48,10 @@ type ConfigState struct {
 }
 
 // Scoped is a text that is about one server, or with "" about the installation or several servers.
-type Scoped struct{ Instance, Text string }
+type Scoped struct {
+	Instance string `json:"instance,omitempty"`
+	Text     string `json:"text"`
+}
 
 // ApplyResult is what came of the last apply.
 type ApplyResult struct {

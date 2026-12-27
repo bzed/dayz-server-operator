@@ -305,6 +305,130 @@ func TestPendingUpdatesAreHeldBackUntilTheInstanceIsDeployed(t *testing.T) {
 	assert.Contains(t, string(after), "g3", "* deploys every instance")
 }
 
+// addMod puts the local mod name at the end of the list of x, with gen as the generation that is current.
+func (e *env) addMod(name, gen string) {
+	e.t.Helper()
+	siteYAML := filepath.Join(e.data, "site", "site.yaml")
+	b, err := os.ReadFile(siteYAML)
+	require.NoError(e.t, err)
+	if !strings.Contains(string(b), "\n  "+name+":") {
+		write(e.t, siteYAML, string(b)+"  "+name+": {path: "+filepath.Join(e.data, name+"src")+"}\n")
+	}
+	e.yaml("  - {local: tools, server: true}\n", "  - {local: tools, server: true}\n  - {local: "+name+", server: true}\n")
+	e.localMod(name, gen)
+}
+
+// dropMod takes the local mod name out of the list of x.
+func (e *env) dropMod(name string) {
+	e.t.Helper()
+	e.yaml("\n  - {local: "+name+", server: true}", "")
+}
+
+// A server that waits for a restart gets the mod list of the site: the render of the start that systemd does
+// after a crash must be for the list that the unit names. The mods that it runs keep their generation.
+func TestAHeldServerGetsItsNewModList(t *testing.T) {
+	e := newEnv(t)
+	e.addMod("old", "c1")
+	e.sync(false)
+	unit := e.opts.quadletFile("x")
+	before, err := os.ReadFile(unit) //nolint:gosec // test fixture
+	require.NoError(t, err)
+	require.Contains(t, string(before), "/old/c1:")
+	require.NotContains(t, string(before), "@more")
+
+	e.localMod("tools", "g2") // waits for the restart
+	e.addMod("more", "m1")
+	e.dropMod("old")
+	plan := e.sync(true)
+	assert.Contains(t, plan.Written, unit, "a dry run says that the unit would be written")
+	still, err := os.ReadFile(unit) //nolint:gosec // test fixture
+	require.NoError(t, err)
+	assert.Equal(t, string(before), string(still), "a dry run writes nothing")
+
+	res := e.sync(false)
+	after, err := os.ReadFile(unit) //nolint:gosec // test fixture
+	require.NoError(t, err)
+	assert.Contains(t, res.Written, unit, "the list of the unit changed")
+	assert.Contains(t, string(after), "/dayz-stable/1:/dayz", "the build it runs stays")
+	assert.Contains(t, string(after), "/tools/g1:", "a mod of the unit keeps the generation the server runs")
+	assert.Contains(t, string(after), "/more/m1:", "a mod that joins the list gets the current generation")
+	assert.NotContains(t, string(after), "@old", "a mod that leaves the list leaves the unit")
+	assert.Contains(t, strings.Join(res.Warnings, "\n"), "instance x: @tools pending")
+	assert.Empty(t, e.sync(false).Written, "a second sync changes nothing")
+}
+
+func TestAHeldServerKeepsItsUnitWithoutAListChange(t *testing.T) {
+	e := newEnv(t)
+	e.sync(false)
+	unit := e.opts.quadletFile("x")
+	before, err := os.ReadFile(unit) //nolint:gosec // test fixture
+	require.NoError(t, err)
+	e.localMod("tools", "g2")
+	res := e.sync(false)
+	after, err := os.ReadFile(unit) //nolint:gosec // test fixture
+	require.NoError(t, err)
+	assert.Equal(t, string(before), string(after), "only the update waits")
+	assert.NotContains(t, res.Written, unit, "a unit is written only when its list changed")
+	assert.Contains(t, strings.Join(res.Warnings, "\n"), "instance x: @tools pending")
+
+	// The unit of an older dzo names no generations: which ones it runs is not known, so it stays.
+	t.Run("a unit without generations", func(t *testing.T) {
+		e := newEnv(t)
+		e.sync(false)
+		unit := e.opts.quadletFile("x")
+		b, err := os.ReadFile(unit) //nolint:gosec // test fixture
+		require.NoError(t, err)
+		without, rest, ok := strings.Cut(string(b), "ExecStartPre=/usr/bin/dzo instance render")
+		require.True(t, ok)
+		_, tail, ok := strings.Cut(rest, "\n")
+		require.True(t, ok)
+		write(t, unit, without+tail)
+		e.localMod("tools", "g2")
+		res := e.sync(false)
+		after, err := os.ReadFile(unit) //nolint:gosec // test fixture
+		require.NoError(t, err)
+		assert.Equal(t, without+tail, string(after), "the unit it has stays")
+		assert.NotContains(t, res.Written, unit)
+		assert.NotContains(t, strings.Join(res.Warnings, "\n"), "keeps the mod list")
+	})
+}
+
+// The generation of a mod that the unit runs is gone: no unit can be written, and the unit that is there stays.
+func TestAHeldServerWhoseVersionIsGone(t *testing.T) {
+	e := newEnv(t)
+	e.sync(false)
+	unit := e.opts.quadletFile("x")
+	before, err := os.ReadFile(unit) //nolint:gosec // test fixture
+	require.NoError(t, err)
+	e.localMod("tools", "g2")
+	require.NoError(t, product.LocalModStore(e.opts.Cfg.Paths.Cache, "tools").Remove("g1"))
+	res := e.sync(false)
+	after, err := os.ReadFile(unit) //nolint:gosec // test fixture
+	require.NoError(t, err)
+	assert.Equal(t, string(before), string(after), "without the generation nothing can be written")
+	assert.Contains(t, strings.Join(res.Warnings, "\n"), "not installed any more")
+	assert.Equal(t, []string{"@tools"}, Pending(e.inst("x")), "the update still waits")
+}
+
+// The record of the applied generations stays that of the unit: the restart job announces and installs the
+// update that waits. A record of the current ones would say that nothing waits.
+func TestAHeldServerStillHasAPendingUpdate(t *testing.T) {
+	e := newEnv(t)
+	e.addMod("old", "c1")
+	e.sync(false)
+	e.localMod("tools", "g2")
+	e.addMod("more", "m1")
+	e.dropMod("old")
+	res := e.sync(false)
+	unit := e.opts.quadletFile("x")
+	assert.Contains(t, res.Written, unit, "it is the rewrite of the unit that is measured here")
+	assert.Equal(t, []string{"@tools"}, Pending(e.inst("x")))
+	g, ok := Applied(e.inst("x"))
+	require.True(t, ok)
+	assert.Equal(t, Gens{Build: "1", Mods: map[string]string{"@tools": "g1", "@old": "c1"}}, g,
+		"the record is what the unit ran, not what the site lists")
+}
+
 func TestDesiredRemoteWritesService(t *testing.T) {
 	e := newEnv(t)
 	e.remote()

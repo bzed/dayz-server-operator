@@ -13,7 +13,7 @@ import (
 const PermUsersManage = "users.manage"
 
 // installationPerms are the permissions about the whole installation.
-var installationPerms = []string{PermAuditView, PermBanGlobal, PermBanRevokeAny, PermUsersManage, PermServerControlAll, PermConfigApply}
+var installationPerms = []string{PermAuditView, PermBanGlobal, PermBanRevokeAny, PermUsersManage, PermServerControlAll, PermConfigApply, PermConfigEdit}
 
 // installationWide reports whether a permission is about the whole installation rather than one instance.
 // It needs the admin role on every instance ("*"), however many instances there are.

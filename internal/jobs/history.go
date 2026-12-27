@@ -22,18 +22,20 @@ const EndedByShutdown = "system shutdown"
 
 // Entry is one finished restart, stop or start in the history of a server.
 type Entry struct {
-	ID      string    `json:"id,omitempty"`
-	Time    time.Time `json:"time,omitzero"`
-	Kind    Kind      `json:"kind"`
-	Reason  Reason    `json:"reason"`
-	Mods    []string  `json:"mods,omitempty"`
-	Build   string    `json:"build,omitempty"`
-	Actor   string    `json:"actor,omitempty"`
-	Source  string    `json:"source,omitempty"`
-	Result  Phase     `json:"result"`
-	Error   string    `json:"error,omitempty"`
-	EndedBy string    `json:"ended_by,omitempty"`
-	Seconds int       `json:"seconds,omitempty"`
+	ID     string    `json:"id,omitempty"`
+	Time   time.Time `json:"time,omitzero"`
+	Kind   Kind      `json:"kind"`
+	Reason Reason    `json:"reason"`
+	Mods   []string  `json:"mods,omitempty"`
+	Build  string    `json:"build,omitempty"`
+	Actor  string    `json:"actor,omitempty"`
+	Source string    `json:"source,omitempty"`
+	Result Phase     `json:"result"`
+	Error  string    `json:"error,omitempty"`
+	// Note is what the job says about a step that went wrong without ending it, see Steps.Note.
+	Note    string `json:"note,omitempty"`
+	EndedBy string `json:"ended_by,omitempty"`
+	Seconds int    `json:"seconds,omitempty"`
 }
 
 // readHistory returns the entries of a history file, oldest first. A broken line is skipped.

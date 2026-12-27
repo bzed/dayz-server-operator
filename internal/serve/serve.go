@@ -189,6 +189,8 @@ type Options struct {
 	// Control tells the state of the restarts, and restarts the servers for the API; without it (nil) the
 	// status has none, and these routes answer 503.
 	Control Control
+	// Editor reads, reviews and saves the site for the API; without it (nil) these routes answer 503.
+	Editor api.Editor
 }
 
 func newServer(h http.Handler) *http.Server {
@@ -390,6 +392,9 @@ func Run(ctx context.Context, cfg *config.Config, o Options) error {
 	defer apiSrv.Close()
 	if o.Control != nil {
 		apiSrv.Control = o.Control
+	}
+	if o.Editor != nil {
+		apiSrv.Editor = o.Editor
 	}
 	apiSrv.Moderation = svc
 	apiSrv.Vehicles = store

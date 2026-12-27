@@ -10,6 +10,7 @@
 package cache
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"path/filepath"
 	"sort"
 	"syscall"
+	"time"
 )
 
 const currentLinkName = "current"
@@ -60,7 +62,15 @@ func (s *Store) withLock(fn func() error) error {
 // Flock takes an exclusive advisory lock on path (created if missing) and
 // returns the function that releases it. It blocks until the lock is free.
 func Flock(path string) (unlock func(), err error) {
-	return flock(path, syscall.LOCK_EX)
+	f, err := openLock(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("cache: acquire lock: %w", err)
+	}
+	return unlocker(f), nil
 }
 
 // ErrLocked: another process, or another part of this one, holds the lock.
@@ -68,26 +78,87 @@ var ErrLocked = errors.New("cache: the lock is held")
 
 // TryFlock is Flock without the wait: it returns ErrLocked when the lock is not free.
 func TryFlock(path string) (unlock func(), err error) {
-	unlock, err = flock(path, syscall.LOCK_EX|syscall.LOCK_NB)
-	if errors.Is(err, syscall.EWOULDBLOCK) {
-		return nil, ErrLocked
+	f, err := openLock(path)
+	if err != nil {
+		return nil, err
 	}
-	return unlock, err
+	held, err := tryLock(f)
+	if err == nil && !held {
+		err = ErrLocked
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return unlocker(f), nil
 }
 
-func flock(path string, how int) (unlock func(), err error) {
+// lockPoll is how often a lock that another process holds is tried again.
+const lockPoll = 50 * time.Millisecond
+
+// FlockContext takes the lock like Flock, but gives up when ctx ends. waiting, if it is set, is
+// called once when another process holds the lock at the first try: a caller that shows a progress
+// says that it waits.
+func FlockContext(ctx context.Context, path string, waiting func()) (unlock func(), err error) {
+	f, err := openLock(path)
+	if err != nil {
+		return nil, err
+	}
+	held, err := tryLock(f)
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if !held {
+		if waiting != nil {
+			waiting()
+		}
+		tick := time.NewTicker(lockPoll)
+		defer tick.Stop()
+		for !held {
+			select {
+			case <-ctx.Done():
+				_ = f.Close()
+				return nil, fmt.Errorf("cache: another process holds the lock of %s: %w", path, ctx.Err())
+			case <-tick.C:
+				if held, err = tryLock(f); err != nil {
+					_ = f.Close()
+					return nil, err
+				}
+			}
+		}
+	}
+	return unlocker(f), nil
+}
+
+// unlocker returns the function that releases the lock on f.
+func unlocker(f *os.File) func() {
+	return func() {
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		_ = f.Close()
+	}
+}
+
+// openLock opens the file that a lock of path is taken on.
+func openLock(path string) (*os.File, error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // path is a dzo-configured cache dir + a constant filename
 	if err != nil {
 		return nil, fmt.Errorf("cache: open lock file: %w", err)
 	}
-	if err := syscall.Flock(int(f.Fd()), how); err != nil {
-		_ = f.Close()
-		return nil, fmt.Errorf("cache: acquire lock: %w", err)
+	return f, nil
+}
+
+// tryLock takes the lock on an open file without waiting. A lock that another process holds is no
+// error: held is false then.
+func tryLock(f *os.File) (held bool, err error) {
+	err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, syscall.EWOULDBLOCK), errors.Is(err, syscall.EINTR):
+		return false, nil
 	}
-	return func() {
-		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-		_ = f.Close()
-	}, nil
+	return false, fmt.Errorf("cache: acquire lock: %w", err)
 }
 
 // isReservedName reports whether name is a store-internal entry rather than

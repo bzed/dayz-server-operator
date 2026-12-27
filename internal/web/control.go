@@ -4,6 +4,7 @@
 package web
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"github.com/bzed/dayz-server-operator/internal/api"
 	"github.com/bzed/dayz-server-operator/internal/apiclient"
 	"github.com/bzed/dayz-server-operator/internal/jobs"
+	"github.com/bzed/dayz-server-operator/internal/savejob"
 )
 
 const (
@@ -585,10 +587,15 @@ type configView struct {
 	Failed      *api.ApplyResult // the last apply, if it failed
 	When        string           // of that
 	CanApply    bool
+	// Save is the save of the settings, while it runs or while the servers lack it.
+	Save     string
+	SaveHref string
 }
 
 // Show reports whether there is anything to tell.
-func (v configView) Show() bool { return v.Changed() || v.Error != "" || v.Applying || v.Failed != nil }
+func (v configView) Show() bool {
+	return v.Changed() || v.Error != "" || v.Applying || v.Failed != nil || v.Save != ""
+}
 
 // Changed reports whether something waits to be applied.
 func (v configView) Changed() bool { return len(v.Files) > 0 || v.More }
@@ -616,7 +623,46 @@ func (s *Server) configNotice(w http.ResponseWriter, r *http.Request) {
 		l.Actor = person(l.Actor)
 		v.Failed, v.When = l, clock(l.Time, s.now())
 	}
+	s.saveNotice(r, s.backend(b.Name), &v)
 	s.render(w, "config", v)
+}
+
+// saveNotice is the line about the save of the settings, for a person who may change them: while it runs,
+// or while the servers do not have it yet.
+func (s *Server) saveNotice(r *http.Request, b *Backend, v *configView) {
+	if b == nil || !holds(r, api.PermConfigEdit) {
+		return
+	}
+	rec, err := s.client(b, r).SaveState(r.Context())
+	if err != nil || rec.ID == "" {
+		return
+	}
+	name := instanceOfEdits(rec.Edits)
+	switch {
+	case !rec.Final():
+		v.Save = "A save of the settings is running" + sinceBy(r, rec.Record, s.now()) + "."
+	case rec.Phase == savejob.PhaseFailed && rec.Pushed:
+		// The push went through, and the servers may not have it: that is only news while they lack it.
+		view, err := configOf(r, s.client(b, r), name)
+		if err != nil || len(view.Behind) == 0 {
+			return
+		}
+		v.Save = "A save is in the repository, but the servers do not have it yet."
+	default:
+		return // a save that is done, or one that ended without a push, has no line here
+	}
+	v.SaveHref = pageBase(b.Name, name) + "/settings"
+}
+
+// sinceBy is who began something, and since when, for a sentence.
+func sinceBy(r *http.Request, rec savejob.Record, now time.Time) string {
+	actor := rec.Actor
+	me(infoOf(r), &actor)
+	name := cmp.Or(person(actor), "somebody")
+	if rec.Began.IsZero() {
+		return ", begun by " + name
+	}
+	return ", begun by " + name + " at " + clock(rec.Began.In(now.Location()), now)
 }
 
 func (s *Server) apply(w http.ResponseWriter, r *http.Request, _ *Backend, c *apiclient.Client) {

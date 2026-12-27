@@ -383,7 +383,8 @@ example, 04:00 with ``minutes: 30`` fires at 03:30. Give every server its own ti
 
 The service of the timer runs ``dzo restart <name> --scheduled --minutes N --lock N --kick N``. These are the numbers
 of ``announce`` at the time of the last ``apply``. A change of the numbers or of the times in ``instance.yaml`` has no
-effect until the next ``dzo instance apply`` or ``dzo units sync``. So the restart does not move before you apply it.
+effect until the next ``dzo instance apply`` or ``dzo units sync``, or until a save of the web interface
+(:ref:`web-settings-times`). So the restart does not move before you apply it.
 The ``text`` is not in the service: the restart reads it when it starts. The timer fires with an accuracy of one
 second.
 
@@ -395,7 +396,9 @@ the history is and where to send the alert. Then only ``journalctl --user -u dzo
 
 For a one-off restart ("today at 18:30"), run ``dzo restart <name>`` at that time, for example with
 ``systemd-run --user --on-calendar='2026-12-24 18:30' dzo restart <name>``. Give the full date: a
-time alone (``18:30``) repeats every day. The countdown begins at that time. The web interface cannot schedule restarts yet.
+time alone (``18:30``) repeats every day. The countdown begins at that time. The web interface sets the repeating times
+of ``restarts.schedule`` and starts a restart at once; a restart at a chosen future time is a command
+(:ref:`web-settings-times`).
 
 dzo renders the instance when the server starts (``ExecStartPre``), not before the countdown. A
 restart does not test the render first. If the render fails, the server stays down, the live
@@ -419,6 +422,13 @@ as they are. If the configuration of another server has an error, the log of the
 ``dzo units sync`` refuses such a site until you correct it. An ``instance.yaml`` that does not load at all still ends
 the job, whichever server it belongs to.
 
+A restart or an upgrade job reads the site when its work on the stopped server begins. It writes the unit later, after
+the hooks and the snapshot. When somebody applies a change in between, the job writes the unit from the site as it is
+then, and a hook that has run already does not run again. Two cases keep the site that the job read: the site does not
+load at that moment, or its new list has a mod that is not installed. Then the job prints one warning with the reason,
+starts the server as it read it, and never keeps the server down for this reason. After five changes of the site the
+job also keeps the last site that it read.
+
 If systemd does not read, enable or disable a unit, the command exits with an error that begins with ``daemon-reload:``,
 ``enable:`` or ``disable:``. The unit files are correct then, but they are not in effect. dzo keeps their names in
 ``<paths.db>/units.unapplied.json``. Correct the problem, then run ``dzo units sync`` again: it does all these steps again, also
@@ -427,6 +437,50 @@ when no file changed. A restart job prints a warning for a failed ``enable`` or 
 ``dzo serve`` can do the same for an admin, and it tells which changes are not applied yet: see :ref:`config-routes`.
 
 HTTPS for the web interface and the API, certificate renewal and port 443 are in :ref:`web-https`.
+
+Saving from the web interface
+-----------------------------
+
+An admin of the whole installation changes the mods and the update times in the web interface
+(:ref:`mods-and-times`). One save makes one commit on the branch and puts it on the servers. It needs
+``site.remote`` and ``site.auto_push: true`` (:doc:`configuration`).
+
+A save runs as the transient user service ``dzo-apply@save.service``, which runs ``dzo site save --id <id>``. It
+outlives the browser and a restart of ``dzo serve``, and its name is fixed: two saves never run at once, a second
+one is refused with the person who began the first. The service may run four hours, because a download of a mod can
+take that long, and systemd gives it 90 seconds at the end to write its result.
+
+``dzo serve`` looks at a save that was killed, also by a reboot, and asks the branch whether its commit is there. If
+the commit is on the branch, the record says that it is in git and that the servers do not have it yet, and a save
+without edits puts it on the servers. If the commit is not on the branch, the save failed and nothing of it changed.
+While systemd or the branch does not answer, ``dzo serve`` decides nothing and looks again.
+
+.. code-block:: sh
+
+   journalctl --user -u dzo-apply@save          # what the last saves did
+   journalctl --user -u dzo-serve               # what dzo serve said about them
+
+The files of a save are below ``<paths.db>``:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 70
+
+   * - File
+     - Content
+   * - ``save/request.json``
+     - what to do: the edits, the message, the person. The service reads it and removes it
+   * - ``save/record.json``
+     - the phase, the progress of the downloads, the commit, the error. The web interface shows it, and it is what
+       a killed save is settled from
+   * - ``save/cancel.json``
+     - the id of the save that the person asked to cancel. The service looks for it until its push begins
+
+The web interface keeps a clone of the site of its own below ``<paths.cache>/web``: ``view.git`` is the newest commit
+of the branch, which the pages show, and ``save`` is the clone that a save commits in. Nothing reads a configuration
+from there, and every save begins by setting its clone to the state of the branch. You can delete
+``<paths.cache>/web`` while no save runs: dzo makes the clones anew. Do not delete it while a save runs: that save
+fails.
 
 Health checks and crash loops
 -----------------------------

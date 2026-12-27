@@ -28,6 +28,9 @@ type backendView struct {
 	Instances         []serverRow
 	Err               string
 	StopAll, StartAll bool // the person can do it, and it makes sense now
+	// Settings is true when dzo serve offers the settings of the site and the person may
+	// change them: the dashboard then links the page of the site defaults.
+	Settings bool
 }
 
 // serverRow is a server on the dashboard.
@@ -67,6 +70,7 @@ func (s *Server) serversOf(r *http.Request) serversView {
 			v.Err = err.Error()
 		} else {
 			v.Info = &info
+			v.Settings = info.Settings && holds(r, api.PermConfigEdit)
 			servers, err := c.Instances(r.Context())
 			if err != nil {
 				v.Err = err.Error()

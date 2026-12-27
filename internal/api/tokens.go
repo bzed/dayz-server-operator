@@ -75,10 +75,12 @@ const (
 	PermPlayerHistory = "player.history"
 
 	// PermServerControl restarts, stops and starts a server and cancels its countdown. PermServerControlAll
-	// stops and starts all servers, PermConfigApply applies the configuration.
+	// stops and starts all servers, PermConfigApply applies the configuration. PermConfigEdit reads, reviews
+	// and saves the mods and the update times of the site: a save checks, pushes and applies the whole site.
 	PermServerControl    = "server.control"
 	PermServerControlAll = "server.control_all"
 	PermConfigApply      = "config.apply"
+	PermConfigEdit       = "config.edit"
 
 	secretPrefix   = "dzo_"
 	secretBytes    = 24
@@ -93,7 +95,7 @@ var rolePerms = map[Role][]string{
 	RoleOperator:  {PermView, PermMessage, PermKick, PermKill, PermHeal, PermFixGear, PermBroadcast, PermTeleport, PermSpawn, PermRepair, PermDelete, PermRaise, PermTerritoryEdit, PermGroupEdit, PermFactionEdit, PermBanView, PermBanInstance, PermBanLong, PermBanIP, PermEvidenceAdd, PermPlayerIP, PermPlayerHistory, PermServerControl},
 	RoleAdmin: {PermView, PermMessage, PermKick, PermKill, PermHeal, PermFixGear, PermBroadcast, PermTeleport, PermSpawn, PermRepair, PermDelete, PermRaise, PermTerritoryEdit, PermGroupEdit, PermFactionEdit, PermBaseDestroy, PermAuditView,
 		PermBanView, PermBanInstance, PermBanLong, PermBanIP, PermBanGlobal, PermBanRevokeAny, PermEvidenceAdd, PermPlayerIP, PermIPHistory, PermPlayerHistory, PermUsersManage,
-		PermServerControl, PermServerControlAll, PermConfigApply},
+		PermServerControl, PermServerControlAll, PermConfigApply, PermConfigEdit},
 }
 
 // Rank orders roles; a marker is visible to roles of at least its rank.

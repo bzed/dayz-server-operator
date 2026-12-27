@@ -237,9 +237,9 @@ main:has(.results) .stoplist :is(th, td):nth-child(3) { display: none; } /* it i
 
 /* The configuration that is not applied yet. */
 .cfg { border: 1px solid var(--line); border-left: 5px solid var(--signal); border-radius: var(--r); background: var(--surface); padding: .5rem .9rem .6rem; margin: .6rem 0; }
-.cfg.bad { border-left-color: var(--flare); }
+.cfg.bad, #savestate:has([data-bad]) { border-left-color: var(--flare); }
 .cfgtop { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .3rem 1rem; }
-.cfg p { margin: .3rem 0; }
+.cfg p { margin: .3rem 0; overflow-wrap: anywhere; }
 .cfghead { font: 600 1.25rem/1.25 var(--display); }
 .cfghead .fa { margin-right: .4em; }
 .files { list-style: none; margin: .2rem 0; padding: 0; overflow-wrap: anywhere; }
@@ -373,7 +373,7 @@ main > .flash.err { margin: 1rem; }
   h1 { font-size: 2rem; }
   .hud { min-width: 0; }
 }
-@media (prefers-reduced-motion: reduce) { .dot.on { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .dot.on, .fa-spin { animation: none; } }
 
 th[data-sort] { cursor: pointer; user-select: none; }
 th[data-sort]:hover { color: var(--fg, inherit); }
@@ -604,3 +604,189 @@ form.inline { display: inline-flex; gap: .4rem; align-items: center; flex-wrap: 
 form.stack { display: grid; gap: .5rem; max-width: 28rem; }
 form.stack label { display: grid; gap: .2rem; }
 a.account { margin-left: auto; text-decoration: none; }
+
+/* ---- the Settings tab: the mods of a server ---- */
+/* One row per entry of the list. The number before a name is its place in the load order, so only a mod that is
+   on has one. The row is a grid of two lines on a phone, and one line on a wide screen. */
+.mods { list-style: none; margin: .4rem 0 .8rem; padding: 0; border-top: 1px solid var(--line); }
+.mods .mod { align-items: center; column-gap: .6rem; row-gap: .1rem; min-height: 2.75rem; padding: .15rem .5rem .15rem .6rem;
+  border-bottom: 1px solid var(--line); }
+.mods.edit .mod { display: grid; grid-template-areas: "grip place name cmds"; grid-template-columns: auto 2.5rem minmax(0, 1fr) auto; }
+.mods:not(.edit) .mod { display: grid; grid-template-areas: "place name cmds"; grid-template-columns: 2.5rem minmax(0, 1fr) auto; }
+.mods .mod > .grip { grid-area: grip; }
+.mods .mod > .place { grid-area: place; }
+.mods .mod > .mname { grid-area: name; }
+.mods .mod > .cmds { grid-area: cmds; }
+.mods .mod > input { display: none; }
+/* The place in the load order: right aligned and tabular, so that the numbers of the rows line up. */
+.mods .place { min-width: 1.6rem; text-align: right; font: 600 1.15rem/1.2 var(--display); color: var(--muted); font-variant-numeric: tabular-nums; }
+.mods .mname { min-width: 0; overflow-wrap: anywhere; font: 600 1.15rem/1.25 var(--display); }
+.mods .off .mname { color: var(--muted); }
+/* What the server does about the entry, and what a row that was just added is. */
+.mods .run, .mods .tag { font: 400 .85rem/1.2 var(--text); color: var(--signal); }
+.mods .tag { margin-left: .3em; }
+.mods .cmds { display: flex; flex-wrap: nowrap; align-items: center; justify-content: flex-end; gap: .35rem; }
+.mods .wid { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.mods .words, .mods .widrepos { white-space: nowrap; font-size: .9rem; }
+.mods .words { margin-left: .2rem; }
+.mods .mv { display: inline-flex; }
+/* The controls of a row are quiet: the names and the places are what the list is read for. */
+.mods .cmds button { margin: 0; padding: .2rem .5rem; min-height: 2rem; border-color: transparent; color: var(--muted); }
+.mods .cmds button:hover:not(:disabled), .mods .cmds button:focus-visible { border-color: var(--line); color: var(--ink); }
+.mods .cmds button:disabled { opacity: .3; }
+.mods .mv .fa, .mods .rm .fa { margin: 0; }
+.mods .check { gap: .35rem; min-height: 2rem; }
+.mods .rmw { margin-left: .4em; }
+/* A row that somebody changed has the edge that a row of the dashboard gets when it is off. */
+.mods .mod.changed { box-shadow: inset 4px 0 0 var(--signal); }
+/* A row that the page points at, as the tables do it. */
+.mods .mod.hl { background: color-mix(in srgb, var(--signal) 22%, transparent); }
+/* A row that is going to be removed says so, and keeps its place until it is undone. */
+.mods .gone { display: none; grid-area: name; font: 400 1rem/1.25 var(--text); color: var(--muted); }
+.mods .mod.going .mname, .mods .mod.going .cmds, .mods .mod.going .grip { display: none; }
+.mods .mod.going > .gone { display: inline-flex; align-items: center; gap: .4rem; }
+.mods .gone button { margin: 0; }
+/* The grip is for the pointer; the buttons are for the keyboard. */
+.mods .grip { display: inline-flex; align-items: center; justify-content: center; width: 1.5rem; color: var(--muted); cursor: grab; touch-action: none; }
+.mods .grip:active { cursor: grabbing; }
+.mods .mod.dragging { background: var(--surface); position: relative; z-index: 1; outline: 1px solid var(--ink); }
+/* Without the script the list is read. */
+.setform:not(.live) [data-dialog], .setform:not(.live) .mods .grip, .setform:not(.live) .mods .mv, .setform:not(.live) .mods .check, .setform:not(.live) .mods .rm { display: none; }
+.modtop { display: flex; align-items: center; gap: .4rem 1rem; }
+.empty { margin: .4rem 0 .8rem; }
+/* The bar with the number of changes: it stays where the page is scrolled to, and the last row keeps clear of it. */
+.setbar { position: sticky; bottom: 0; z-index: 900; display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+  padding: .5rem .9rem; margin-top: .5rem; background: var(--surface); border-top: 1px solid var(--ink); }
+.setbar[hidden] { display: none; }
+.setbar button { margin: 0; }
+html:has(.setbar:not([hidden])) { scroll-padding-bottom: 4.5rem; }
+/* The dialog that adds a mod: what the server answered about an item, above the choice. */
+#addmod:modal { width: 30rem; }
+#addmod .lookup label { display: grid; gap: .2rem; }
+#addmod .item { border-top: 1px solid var(--line); margin-top: .6rem; padding-top: .4rem; }
+#addmod .ititle { font: 600 1.25rem/1.2 var(--display); margin: .3rem 0; overflow-wrap: anywhere; }
+#addmod .item p { margin: .3rem 0; }
+#addmod .hint { font-size: .9rem; color: var(--muted); }
+#addmod .btns { display: flex; gap: .4rem; justify-content: flex-start; margin-top: .6rem; }
+#addmod .btns button { margin: 0; }
+@media (max-width: 700px) {
+  .mods.edit .mod { grid-template-areas: "grip place name" "cmds cmds cmds"; grid-template-columns: auto 2.5rem minmax(0, 1fr); }
+  .mods:not(.edit) .mod { grid-template-areas: "place name" "cmds cmds"; grid-template-columns: 2.5rem minmax(0, 1fr); }
+  .mods .mod { padding-block: .35rem; }
+  .mods .mname { line-height: 1.2; }
+  .mods .run { display: block; }
+  .mods .cmds { justify-content: flex-start; flex-wrap: wrap; }
+  .mods .cmds button, .mods .check { min-height: 2.5rem; }
+  .mods .grip { min-height: 2.5rem; }
+  .mods .rmw { display: none; }
+  .modtop button { min-height: 2.5rem; }
+}
+
+/* ---- the review of the changes ---- */
+/* The dialog is wide enough for the changed lines of two files, and no wider than the window. */
+#review:modal { width: min(52rem, calc(100vw - 2rem)); max-height: 90dvh; overflow: auto; overscroll-behavior: contain; }
+#review h2 { margin-top: .9rem; }
+.rvform .rvmsg { display: grid !important; grid-template-columns: minmax(0, 1fr); gap: .15rem; margin: .8rem 0 .2rem; color: var(--muted) !important; font-size: .9rem !important; }
+.rvform .rvmsg textarea { width: 100%; margin: 0; border: 1px solid var(--ink); border-radius: var(--r); background: var(--surface); padding: .35rem .6rem; color: var(--ink); font: inherit; font-size: 1rem; resize: vertical; min-height: 4.2rem; }
+.rvnotes { list-style: none; margin: .5rem 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: .3rem; }
+.rvnotes li { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.rveffects li { color: var(--muted); }
+.rvfile { margin: .9rem 0 .3rem; font: 600 1.05rem/1.25 var(--display); overflow-wrap: anywhere; }
+.rvgo { margin: .3rem 0; }
+.rvwho { margin: .7rem 0 .2rem; font-weight: 600; }
+.rvcommits { list-style: none; margin: .2rem 0; padding: 0; display: grid; gap: .2rem; overflow-wrap: anywhere; }
+.rvnote { color: var(--muted); }
+.rvform .btns { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-top: .9rem; }
+.rvform .btns button, .rvform .btns .btn { margin: 0; }
+.rvform .btns [data-dialog-close] { margin-left: auto; }
+.rvwait { display: none; color: var(--muted); font-size: .9rem; }
+.rvform.htmx-request .rvwait, .setbar .review.htmx-request .rvwait { display: inline; }
+.setbar .review .rvwait { display: none; }
+.setbar .review.htmx-request .rvw { display: none; }
+.rvalso { border: 0; margin: .9rem 0 0; padding: 0; }
+.rvalso legend { padding: 0 0 .3rem; font: 600 1.05rem/1.2 var(--display); }
+.rvalso .check { display: inline-flex; margin-right: 1.2rem; }
+/* The changed lines of a file: the sign before a line is text, so that it reads without a colour. */
+.dl { margin: 0 0 .4rem; padding: 0; white-space: normal; font: .88rem/1.4 ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; }
+.dl-line { display: block; min-height: 1.4em; padding: 0 .3rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.dl .sign { display: inline-block; width: 1.4rem; text-align: center; user-select: none; }
+.dl .del .txt { color: var(--muted); text-decoration: line-through; }
+.dl .add .txt { color: var(--ink); font-weight: 600; }
+@media (max-width: 700px) {
+  #review:modal { width: calc(100vw - 1rem); max-height: 96dvh; }
+  .dl .sign { width: 1.1rem; }
+  .rvalso .check { display: flex; margin-right: 0; }
+}
+
+/* ---- the times of a server: the restarts, the update rules and the countdowns ---- */
+/* One setting is a block of two columns: its label, and on the right what it does, the value or
+   the fields, and the buttons. On a phone the label stands above. There are no cards in cards:
+   a group is a heading and the settings below it. */
+.setpart { margin: 1.5rem 0 0; }
+.settime { margin: 0 0 .4rem; }
+.setdefaults { white-space: nowrap; }
+.setgroup { margin: 0 0 1.2rem; }
+.setgroup h3 { margin: .6rem 0 .2rem; }
+.setmore > summary { margin: .6rem 0 .2rem; cursor: pointer; font: 600 1.1rem/1.25 var(--display); }
+.set { display: grid; grid-template-columns: 14rem minmax(0, 1fr); column-gap: 1rem; row-gap: .1rem;
+  align-items: baseline; padding: .45rem 0; border-bottom: 1px solid var(--line); }
+.setlabel { font: 600 1rem/1.3 var(--display); }
+.setbody { min-width: 0; }
+.settext { margin: 0; max-width: 60ch; font-size: .95rem; }
+.setline { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .5rem; margin-top: .1rem; }
+.setval { overflow-wrap: anywhere; }
+.setctl { display: block; min-width: 0; }
+.setctl input, .setctl select { max-width: 100%; }
+.setbtns { display: flex; flex-wrap: wrap; gap: .35rem; }
+.setbtns button { margin: 0; padding: .1rem .5rem; min-height: 2rem; font-size: .9rem; color: var(--muted); border-color: var(--line); }
+.setbtns button:hover, .setbtns button:focus-visible { color: var(--ink); border-color: var(--ink); }
+.sethint { margin: .15rem 0 0; max-width: 60ch; font-size: .9rem; }
+.setprob, .seterr { margin: .2rem 0 0; max-width: 60ch; color: var(--flare); font-size: .9rem; overflow-wrap: anywhere; }
+.setprob { color: var(--signal); }
+.seterr:empty { display: none; }
+.setways { margin: .2rem 0 0; font-size: .9rem; max-width: 60ch; }
+.setlist { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem; }
+.setone { display: inline-flex; align-items: center; gap: .15rem; }
+.setone input { width: 9rem; margin: 0; font-size: 1rem; }
+.setone button { margin: 0; padding: .1rem .4rem; min-height: 2rem; color: var(--muted); border-color: transparent; }
+.setone button:hover, .setone button:focus-visible { color: var(--ink); border-color: var(--line); }
+.setadd { padding: .1rem .5rem; min-height: 2rem; font-size: .9rem; }
+/* The three numbers of a countdown stand side by side, each with its own label. */
+.cdnums { display: flex; flex-wrap: wrap; gap: .5rem 1rem; }
+.setnum { display: grid; gap: .1rem; align-content: start; }
+.setnumlabel { font: 600 .9rem/1.3 var(--text); color: var(--muted); }
+.setnum input[type=number] { width: 6rem; margin: 0; font-size: 1rem; }
+/* No box behind the choices: they are part of the line, not a card of their own. */
+.setradio { border: 0; margin: 0; padding: 0; min-width: 0; background: none; }
+.setradio .check { min-height: 2.2rem; }
+.setradio .check + .setctl { margin: 0 0 .3rem 1.6rem; }
+.setradio .check + .sethint { margin: -.3rem 0 .4rem 1.6rem; }
+/* The buttons stand below several choices, and at the foot of the three numbers. */
+.set[data-field=policy][data-open] .setline { flex-direction: column; align-items: flex-start; }
+.set[data-field=count][data-open] .setline { align-items: flex-end; }
+.setswitched { margin: 0 0 .4rem 1.6rem; display: flex; flex-wrap: wrap; align-items: center; gap: .3rem; max-width: 60ch; }
+.setswitched[hidden] { display: none; }
+.setswitched button { min-height: 2rem; padding: .1rem .45rem; font-size: .9rem; }
+/* Without the script the value is text, and there is no control. With it, a setting shows its
+   fields while somebody changes it, and the text of the value otherwise. */
+.setform:not(.live) .setctl, .setform:not(.live) .setbtns { display: none; }
+.setform.live .set .setctl { display: none; }
+.setform.live .set[data-open] .setctl { display: block; }
+/* The three numbers of a countdown stand beside each other, also while they are open. */
+.setform.live .set[data-open] .setctl.cdnums { display: flex; }
+.setform.live .set[data-open] .setval { display: none; }
+.setform.live .set[data-open] .setchange { display: none; }
+.setform.live .set:not([data-open]) .setreset { display: none; }
+.setform.live .set .sethint { display: none; }
+.setform.live .set[data-open] .sethint { display: block; }
+/* The choices of quiet hours stand there always: the text of the value would be the same line
+   as the choice that the person picks. */
+.setform.live .setquiet .setval { display: none; }
+@media (max-width: 700px) {
+  .set { grid-template-columns: minmax(0, 1fr); }
+  .set .setlabel { margin-bottom: .15rem; }
+  .setone input { width: 7.5rem; }
+  .setradio .check + .setctl, .setswitched { margin-left: 0; }
+  .setbtns button, .setone button, .setadd, .setswitched button { min-height: 2.5rem; }
+  .setnum input[type=number] { width: 5rem; }
+}

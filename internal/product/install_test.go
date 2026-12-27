@@ -264,7 +264,7 @@ func TestDropVDFBlockAndBaseGeneration(t *testing.T) {
 	got = dropVDFBlock("no block here", "7")
 	assert.Equal(t, "no block here", got)
 	for in, want := range map[string]string{"100": "100", "100-r3": "100", "-r1": "-r1", "abc-rx": "abc"} {
-		got := baseGeneration(in)
+		got := BaseGeneration(in)
 		assert.Equal(t, want, got)
 	}
 	require.Equal(t, "a\nb", tail("a\nb"))

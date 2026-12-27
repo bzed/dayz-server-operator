@@ -520,6 +520,51 @@ func TestFailedDownStartsUnchanged(t *testing.T) {
 	assert.Equal(t, "boom", b.history()[0].Error)
 }
 
+// What the Down step says about its work is the note of the record and of the history entry. The entry has
+// only that text, not the other notes of the record.
+func TestTheNoteOfDownReachesTheRecordAndTheHistory(t *testing.T) {
+	const note = "no snapshot before the changed mod list: no space left"
+	t.Run("after a Down that went well", func(t *testing.T) {
+		b := newBench(t)
+		b.setState("inactive")
+		b.runner.Steps.Note = func() string { return note }
+		r := b.run(b.ask(jobs.KindStart, nil))
+		assert.Equal(t, jobs.PhaseDone, r.Phase)
+		assert.Equal(t, note, r.Note)
+		h := b.history()
+		require.Len(t, h, 1)
+		assert.Equal(t, note, h[0].Note)
+	})
+	t.Run("after a Down that failed", func(t *testing.T) {
+		b := newBench(t)
+		b.onDown = func(context.Context, jobs.Record, func(string) bool, func(string) error) ([]string, error) {
+			return nil, errBoom
+		}
+		b.runner.Steps.Note = func() string { return note }
+		r := b.run(b.ask(jobs.KindRestart, nil))
+		assert.Equal(t, jobs.PhaseFailed, r.Phase)
+		assert.Equal(t, note, r.Note)
+		assert.Equal(t, note, b.history()[0].Note, "beside the error")
+	})
+	t.Run("beside another note of the record", func(t *testing.T) {
+		b := newBench(t)
+		b.dial = func(context.Context) (instance.Commander, error) { return nil, errBoom }
+		b.runner.Steps.Note = func() string { return note }
+		r := b.run(b.ask(jobs.KindRestart, nil))
+		assert.Contains(t, r.Note, "RCon was not reachable")
+		assert.Contains(t, r.Note, note)
+		assert.Equal(t, note, b.history()[0].Note, "the entry has only the note of the step")
+	})
+	t.Run("one line, and bounded", func(t *testing.T) {
+		b := newBench(t)
+		b.setState("inactive")
+		b.runner.Steps.Note = func() string { return "a\n" + strings.Repeat("x", 5000) }
+		r := b.run(b.ask(jobs.KindStart, nil))
+		assert.NotContains(t, r.Note, "\n")
+		assert.LessOrEqual(t, len(r.Note), 4096) // as an error of an entry, see Store.Append
+	})
+}
+
 func TestFailedCheckChangesNothing(t *testing.T) {
 	b := newBench(t)
 	b.onCheck = func(context.Context) error { return errBoom }

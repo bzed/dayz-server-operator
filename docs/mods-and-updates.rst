@@ -6,6 +6,8 @@ Mods, updates and server upgrades
 
 Mods update automatically. Server builds never do.
 
+.. _adding-mods:
+
 Adding and removing mods
 ------------------------
 
@@ -18,9 +20,35 @@ Adding and removing mods
    dzo mod remove <workshop id | local name> --instance deerisle
 
 ``dzo mod add`` installs the mod first, and only then adds it to the instance's
-``instance.yaml`` in the site repository. The file's comments are kept. The
-change stays uncommitted, so you can commit it. The change takes effect at the
-next restart :ref:`job <jobs>` or start job, for example ``dzo restart``.
+``instance.yaml`` in the site repository. The change stays uncommitted, so you
+can commit it. The change takes effect at the next restart :ref:`job <jobs>` or
+start job, for example ``dzo restart``.
+
+These commands change the file line by line, so the commit shows the change
+only. Every other line stays as you wrote it: the comments, the blank lines, the
+order of the settings, and the comment at the end of an entry.
+
+* ``dzo mod add`` writes ``- {id: 123}  # <title>`` behind the last mod that is
+  on. With ``--server`` the line is ``- {id: 123, server: true}  # <title>``, and
+  a local mod is ``- {local: name, server: true}``. The title comes from Steam.
+  dzo asks Steam for a few seconds. Without an answer the line has no comment,
+  and dzo says nothing else about it. A local mod has no title.
+* ``dzo mod remove`` deletes the entry of the mod.
+* ``dzo instance mods move`` moves the entry with its comment, right before or
+  behind the other mod.
+
+A mod that is switched off with a ``#`` is not in the mod list. ``dzo mod remove``
+removes the entry that is on, and the switched-off lines around it stay as they
+are. ``dzo instance mods move`` places the mod next to a mod that is on. To
+switch a mod on, take the ``#`` away in git: ``dzo mod add`` would write a second
+line for a mod that is only switched off.
+
+dzo rewrites the whole file when it cannot edit it line by line: a mods list in
+one line (``mods: [{id: 1}]``), an anchor, or a symbolic link. The command
+works, but the diff can be larger. Write the list in lines to keep the layout.
+
+These commands change the site checkout, so they wait for the lock of the
+checkout first, as ``dzo site pull`` does (:doc:`cli`).
 
 .. _debug-client-mods:
 
@@ -81,6 +109,40 @@ Corrupt or truncated files produce an error naming the problem rather than a
 guess. The decoder reads the ``CfgPatches`` of about 4,900 PBOs of real workshop
 mods. About 10 of them ship a config that it cannot read (obfuscated, or built
 from macros). Report a mod whose ``config.bin`` it cannot read.
+
+.. _mods-uploaded-again:
+
+A mod that was uploaded again
+-----------------------------
+
+An author sometimes uploads a mod as a new workshop item: the old item is broken, or a copy with a new ID exists.
+dzo has no button that replaces one ID with another. Do this:
+
+#. Add the new ID, with **Add mod…** in the Settings tab of every server that has the old mod (:ref:`web-settings`).
+   Without the web interface, run ``dzo mod add <new id> --instance <name>``.
+#. Move the new mod to the place of the old one, because the load order can matter. Drag the row, or run
+   ``dzo instance mods move <name> <new id> --before <old id>``.
+#. Switch the old mod off, in the same save, so that the server never starts with both IDs. Do not remove it yet: its
+   line stays in the file, commented out, and the way back is one click (:ref:`web-settings`).
+#. Restart the server, or let the next restart do it. The new list counts at the next start.
+
+dzo merges the files of the integration once for each ID that is in the list. A server that starts with both IDs
+therefore loads the mod twice, and gets its files merged twice.
+
+The integration of a mod is a file of the site repository, and the web interface does not edit it: change it in git, and
+push it before the save in the web. A save refuses to run while the checkout of the host has changes that are not in git
+(:ref:`web-settings-blocked`).
+
+.. code-block:: yaml
+
+   # integrations/mods/<old id>/integration.yaml
+   aliases: [<new id>]
+
+``aliases`` makes the integration of the old ID count for the new one (:ref:`mod-integrations`). Without it, dzo merges
+no Central Economy files of the mod into the mission any more.
+
+DayZ deletes the items of a class that the server does not load at the next start. dzo takes the ``mod_update``
+snapshot before that start (:doc:`backups`). Whether the items stay depends on the class names in the new upload.
 
 Automatic mod updates
 ---------------------
@@ -316,12 +378,24 @@ the server as ``failed``, exits with an error and tries again on the next run. T
 an alert, so the check sends the Discord alert that a job failed. It sends it once, and again only if the
 error changes.
 
-A running instance keeps its unit until it is restarted, so ``dzo units sync``
-never changes a server under players; ``--deploy <name>`` writes the new
-generations at once. The update stays pending until the server starts with it. The
-restart that brings it takes the snapshot and runs the update hooks. A new server
-build is only reported, never applied automatically. While Steam wants a login
-nothing is downloaded or restarted.
+A running instance keeps the generations of its unit until it is restarted, so
+``dzo units sync`` never installs an update under players; ``--deploy <name>``
+writes the new generations at once. The mod list is no update: when you change
+it, ``dzo units sync`` writes the unit with the new list, and every mod that the
+server runs keeps its generation. A new mod gets the generation that is current.
+So a start after a crash loads the same mods that the unit names. The update
+stays pending until the server starts with it. The restart that brings it takes
+the snapshot and runs the update hooks. A new server build is only reported,
+never applied automatically. While Steam wants a login nothing is downloaded or
+restarted.
+
+DayZ deletes the items of a mod that is gone from the mod list at the next start. So a restart or
+a start takes the ``mod_update`` snapshot when the mod list is not the one that the server ran,
+also when no mod update waits. No update hook runs for that change. The policy
+``backup.before`` decides about the snapshot, as for every other reason. If the snapshot fails,
+dzo prints a warning, sends an alert and writes a note into the restart history, and the server
+starts with the new list anyway. The person asked for the change, and a full disk at night must
+not keep the server down (:doc:`backups`).
 
 A mod can be in the mod list of a server before it is downloaded, for example after you edited
 ``instance.yaml`` by hand. Then ``dzo units sync`` and **Apply** in the web interface keep the unit that the

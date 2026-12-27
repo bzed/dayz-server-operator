@@ -35,7 +35,8 @@ When snapshots are taken
      - before ``dzo instance upgrade`` switches to a new server build
      - on
    * - ``mod_update``
-     - before a restart deploys new mod versions, including automatic updates
+     - before a restart or a start that deploys new mod versions, including automatic
+       updates, and before one whose mod list is not the one that the server ran
      - on
    * - ``mission_update``
      - before a new pristine mission is applied
@@ -64,7 +65,10 @@ When snapshots are taken
      - always
 
 If a snapshot fails, dzo does not apply the change, the server starts
-unchanged, and it alerts you. An instance that is not a btrfs subvolume gets no
+unchanged, and it alerts you. One case is different: the snapshot for a mod list
+that is not the one that the server ran. There dzo starts the server with the new
+list, and it alerts you and notes the failure in the restart history. An instance
+that is not a btrfs subvolume gets no
 snapshot before a render, a server upgrade or a mod update: dzo prints a warning
 and goes on. ``dzo mission reinit`` and a wipe refuse to run without a snapshot.
 

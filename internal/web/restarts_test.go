@@ -287,6 +287,23 @@ func TestRestartPages(t *testing.T) {
 	}
 }
 
+// The note of a restart is shown beside its result, escaped, and it does not make the row a failure.
+func TestTheHistoryShowsTheNote(t *testing.T) {
+	e := restartEnv(t, api.RoleOperator)
+	h := []jobs.Entry{{Time: hostTime(23, 4, 1), Kind: jobs.KindRestart, Reason: jobs.ReasonManual, Actor: "anna",
+		Result: jobs.PhaseDone, Note: "no snapshot before the changed mod list: <b>no</b> space"}}
+	e.api.Control = webControl{history: h}
+	e.hub.SetRestart(jobs.State{Server: "active"})
+	for _, path := range []string{"/b/main/i/alpha", "/b/main/i/alpha/restart/full"} {
+		code, body, _ := e.get(path)
+		require.Equal(t, 200, code, path)
+		assert.NotContains(t, body, "template error", path)
+		assert.Contains(t, body, "no snapshot before the changed mod list: &lt;b&gt;no&lt;/b&gt; space", path)
+		assert.NotContains(t, body, "<b>no</b>", path)
+		assert.NotContains(t, body, "rfailed", "the note is no failure: "+path)
+	}
+}
+
 // A page that was made while dzo serve did not answer shows the restarts later, without a reload.
 func TestRestartPagesMadeWithoutAStatus(t *testing.T) {
 	e := restartEnv(t, api.RoleAdmin)

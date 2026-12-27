@@ -281,7 +281,7 @@ is the lower of the person's grant and the role of the web token. The roles are:
    * - ``admin``
      - everything, including destroying a base, the audit log, the people page, global bans, the history of IP
        addresses and markers that are admin-only. An admin on every instance (``*``) can also stop and start all
-       servers together (``server.control_all``)
+       servers together (``server.control_all``) and change the mods and the times of every server (``config.edit``)
 
 A person or a token that has the role ``operator`` or ``admin`` already gets the new permissions with the update to this
 version. The buttons are described in :ref:`web-restart-buttons`, the routes of the API in :ref:`control-routes`.
@@ -293,9 +293,10 @@ Every page reaches every other page in one click. The header has the **instance 
 the installation's instances, with a dot for the connection state of the mod. Escape or a click
 outside closes it. The header also has the links **Players**, **Bans**,
 **Audit log**, **People** (admins on every instance only) and **docs**, and your account. Pages of an
-instance (**Overview**, **Map**, **Events**) share an *instance bar* under the header. It shows the
-instance's name, its live facts, the restarts (see :ref:`web-restarts`) and the three tabs. The current tab is
-underlined. When the
+instance (**Overview**, **Map**, **Events** and **Settings**) share an *instance bar* under the header. It shows the
+instance's name, its live facts, the restarts (see :ref:`web-restarts`) and the tabs. The current tab is
+underlined. **Settings** is there for the role ``operator`` and above, and only when ``dzo serve`` offers the
+settings of the servers (see :ref:`web-settings`). When the
 installation cannot be reached, the switcher marks it ``unreachable``; the page still works.
 The list in the switcher is kept for 15 seconds.
 
@@ -349,6 +350,8 @@ The dashboard and the overview also show these parts:
 
 The overview also has the list **Last restarts**. Open it to see the last ten entries of the restart history: the
 restarts, stops and starts that were :ref:`jobs <jobs>`, and the crashes, with the time, the reason and the result.
+A job that left a note shows it beside the result, for example why the snapshot before a changed mod list failed. A
+note does not make the row a failure.
 
 .. figure:: images/restarts.webp
    :alt: The restarts of an instance: a countdown with the times of the lock and the kick, and the list of the last restarts
@@ -474,6 +477,287 @@ writes the units and the timers, and ``dzo serve`` reads the configuration again
 cannot apply a configuration that has an error. A server with a mod that is not downloaded yet keeps its old mod list
 until you run ``dzo mod update <name>`` and restart it (see :doc:`mods-and-updates`). If an apply fails, the notice shows its output (see
 :ref:`config-routes`). The notice refreshes itself and goes away when nothing is left to apply.
+
+.. _web-settings:
+
+The mods of a server
+--------------------
+
+The tab **Settings** of a server shows its mods, and below them its times (see :ref:`web-settings-times`). It needs
+the role ``operator`` and above. To change anything you also need ``config.edit``: that is an admin on every
+instance (``*``). Everyone else reads the page, and one line says who can change it. The tab is not there when
+``dzo serve`` is older than this page: such a serve has no routes for the settings, so update it.
+
+The heading says how many mods are on and how many are off, for example ``29 on, 7 off``. The number before a mod is
+its place in the load order of the server. Only a mod that is on has a place, and the places count again as rows move
+or switch. A row shows:
+
+* the name: the comment in the file, else the title from Steam, else the ID;
+* the ID as a link to the Steam Workshop, which opens in a new tab. A mod of the repository says ``in the
+  repository`` instead;
+* ``server only`` for a mod that the players do not download, ``debug client`` for a local client mod;
+* ``from the next start`` when the file lists the mod and the running server does not have it yet, and ``still
+  loaded until the next start`` when the server runs a mod that the file no longer lists.
+
+.. note::
+
+   A change on this page is not saved by itself. The bar at the bottom of the window says how many changes wait,
+   for example ``3 changes, not saved``. It goes away when nothing differs from the configuration any more, also when
+   you move a row and move it back. **Review…** is the way from the bar to a save (see :ref:`web-settings-save`).
+   **Discard** loads the page again and throws the changes away, without asking. A page with changes asks before
+   it goes, also when you close the tab: the question of the browser, which waits for your answer.
+
+How to change the list
+~~~~~~~~~~~~~~~~~~~~~~
+
+**Move a row** with the grip at its left, by dragging it. By keyboard and on a phone, use the two buttons of the row:
+the accessible names are ``Move <name> up`` and ``Move <name> down``. The first row cannot move up and the last one
+cannot move down. The focus stays on the button that you used, or on the other one when it is at the end now.
+
+**Switch a mod off or on** with the switch of its row. A mod that is off stays where it is in the list: it keeps its
+line in the file, commented out.
+
+**Remove a row** with the bin at its right. The row stays in its place and says ``<name> will be removed``, with
+**Undo**. A mod that you added goes at once. Everything is only in the page until somebody saves it.
+
+**Add a mod** with **Add mod…**. Type the ID of a workshop item or a link to it, then press Enter or **Look up**. The
+dialog shows the title, the size and the last update of the item, and asks ``Players need it too`` or ``Server only``.
+Choose ``Server only`` only for a mod that the players do not download. An item that Steam does not list can still be
+added: type its name, which becomes the comment of the line in the file. Below that, **Or from the repository** adds
+a local mod of the site repository; those are server mods.
+
+A mod that the list has already, on or off, or one that you just added, is not added twice: the dialog closes and the
+page shows that row. What is no ID and no link to the workshop is refused at the field, before dzo asks Steam.
+
+.. _web-settings-save:
+
+Review and save
+~~~~~~~~~~~~~~~
+
+**Review…** in the bar posts the changes to ``dzo serve``, which answers with what a save would do. It writes
+nothing: the changes stay in the page behind the dialog, so **Back** or ``Esc`` goes back to editing with everything
+as it was. While the answer comes, the button is disabled and says ``Comparing with the repository…``.
+
+The dialog shows, in this order:
+
+* warnings first, for example that the items of a mod disappear from the world at the next start. They are no error;
+* what the change does and when, for example ``alpha: at the next start, scheduled 18:00``;
+* the lines that the save would change in each file, with ``+`` and ``-`` before them. A long line wraps; the sign is
+  a character, so the lines read without a colour too;
+* ``The same mod is also on:`` with a box per server that has that mod. A ticked box takes the same change along, and
+  the dialog then holds the lines and the effects of that server too;
+* ``These commits come along:`` for what other people committed since the page was made. A save brings them along;
+* the message of the commit, in a field of three lines, which ``dzo serve`` proposes. Change it if you like, up to
+  2000 bytes. ``Enter`` writes a line; ``Tab`` goes on to **Save**. dzo adds a paragraph that says that the change
+  came from the web interface;
+* **Save** and **Back**.
+
+When a value of the times cannot be read, the dialog holds no **Save**. It says what is wrong with the value,
+names its setting, and offers **Go to <label>**, which closes the dialog and puts the cursor in that field. The
+changes on the page stay.
+
+.. _web-settings-save-what:
+
+What a save does
+~~~~~~~~~~~~~~~~
+
+A save runs on the host in this order, and the page says which phase runs now:
+
+#. ``Fetching the repository``: the branch is fetched, and the changes are written on its newest commit.
+#. ``Downloading 2 of 3: NAME``: the mods that the save adds are downloaded from Steam, one at a time. A second save
+   waits for the download of the first, and says ``Waiting for another Steam download, then 2 of 3: NAME``.
+#. ``Checking the configuration of all servers``: the whole site is checked, as a restart from the web interface
+   checks it (see :doc:`configuration`).
+#. ``Saving to the repository``: the commit is written and pushed to ``site.remote``.
+#. ``Bringing it to the servers``: the checkout of the servers takes the commit, and their systemd units are written.
+
+Nothing is changed before the push, so a save that fails before it says ``The save failed. Nothing was changed.``, with
+the error below. When the push went through but the servers did not get the commit, it says ``Saved as 1a2b3c4 in the
+repository, but the servers do not have it yet``. When the servers got the commit but their units could not be written,
+it says ``Saved as 1a2b3c4, but it could not be applied on the servers``. A save that ends well says ``Saved as 1a2b3c4, and the servers have
+it``. A save that commits nothing of its own, such as one that only brings a commit of somebody else to the servers,
+says ``The servers have the newest commit of the repository``. When somebody else pushed in the meantime, dzo tries
+again on the new commit, and the text says ``somebody else pushed in the meantime, second try``.
+
+The state of a save stands at the top of the **Settings** page, for people with ``config.edit``, and it says who
+began it and since when, for example ``Bernd, since 18:02``. It is asked for again every 2 seconds only while a save
+runs: a page without one brings no timer. **Cancel** stops a save until it begins to push. There is no question and no
+undo: a cancelled save says ``The save was cancelled. Nothing was changed.``
+
+An ended save stays on the page for 10 minutes (a failed one for a day), and for as long as the servers lack a commit
+that is already in the repository. When a save that you watch ends, the page loads itself again, which shows the new
+list as the file has it now. If you changed the page in the meantime, it stays, and the state says ``Load the page
+again to see the new state.``
+
+.. _web-settings-save-after:
+
+After a save
+~~~~~~~~~~~~
+
+When the saved list is not the one that the servers run, the page says ``The new list counts from the next start``
+and offers **Restart…** with the dialog of the restarts, or **Start** when the server is down. What the instance bar
+does not offer is not offered here. A save for more than one server names the others, each a link to their settings.
+A save that changes only the times says nothing about the next start: the save writes the units of the servers too,
+so a new schedule and a new countdown count at once, and a new ``updates`` key counts at the next check (:doc:`configuration`).
+
+A save that failed or was cancelled before it pushed offers **Open these changes again**. It loads the settings page of
+the server of its first change with ``?again=<id>``, and the page then holds the changes as you made them, so that
+**Review…** and **Save** work as before. What the list no longer takes over is named above the list, for example
+``Not taken over, because the list changed: Early Winter``. A change for another server is not taken over: tick it again
+in the review.
+
+.. _web-settings-conflict:
+
+Somebody changed the list in the meantime
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+When the file changed since the page was made, the review does not show a **Save**. It says who changed it, for
+example ``Rita changed this list on 24 December, 17:40: Winter comes to Livonia``, and shows ``In the repository now``
+and ``Your change`` as lines. **Load the current state** is the way on: it loads the page again, which is the list of
+the repository now, and the text says that the changes on this page are lost. Make them again on that list.
+
+While another person's save runs, the review says ``NAME is saving since 18:02. You can go on editing and save after
+that.`` and holds no **Save**.
+
+.. _web-settings-behind:
+
+Changes in the repository that the servers do not have
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A box above the list says ``3 changes in the repository are not on the servers yet``, with the author, the subject
+and the time of each commit (10 of them, then ``and 4 more``). **Fetch and apply** is the save that writes nothing: it
+takes the commit that the page shows and brings it to the servers, and then the box is gone. While you have unsaved
+changes the button is disabled and says ``Your save brings them along.``, because a save pushes on top of those
+commits. The box is not there while a save runs, or when the page is blocked (see :ref:`web-settings-blocked`). A
+refusal of that save opens the dialog of the review, as every save does (see :ref:`web-settings-conflict`).
+
+.. _web-settings-blocked:
+
+Why the list cannot be changed
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A box above the list says why nobody can change the list here. Its text comes from ``dzo serve``, and it names the
+files, commits and commands. Solve the reason on the host of ``dzo serve``:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 35 65
+
+   * - Title of the box
+     - What to do
+   * - ``Editing is switched off``
+     - ``site.auto_push`` is ``false`` in ``config.yaml``. Set it to ``true``, and load the
+       page again (see :doc:`configuration`)
+   * - ``This installation has no site repository to save to``
+     - ``site.remote`` is not set. A save has to push the commit somewhere, so set the remote of the site repository
+       and restart ``dzo serve``
+   * - ``The site on the host has changes that are not in git``
+     - The reason names the files. Commit them on the host, with ``dzo site commit --push`` or with git
+   * - ``The site on the host has commits that are not pushed``
+     - The reason names the commits. Push them: ``dzo site commit --push`` pushes commits that exist already
+   * - ``The site on the host and the repository went separate ways``
+     - Only git by hand helps here. Merge or rebase the two, then push
+   * - ``The repository does not answer``
+     - Check the network and the address of ``site.remote``, and whether the credentials of the host are still good
+   * - ``The settings cannot be changed here at the moment``
+     - This ``dzo web`` does not know the reason that ``dzo serve`` gave: it is newer. The list can be changed
+       on the host
+
+A box titled ``Not everything could be read`` is a warning: some of the settings could not be read, and a change to
+those would be a guess. The list itself can be changed when the box is a warning.
+
+.. note::
+
+   The list is one line per mod in ``instances/<server>/instance.yaml`` (see :doc:`mods-and-updates`). A list that
+   the web interface cannot change safely, for example one in a single line, is only read here: the page says
+   ``This list can only be changed in git``.
+
+.. _web-settings-times:
+
+The times of a server
+---------------------
+
+Below the mods the page shows when a server restarts and what it does with a mod update. It needs the role
+``operator`` and above; a change needs ``config.edit``. The heading is **Restarts and updates**. Below it the page
+names the clock that counts: ``Times are those of the host, Europe/Berlin (CET).`` The keys are the ones of
+``updates`` and ``restarts`` in :doc:`configuration`.
+
+The group **Scheduled restarts** holds ``restarts.schedule`` and ``restarts.announce``. The group **Restarts for mod
+updates** holds ``updates.policy``, the quiet hours (see :ref:`web-settings-quiet`), ``updates.min_restart_interval``
+and ``updates.restart_announce``. **More settings** is folded away and holds ``updates.window``,
+``updates.check_interval``, ``updates.batch_delay``, ``updates.max_delay``, ``updates.restart_minute``,
+``updates.apply_with_scheduled_restart`` and the two messages of the countdowns. It opens by itself when the server
+has one of those values of its own, or when the file holds a value that dzo cannot read.
+
+A line has its label at the left. At the right it has one sentence that says what the value does, then the value and
+the buttons of the value on one line. The value says where it comes from:
+
+* ``18:00, own value``: the server says it in ``instances/<server>/instance.yaml``;
+* ``18:00, from the site defaults``: ``defaults:`` of ``site.yaml`` says it (see :ref:`web-settings-defaults`);
+* ``18:00, the default of dzo``: neither says anything, and this is what dzo does;
+* ``not set``: the value stays empty, for example no scheduled restart.
+
+**Change** puts the field of the value in place of the value, and the text of the value goes away: the field says
+the same, and the text would be wrong as soon as somebody types. **Use the default (18:00)** takes the value of the
+server out again, so that the site defaults count, and the default of dzo when the site says nothing. It says which
+value comes back, and **Change** then brings back what you had. A value that dzo reads as *not set*, such as ``0`` minutes or an empty message, is refused while
+the site defaults set that key: the site would win and the change would be lost. The review names the value of the
+site defaults; use that value, or one that is not 0.
+
+A countdown is one line with one **Change**: ``30 minutes, nobody can join from 10, players leave at 1, own value``,
+or ``none, the default of dzo``. **Change** shows its three numbers side by side, each with its label,
+``Countdown``, ``Lock`` and ``Kick``. A number that somebody types becomes a value of the server; a number that is
+back at what the page showed stays at the default. **Use the default** puts all three back. The ways of a countdown
+(``ways``) are not on the page: the line says that they are set in git. The bar counts a countdown once, whatever of
+its numbers changed.
+
+A value that dzo cannot read stays as the file writes it, and its line says what is wrong with it, for example
+``18-24`` in place of ``18:00-24:00``, and that dzo keeps the value of the file until somebody changes it. Every other
+change on the page stays, and a save of it is refused (see :ref:`web-settings-save`).
+
+A value that a person leaves as the page showed it is no change, also when somebody else changed the file in the
+meantime: the page compares the values with the ones that it rendered, not with the file. A text that reads the same
+in another form, ``90m`` for ``1h30m``, counts as a change on the page until the review is asked: the review then
+holds no edit, and says ``There is nothing to save: the page says the same as the repository.`` with **Back** only.
+A value that the person changed goes to ``dzo serve`` as a change of that value, and a file that somebody else
+changed in the meantime is a conflict (see :ref:`web-settings-conflict`).
+
+.. _web-settings-quiet:
+
+The quiet hours
+~~~~~~~~~~~~~~~
+
+The quiet hours are one setting with up to three choices, because "no quiet hours", the ranges of the server and the ranges of
+the site defaults are three different things:
+
+* **No update restarts at these times**, with one field per range: this is the value of the server. A range is
+  ``HH:MM-HH:MM`` in the clock of the host, the start included and the end not. A range whose end is not after its
+  start goes over midnight, and ``24:00`` is the end of the day. **Add a time** adds a field; the cross at a field
+  takes it away.
+* **No quiet hours**: the server has none, also when the site defaults have some.
+* **As the site defaults: 20:00-23:00**: the ranges of the site defaults count, and the server has no line of its
+  own. This choice is there only when the site defaults have quiet hours.
+
+A server with ranges of its own that chooses **No quiet hours** keeps them: the line says
+``Switched off: 20:00-23:00`` with **Switch on again**, and that button brings the same ranges back, as they were.
+
+.. _web-settings-defaults:
+
+The site defaults
+-----------------
+
+The page without a server is **Site defaults**, at ``/b/<installation>/settings``. It needs ``config.edit``. Its
+values count for every server that does not say something else itself (``defaults:`` in :doc:`configuration`). The
+page has no mods. A value on it says where it comes from: ``auto, the default of dzo`` when ``site.yaml`` says
+nothing about that key, and ``auto, own value`` otherwise, because every value of this page is a value of
+``site.yaml``. The quiet hours have two choices here: no quiet hours, and the ranges of ``site.yaml``.
+
+**Site defaults** on the page of a server, and **Settings** on the dashboard beside **Start all** and **Stop all…**,
+are the two ways to this page. The bar, the review and the save work as on the page of a server. The review shows
+the lines of ``site.yaml``, under the title ``site defaults (site.yaml)``, and what the change does, for example
+``at the next update check``. It names no server: a server that says something of its own keeps it, and the new
+default counts for the servers that say nothing. An ended save of this page gives the page of the site defaults
+back, and so does **Open these changes again** after a save that failed.
 
 Pages
 -----
@@ -956,6 +1240,18 @@ Bans
 
       The bans of an installation.
 
+Settings
+   The mods of one server, and what the server does about them, with its restarts and update times below the list
+   (see :ref:`web-settings` and :ref:`web-settings-times`). It needs the role ``operator`` and is there only when
+   ``dzo serve`` offers the settings of the servers. An operator sees the page and cannot change it: that needs
+   ``config.edit``, an admin on every instance. The page also shows the state of a save of the installation, and
+   what came of it (see :ref:`web-settings-save-what`).
+
+Site defaults
+   The same page without a server: the values that count for every server that does not say something else itself
+   (see :ref:`web-settings-defaults`). It needs ``config.edit``. The link to it is on the dashboard and on the page
+   of a server.
+
 Audit log
    Who did what, when, from where (web, CLI or API), and the result. Needs the
    ``admin`` role.
@@ -974,7 +1270,7 @@ Not available yet
 These are planned and are not part of the web interface today:
 
 * single sign-on (the logins are Steam or a password, each with a second factor, see :ref:`web-login`)
-* restarts and broadcasts at a time you pick: the restart schedule and the repeating server messages
-  come from the site repository (:doc:`operations`, :doc:`configuration`)
-* editors for server configuration
+* server messages at a time you pick: ``welcome`` and ``messages`` come from the site repository
+  (:doc:`operations`, :doc:`configuration`)
+* editors for the other files of a server, for example ``serverDZ.cfg`` and ``types.xml``
 * a page for backups (use ``dzo backup``, see :doc:`backups`)

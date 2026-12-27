@@ -39,9 +39,17 @@ Site repository
 
    * - ``dzo site pull | validate``
      - update the site checkout (clone it the first time), load it and resolve every
-       instance
+       instance. ``validate`` also warns about a time range that dzo cannot read
+       (``updates.quiet_hours``, ``updates.window``)
    * - ``dzo site status | commit -m <msg> [--push]``
-     - uncommitted changes in the checkout (``dzo mod add`` edits it); commit and push them
+     - uncommitted changes in the checkout (``dzo mod add`` edits it); commit and push them.
+       ``--push`` also pushes the commits that the checkout has already (``pushed 2 commits``)
+
+One dzo process at a time changes the site checkout. ``dzo site pull``, ``dzo site commit``,
+``dzo mod add``, ``dzo mod remove`` and ``dzo instance mods move`` take a lock for it, the file
+``site.lock`` below ``paths.db``. A command waits at most 30 seconds for the lock and then fails
+with ``another dzo process works on the site checkout``. ``dzo site status`` and
+``dzo site validate`` only read the checkout and do not wait.
 
 Products and updates
 --------------------
@@ -96,7 +104,8 @@ Instances
      - switch to another installed server build, as a :ref:`job <jobs>` (see :doc:`mods-and-updates`); starts the
        server and ends the :ref:`maintenance <maintenance>`
    * - ``dzo instance mods list <name>``, ``dzo instance mods move <name> <id> --before | --after <other>``
-     - the mod list and its order (add and remove: ``dzo mod add | remove``)
+     - the mod list and its order (add and remove: ``dzo mod add | remove``); ``move`` keeps
+       the layout of ``instance.yaml`` too
    * - ``dzo instance hook <name> <point>``
      - run the hook scripts of one hook point (the units use it, see :doc:`missions`)
    * - ``dzo instance shutdown <name>``
@@ -148,13 +157,14 @@ Mods
    :widths: 45 55
 
    * - ``dzo mod add <id | local name> --instance <name> [--server]``
-     - install a mod and add it to an instance (a local mod is always a servermod)
+     - install a mod and add it to an instance (a local mod is always a servermod); the line
+       keeps the layout and the comments of ``instance.yaml`` (:ref:`adding-mods`)
    * - ``dzo mod add <local name> --instance <name> --client --force``
      - debugging only: a signed local mod that clients load too (:ref:`debug-client-mods`)
    * - ``dzo mod list [<instance>]``
      - the mods of an instance and their installed generation
    * - ``dzo mod remove <id | local name> --instance <name>``
-     - remove a mod from an instance's list
+     - remove a mod from an instance's list (:ref:`adding-mods`)
    * - ``dzo mod update [<instance>]`` (also ``dzo mod download``)
      - download the mods listed in ``instance.yaml`` that are missing, and new versions of the installed ones (to add a new mod to the list use ``dzo mod add``)
    * - ``dzo mod refresh <id>… | --all [--instance <name>] --force``

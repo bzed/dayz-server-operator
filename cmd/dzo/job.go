@@ -12,14 +12,18 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
+	"gopkg.in/yaml.v3"
 
 	"github.com/bzed/dayz-server-operator/internal/backup"
 	"github.com/bzed/dayz-server-operator/internal/config"
@@ -134,12 +138,14 @@ func jobSteps(cmd *cobra.Command, cfg *config.Config, configPath, name string) j
 	lc := instance.Lifecycle{UserMode: true}
 	shown := recordError(cfg, name, "the log of the job", func(f string, a ...any) { _, _ = fmt.Fprintf(cmd.ErrOrStderr(), f+"\n", a...) })
 	runtime := filepath.Join(cfg.Paths.Instances, name, "runtime")
-	deploy, upgrade := deployFunc(cmd, cfg, configPath, name, lc), upgradeFunc(cmd, cfg, configPath, name, lc)
+	var ran string // what the Down step of this run says, see jobs.Steps.Note
+	deploy, upgrade := deployFunc(cmd, cfg, configPath, name, lc, func(text string) { ran = text }), upgradeFunc(cmd, cfg, configPath, name, lc)
 	s := jobs.Steps{
 		Check: func(ctx context.Context) error { return shown(checkRender(ctx, cmd, cfg, name)) },
 		Ready: func(context.Context) error { return shown(deployable(configPath, name)) },
 		Got:   func(r jobs.Record) []string { return broughtMods(runtime, r.Points) },
 		Down: func(ctx context.Context, r jobs.Record, done func(string) bool, finish func(string) error) ([]string, error) {
+			ran = "" // a run that says nothing about itself leaves no note behind
 			step := deploy
 			if r.Build != "" {
 				step = upgrade
@@ -147,6 +153,7 @@ func jobSteps(cmd *cobra.Command, cfg *config.Config, configPath, name string) j
 			installed, err := step(ctx, r, done, finish)
 			return installed, shown(err)
 		},
+		Note: func() string { return ran },
 	}
 	inst, err := siteInstance(cfg, name)
 	if err == nil {
@@ -235,6 +242,9 @@ const (
 	// server ran ("mods:@a=1,@b=7"). After the switch the unit has the new ones, and without a running
 	// record nothing else tells which are new.
 	pointMods = "mods:"
+	// maxReloads bounds how often a job takes the site again when somebody changes it while the job runs. A
+	// site that is changed all the time must not keep the server down.
+	maxReloads = 5
 )
 
 // downFunc is jobs.Steps.Down.
@@ -308,15 +318,19 @@ func putBack(ctx context.Context, cmd *cobra.Command, cfg *config.Config, config
 
 // downtime is the work on one server while it is down.
 type downtime struct {
-	cmd    *cobra.Command
-	cfg    *config.Config
-	opts   units.Options
-	lc     instance.Lifecycle
-	tree   *site.Tree
-	inst   *resolve.Instance
-	noted  map[string]string // see pointMods
-	done   func(string) bool
-	finish func(string) error
+	cmd     *cobra.Command
+	cfg     *config.Config
+	opts    units.Options
+	lc      instance.Lifecycle
+	tree    *site.Tree
+	inst    *resolve.Instance
+	noted   map[string]string // see pointMods
+	done    func(string) bool
+	finish  func(string) error
+	reloads int  // how often the site was loaded again, see reload
+	told    bool // why it is not used was said already, see sayNotUsed
+	// snapshotTold is set once the failed snapshot of a changed list was said, see snapshotFailed.
+	snapshotTold bool
 }
 
 // newDowntime loads the site. An instance with something missing is refused: a sync removes its unit, and
@@ -378,6 +392,52 @@ func (d *downtime) lookAgain() ([]string, error) {
 	return d.waiting(), nil
 }
 
+// errSiteChanged says that the configuration is not the one that the job read. Nothing was written.
+var errSiteChanged = errors.New("the configuration was changed meanwhile")
+
+// siteChanged says whether the site is not the one that the job read, and says when it cannot be read at
+// all. Only what the unit of the server is made of is compared: the site and the instance in it.
+func (d *downtime) siteChanged() (bool, error) {
+	tree, err := site.LoadTree(d.cfg.Paths.Site)
+	if err != nil {
+		return false, err
+	}
+	now, there := tree.Instances[d.inst.Name]
+	if !there {
+		return false, fmt.Errorf("%s is not in the site any more", d.inst.Name)
+	}
+	was := d.tree.Instances[d.inst.Name]
+	return !reflect.DeepEqual(now, was) || !reflect.DeepEqual(tree.Site, d.tree.Site), nil
+}
+
+// reload loads the site again, after a step found that somebody changed it while the job ran, and looks at
+// the server in it. It returns an error when the site cannot be used, and then the tree and the instance
+// that the job works with stay as they were. A try that fails counts too: the job gives up after maxReloads.
+func (d *downtime) reload() error {
+	d.reloads++
+	tree, err := site.LoadTree(d.cfg.Paths.Site)
+	if err != nil {
+		return err
+	}
+	wasTree, wasInst := d.tree, d.inst
+	d.tree = tree
+	if err := d.look(wasInst.Name); err != nil {
+		d.tree, d.inst = wasTree, wasInst
+		return err
+	}
+	return nil
+}
+
+// sayNotUsed says why the configuration that somebody changed meanwhile is not used. A job says it once:
+// the server has to start, whatever the site says.
+func (d *downtime) sayNotUsed(err error) {
+	if d.told {
+		return
+	}
+	d.told = true
+	_, _ = fmt.Fprintf(d.cmd.ErrOrStderr(), "warning: the configuration changed while the job ran, and it is not used: %v\n", err)
+}
+
 // note records mods that wait, see pointMods.
 func (d *downtime) note(mods []string) error {
 	running, _ := units.Running(d.inst)
@@ -413,8 +473,9 @@ func (d *downtime) postUpdate(ctx context.Context, extra map[string]any) error {
 }
 
 // snapshot takes one snapshot, for the first of the reasons that the backup policy asks for. Without
-// btrfs there is none, and the job goes on.
-func (d *downtime) snapshot(ctx context.Context, reasons ...backup.Reason) error {
+// btrfs there is none, and the job goes on. then is what a failure means for the job, which its caller
+// knows.
+func (d *downtime) snapshot(ctx context.Context, then string, reasons ...backup.Reason) error {
 	if err := backup.Check(d.cfg, d.inst); err != nil {
 		_, _ = fmt.Fprintf(d.cmd.ErrOrStderr(), "warning: no snapshot before the update: %v\n", err)
 		return nil
@@ -422,7 +483,7 @@ func (d *downtime) snapshot(ctx context.Context, reasons ...backup.Reason) error
 	for _, reason := range reasons {
 		res, took, err := backup.Before(ctx, backup.For(d.cfg, d.inst), d.inst.Backup, reason)
 		if err != nil {
-			return fmt.Errorf("the %s snapshot failed, %s: %w", reason, unchanged(d.done), err)
+			return fmt.Errorf("the %s snapshot failed, %s: %w", reason, then, err)
 		}
 		printWarnings(d.cmd.ErrOrStderr(), res.Warnings)
 		if took {
@@ -433,19 +494,75 @@ func (d *downtime) snapshot(ctx context.Context, reasons ...backup.Reason) error
 	return nil
 }
 
+// listSnapshot takes the mod_update snapshot before a mod list that the server did not run. DayZ deletes the
+// items of a mod that is gone from the list at the next start, so the world before that is worth a snapshot.
+// No hook runs for it: nothing is installed, the person edited the list.
+func (d *downtime) listSnapshot(ctx context.Context, r jobs.Record, note func(string)) error {
+	if d.done(pointSnapshot) {
+		return nil
+	}
+	if added, removed := units.ListChanged(d.inst); len(added) == 0 && len(removed) == 0 {
+		return nil
+	}
+	err := d.point(pointSnapshot, func() error {
+		return d.snapshot(ctx, "the server starts with the new list", backup.ModUpdate)
+	})
+	if ctx.Err() != nil { // a shutdown: the job goes on after the boot, and the snapshot is taken then
+		return err
+	}
+	if err != nil {
+		d.snapshotFailed(ctx, r, err, note) // the point stays open, and the job goes on
+	}
+	return nil
+}
+
+// snapshotFailed says once that the snapshot before a changed list failed. The person changed the list, and a
+// full disk at night must not keep the server down: a warning, an alert and a note.
+func (d *downtime) snapshotFailed(ctx context.Context, r jobs.Record, err error, note func(string)) {
+	if d.snapshotTold {
+		return
+	}
+	d.snapshotTold = true
+	logf := func(f string, a ...any) { _, _ = fmt.Fprintf(d.cmd.ErrOrStderr(), f+"\n", a...) }
+	text := "no snapshot before the changed mod list: " + recordError(d.cfg, d.inst.Name, "the log of the job", logf)(err).Error()
+	logf("warning: %s", text)
+	note(text)
+	send := newNotifier(d.cfg)
+	if send == nil {
+		return
+	}
+	what := string(r.Kind)
+	if r.Reason == jobs.ReasonUpdate {
+		what = "mod update"
+	}
+	ev := notify.Event{Kind: notify.KindJobFailed, Instance: d.inst.Name, Targets: d.inst.Notify.Discord,
+		Data: map[string]any{"Job": what + " of " + d.inst.Name, "Error": text}}
+	if nerr := send(ctx, ev); nerr != nil {
+		logf("notification failed: %v", nerr)
+	}
+}
+
 // errMoreMods says that other mods wait than the units step was begun with. Nothing was written.
 var errMoreMods = errors.New("another mod update was installed meanwhile")
 
 // syncUnits writes the units, that of the server with the current generations, which brings the mods. It
 // returns no error only if systemd knows them. It takes a moment and goes
 // on when ctx ends: half a switch would start the server with another build than its pin says. mods are
-// those that the job knows of: with others, installed while it waited for the units, it is errMoreMods.
+// those that the job knows of: with others, installed while it waited for the units, it is errMoreMods. With
+// a site that somebody changed meanwhile it is errSiteChanged.
 func (d *downtime) syncUnits(ctx context.Context, mods []string) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), switchTimeout)
 	defer cancel()
 	o := d.opts
 	o.Reload = true
 	o.Check = func() error {
+		changed, err := d.siteChanged()
+		switch {
+		case err != nil: // nothing is known about the change: the unit is written as the site was read
+			d.sayNotUsed(err)
+		case changed && d.reloads < maxReloads:
+			return errSiteChanged
+		}
 		now, err := d.lookAgain()
 		if err == nil && !slices.Equal(now, mods) {
 			err = errMoreMods
@@ -537,10 +654,12 @@ func scrubber(cfg *config.Config, name string) func(string) string {
 			return nil
 		}
 		return []string{name}
-	})
+	}, nil)
 }
 
-// scrubberOfAll is scrubber for the output of a command that works on every server.
+// scrubberOfAll is scrubber for the output of a command that works on every server, and it hides the
+// values of container.env of the site too: they are secrets of the servers, and a command that works
+// on the whole site shows its files.
 func scrubberOfAll(cfg *config.Config) func(string) string {
 	return scrubberOf(cfg, func() (names []string) {
 		es, _ := os.ReadDir(filepath.Join(cfg.Paths.Secrets, "rcon")) // no directory, no password
@@ -548,15 +667,23 @@ func scrubberOfAll(cfg *config.Config) func(string) string {
 			names = append(names, e.Name())
 		}
 		return names
-	})
+	}, func(add func(string)) { addEnvValues(cfg, add) })
 }
 
-func scrubberOf(cfg *config.Config, servers func() []string) func(string) string {
+// envEvery is how often the values of container.env are read again: a log line must not read files.
+const envEvery = time.Second
+
+// scrubberOf is the scrubber of the secrets of one server or of all of them. site != nil adds the
+// values of container.env of the site to what is hidden.
+func scrubberOf(cfg *config.Config, servers func() []string, site func(add func(string))) func(string) string {
 	var mu sync.Mutex
-	var hide []string // guarded by mu
+	var hide []string  // guarded by mu
+	var read time.Time // guarded by mu: when the values of the site were read last
+	// add hides a value; the longer values are replaced first, so that one that holds another goes.
 	add := func(s string) {
 		if s = strings.TrimSpace(s); s != "" && !slices.Contains(hide, s) {
 			hide = append(hide, s)
+			slices.SortStableFunc(hide, func(a, b string) int { return len(b) - len(a) })
 		}
 	}
 	readPasswords := func() {
@@ -574,10 +701,86 @@ func scrubberOf(cfg *config.Config, servers func() []string) func(string) string
 		mu.Lock()
 		defer mu.Unlock()
 		readPasswords()
+		if site != nil && time.Since(read) >= envEvery {
+			read = time.Now()
+			site(add)
+		}
 		for _, secret := range hide {
 			s = strings.ReplaceAll(s, secret, "***")
 		}
 		return urlUser.ReplaceAllString(s, "$1***@")
+	}
+}
+
+// addEnvValues tells add the values of container.env of the site: of every server, of the defaults, of
+// the clone that the web interface edits and of the trees that it reads. A secret can be in the newest
+// commit only, and a tree of the mirror holds that commit.
+func addEnvValues(cfg *config.Config, add func(string)) {
+	dirs := []string{cfg.Paths.Site, saveCloneDir(cfg)}
+	trees, err := filepath.Glob(filepath.Join(cfg.Paths.Cache, "web", "tree-*"))
+	if err == nil {
+		dirs = append(dirs, trees...)
+	}
+	for _, dir := range dirs {
+		for _, pattern := range []string{"site.yaml", filepath.Join("instances", "*", "instance.yaml")} {
+			paths, err := filepath.Glob(filepath.Join(dir, pattern))
+			if err != nil {
+				continue
+			}
+			for _, path := range paths {
+				b, err := os.ReadFile(path) //nolint:gosec // dzo's own site checkout and clone
+				if err != nil {
+					continue
+				}
+				envValues(b, add)
+			}
+		}
+	}
+}
+
+// envValues tells add the values of container.env of one file of the site. It walks the YAML tree and
+// not the settings of dzo, so that a field that dzo refuses elsewhere in the file does not keep the
+// values out of the log. A file that no YAML parses gives nothing: the check of a save reports it.
+func envValues(file []byte, add func(string)) {
+	var doc yaml.Node
+	_ = yaml.Unmarshal(file, &doc)
+	walkEnv(&doc, add)
+}
+
+// walkEnv takes the values of every `container: {env: {...}}` of a YAML tree.
+func walkEnv(n *yaml.Node, add func(string)) {
+	if n.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			key, value := n.Content[i], n.Content[i+1]
+			if key.Value == "container" {
+				takeEnv(value, add)
+			}
+			walkEnv(value, add)
+		}
+		return
+	}
+	for _, c := range n.Content {
+		walkEnv(c, add)
+	}
+}
+
+// takeEnv takes the values of the env map of a container. A short value and a switch (true, false) are no
+// secrets, and hiding them would spoil every other text.
+func takeEnv(n *yaml.Node, add func(string)) {
+	if n.Kind != yaml.MappingNode {
+		return
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		value := n.Content[i+1]
+		if n.Content[i].Value != "env" || value.Kind != yaml.MappingNode {
+			continue
+		}
+		for j := 1; j < len(value.Content); j += 2 {
+			v := value.Content[j].Value
+			if _, err := strconv.ParseBool(v); err != nil && utf8.RuneCountInString(v) >= 4 {
+				add(v)
+			}
+		}
 	}
 }
 

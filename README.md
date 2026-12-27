@@ -60,7 +60,9 @@ differs.
   check, Discord notifications for restarts, failed renders and failed
   downloads, and an optional Discord kill feed.
 - **An admin API, a web interface and a live map.** Restart, stop and start the
-  servers, and see when and why the next restart comes. See who is online, send a
+  servers, and see when and why the next restart comes. Change the mods, the
+  restart times and the update times of a server in the browser; each save is
+  one commit in your repository. See who is online, send a
   message, teleport, heal or kick a player, give an item, and spawn, repair,
   flip, move or delete a vehicle. Watch players, vehicles and bases on the map.
   See who built a base, charge its flag, edit its members or destroy it, and

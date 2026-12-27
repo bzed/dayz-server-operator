@@ -135,15 +135,21 @@ func (a *applied) look(ctx context.Context) (leave func(), err error) {
 func (c *Control) ConfigState(ctx context.Context) (api.ConfigState, error) {
 	var s api.ConfigState
 	// In this order: once the service is down, its result is there.
-	running, known := c.applying(ctx)
+	applying, known := c.applying(ctx)
 	rec := c.lastApply()
-	s.Applying = running || !known && rec != nil && rec.Running
+	if rec != nil && rec.Running && rec.unit() == SaveUnit {
+		// A save applies with a unit of its own. It is asked after the file, and the file is read once more
+		// then, so that a result that is written in between is not missed either.
+		applying, known = c.saveApplying(ctx)
+		rec = c.lastApply()
+	}
+	s.Applying = applying || !known && rec != nil && rec.Running
 	switch {
 	case rec == nil || rec.Running && s.Applying:
 	case rec.Running:
 		s.Last = &rec.ApplyResult
 		s.Last.OK = false
-		s.Last.Output = "it ended without a result, see journalctl --user -u " + strings.TrimSuffix(applyUnit, ".service")
+		s.Last.Output = "it ended without a result, see journalctl --user -u " + strings.TrimSuffix(rec.unit(), ".service")
 	default:
 		s.Last = &rec.ApplyResult
 	}
@@ -310,6 +316,10 @@ func tidy(s string, limit int) string {
 // in the result file as well, because the client may have its answer before: but not ErrApplying, whose apply writes
 // a result of its own.
 func (c *Control) Apply(ctx context.Context, actor string) error {
+	// A save that puts its commit on the servers applies the configuration as well: one at a time.
+	if c.savingNow(ctx) {
+		return api.ErrApplying
+	}
 	a := &c.config
 	a.mu.Lock()
 	if a.phase == applyStarting {
@@ -350,7 +360,7 @@ func (c *Control) Apply(ctx context.Context, actor string) error {
 	if len(f.errs) > 0 {
 		return failed(&api.ConfigError{Text: f.text()})
 	}
-	if err := began.write(c.applyPath()); err != nil {
+	if err := BeginApply(c.applyPath(), applyUnit, began.Time, actor); err != nil {
 		return err
 	}
 	// From here on it is not given up half way: nobody would know whether it runs.
@@ -414,13 +424,28 @@ func (c *Control) applyRuns(ctx context.Context) (bool, error) {
 	return err == nil && !instance.Down(state), err
 }
 
-func (c *Control) applyPath() string { return filepath.Join(c.o.Cfg.Paths.DB, applyFile) }
+func (c *Control) applyPath() string { return ApplyPath(c.o.Cfg.Paths.DB) }
+
+// ApplyPath is where the result of the last apply is, below paths.db. An apply of dzo serve writes it,
+// and so does a save that applies its own commit: the last one shows in the web interface.
+func ApplyPath(dbDir string) string { return filepath.Join(dbDir, applyFile) }
 
 // applyRecord is the content of the result file.
 type applyRecord struct {
 	api.ApplyResult
 	// Running is there from the start until the service has a result.
 	Running bool `json:"running,omitempty"`
+	// Unit is the service that applies, in the file only: a save applies with a unit of its own. "" is the
+	// apply of dzo serve.
+	Unit string `json:"unit,omitempty"`
+}
+
+// unit is the service that writes the result.
+func (r *applyRecord) unit() string {
+	if r.Unit == "" {
+		return applyUnit
+	}
+	return r.Unit
 }
 
 // lastApply returns the content of the result file, nil without one.
@@ -472,12 +497,19 @@ func (r applyRecord) write(path string) error {
 	return nil
 }
 
+// BeginApply writes the record that says that an apply is running, before its service starts. The
+// command of the service writes the result over it, with this actor: its command line is for
+// everybody on the host. unit is the service that applies, "" for the apply of dzo serve.
+func BeginApply(path, unit string, now time.Time, actor string) error {
+	return applyRecord{ApplyResult: api.ApplyResult{Time: now, Actor: actor}, Running: true, Unit: unit}.write(path)
+}
+
 // FinishApply writes the result of dzo units sync --result to the file that Apply has given it. The output is
 // without secrets, and only its end is kept if it is long. failed is why the sync failed.
 func FinishApply(path string, now time.Time, output string, failed error) error {
 	r := applyRecord{ApplyResult: api.ApplyResult{Time: now, OK: failed == nil, Output: tidy(output, maxOutput)}}
 	if began, err := readApply(path); err == nil && began != nil {
-		r.Actor = began.Actor
+		r.Actor, r.Unit = began.Actor, began.Unit
 	}
 	return r.write(path)
 }

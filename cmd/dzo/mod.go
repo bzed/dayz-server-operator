@@ -4,9 +4,11 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -17,6 +19,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/bzed/dayz-server-operator/internal/config"
+	"github.com/bzed/dayz-server-operator/internal/configedit"
 	"github.com/bzed/dayz-server-operator/internal/product"
 	"github.com/bzed/dayz-server-operator/internal/resolve"
 	"github.com/bzed/dayz-server-operator/internal/servermods"
@@ -133,6 +136,50 @@ func collectMods(cfg *config.Config, t *site.Tree, name string, refs []string) (
 	return set, nil
 }
 
+// installOutcome is what became of one mod of a set.
+type installOutcome struct {
+	Key string // a workshop id or a local mod name, as the mod list writes it
+	product.InstallResult
+}
+
+// installWorkshop installs the workshop mods of set: one run of steamcmd for the mods of one workshop
+// app. One outcome per mod, in the order of the ids of the app; a mod that fails does not stop the
+// others, but a failure of the run itself ends it.
+func installWorkshop(ctx context.Context, in *product.Installer, set modSet, force bool) ([]installOutcome, error) {
+	var out []installOutcome
+	for _, app := range slices.Sorted(maps.Keys(set.workshop)) {
+		ids := set.workshop[app]
+		results, err := in.InstallMods(ctx, app, ids, force)
+		if err != nil {
+			return out, err
+		}
+		for i, r := range results {
+			out = append(out, installOutcome{Key: strconv.FormatUint(ids[i], 10), InstallResult: r})
+		}
+	}
+	return out, nil
+}
+
+// installLocal imports the local mods of set from the site tree t. One outcome per mod, sorted by
+// name.
+func installLocal(ctx context.Context, in *product.Installer, t *site.Tree, set modSet, ignoreCompat bool) ([]installOutcome, error) {
+	var out []installOutcome
+	for _, name := range set.local {
+		src, err := resolve.LocalSource(t, name)
+		if err != nil {
+			return out, err
+		}
+		src.Signed = set.signed[name]
+		if !ignoreCompat {
+			src.Check = servermods.CheckShipped
+		}
+		r, err := in.ImportLocal(ctx, name, src)
+		r.Err = err
+		out = append(out, installOutcome{Key: name, InstallResult: r})
+	}
+	return out, nil
+}
+
 // installMods runs the installer over set and prints one line per mod.
 func installMods(cmd *cobra.Command, f *installFlags, cfg *config.Config, t *site.Tree, set modSet, force bool) error {
 	in, err := f.installer(cmd, cfg)
@@ -141,45 +188,208 @@ func installMods(cmd *cobra.Command, f *installFlags, cfg *config.Config, t *sit
 	}
 	out := cmd.OutOrStdout()
 	failed := 0
-	report := func(key string, r product.InstallResult) {
+	report := func(o installOutcome) {
 		switch {
-		case r.Err != nil:
+		case o.Err != nil:
 			failed++
-			_, _ = fmt.Fprintf(out, "%-14s FAILED: %v\n", key, r.Err)
-		case r.Changed:
-			_, _ = fmt.Fprintf(out, "%-14s installed %s\n", key, r.Generation)
-			postDownloadHooks(cmd, cfg, t, key, r.Generation)
+			_, _ = fmt.Fprintf(out, "%-14s FAILED: %v\n", o.Key, o.Err)
+		case o.Changed:
+			_, _ = fmt.Fprintf(out, "%-14s installed %s\n", o.Key, o.Generation)
+			postDownloadHooks(cmd, cfg, t, o.Key, o.Generation)
 		default:
-			_, _ = fmt.Fprintf(out, "%-14s up to date (%s)\n", key, r.Generation)
+			_, _ = fmt.Fprintf(out, "%-14s up to date (%s)\n", o.Key, o.Generation)
 		}
 	}
-	for _, app := range slices.Sorted(maps.Keys(set.workshop)) {
-		ids := set.workshop[app]
-		results, err := in.InstallMods(cmd.Context(), app, ids, force)
-		if err != nil {
-			return err
-		}
-		for i, r := range results {
-			report(strconv.FormatUint(ids[i], 10), r)
-		}
+	workshop, err := installWorkshop(cmd.Context(), in, set, force)
+	for _, o := range workshop {
+		report(o)
 	}
-	for _, name := range set.local {
-		src, err := resolve.LocalSource(t, name)
-		if err != nil {
-			return err
-		}
-		src.Signed = set.signed[name]
-		if !f.ignoreCompat {
-			src.Check = servermods.CheckShipped
-		}
-		r, err := in.ImportLocal(cmd.Context(), name, src)
-		r.Err = err
-		report(name, r)
+	if err != nil {
+		return err
+	}
+	local, err := installLocal(cmd.Context(), in, t, set, f.ignoreCompat)
+	for _, o := range local {
+		report(o)
+	}
+	if err != nil {
+		return err
 	}
 	if failed > 0 {
 		return fmt.Errorf("%d mod(s) failed", failed)
 	}
 	return nil
+}
+
+// steamTitleAsk bounds the wait for the title of a mod: the title is only the comment of the new
+// entry, so dzo does not hold up the command for it.
+const steamTitleAsk = 5 * time.Second
+
+// modTitle is the title of a workshop mod from Steam, for the comment of its new entry: "" when
+// Steam does not answer or knows no title, and for a local mod, which has none.
+func modTitle(ctx context.Context, ref site.ModRef) string {
+	if ref.Local != "" {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, steamTitleAsk)
+	defer cancel()
+	details, err := steamDetails(ctx, []uint64{ref.ID})
+	if err != nil {
+		return ""
+	}
+	return details[ref.ID].Title
+}
+
+// addModToList puts ref into the mods list of the instance file at path, in the editor's way, which
+// keeps the owner's layout and comments. The editor has no field for a debug client mod.
+func addModToList(ctx context.Context, cfg *config.Config, path string, ref site.ModRef, title string) error {
+	if ref.DebugClient {
+		unlock, err := site.Lock(ctx, cfg.Paths.DB)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		return site.AddMod(path, ref)
+	}
+	return editModList(ctx, cfg, path, func(file []byte) (configedit.Edit, error) {
+		return addEdit(path, file, ref, title)
+	}, func() error { return site.AddMod(path, ref) })
+}
+
+// editModList changes the mods list of the instance file at path with the editor, and holds the
+// lock of the site checkout for the read and the write. change is the edit, as the file makes it.
+// old makes the change the way dzo made it before, for a file or a change that the editor refuses.
+func editModList(ctx context.Context, cfg *config.Config, path string,
+	change func(file []byte) (configedit.Edit, error), old func() error) error {
+	unlock, err := site.Lock(ctx, cfg.Paths.DB)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	// The editor writes the file itself and never what a link points at.
+	li, err := os.Lstat(path)
+	if err != nil || li.Mode()&os.ModeSymlink != 0 {
+		return old()
+	}
+	file, err := os.ReadFile(path) //nolint:gosec // path is inside the operator's site checkout
+	if err != nil {
+		return fmt.Errorf("site: read %s: %w", path, err)
+	}
+	edit, err := change(file)
+	var unsafe *configedit.UnsafeError
+	if errors.As(err, &unsafe) {
+		return old()
+	}
+	if err != nil {
+		return err
+	}
+	next, err := configedit.EditMods(file, []configedit.Edit{edit})
+	if errors.As(err, &unsafe) {
+		return old()
+	}
+	var gone *configedit.GoneError
+	if errors.As(err, &gone) {
+		return fmt.Errorf("site: %s does not list mod %s", path, gone.Mod)
+	}
+	if err != nil {
+		return err
+	}
+	return writeModFile(path, next, li.Mode().Perm())
+}
+
+// writeModFile writes file over path through a temporary file in its directory, so that path has
+// either the old or the new content.
+func writeModFile(path string, file []byte, mode os.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".instance-*.tmp")
+	if err != nil {
+		return fmt.Errorf("site: %w", err)
+	}
+	defer os.Remove(tmp.Name()) //nolint:errcheck // gone after the rename
+	if _, err := tmp.Write(file); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("site: write %s: %w", path, err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("site: write %s: %w", path, err)
+	}
+	if err := os.Chmod(tmp.Name(), mode); err != nil {
+		return fmt.Errorf("site: write %s: %w", path, err)
+	}
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return fmt.Errorf("site: write %s: %w", path, err)
+	}
+	return nil
+}
+
+// addEdit is `dzo mod add` as an edit: an entry behind the last one that is on, with the title of
+// the mod as its comment.
+func addEdit(path string, file []byte, ref site.ModRef, title string) (configedit.Edit, error) {
+	es, err := configedit.Entries(file)
+	if err != nil {
+		return configedit.Edit{}, err
+	}
+	// A mod that the list has on already would load twice; the message is the one of site.AddMod.
+	for _, e := range es {
+		if e.On && e.Ref.Key() == ref.Key() {
+			return configedit.Edit{}, fmt.Errorf("site: %s already lists mod %s", path, ref.Key())
+		}
+	}
+	return configedit.Edit{
+		Action: configedit.ModAdd, Mod: ref.Key(), Local: ref.Local != "", Server: ref.Server, Title: title,
+	}, nil
+}
+
+// removeEdit is `dzo mod remove` as an edit: the entry of mod that is on. A mod that only
+// switched-off entries hold is not in the list, and the message is the one of site.RemoveMod.
+func removeEdit(path string, file []byte, mod string) (configedit.Edit, error) {
+	es, err := configedit.Entries(file)
+	if err != nil {
+		return configedit.Edit{}, err
+	}
+	_, n, err := entryOf(path, es, mod)
+	if err != nil {
+		return configedit.Edit{}, err
+	}
+	return configedit.Edit{Action: configedit.ModRemove, Mod: mod, N: n}, nil
+}
+
+// moveEdit is `dzo instance mods move` as an edit: the entry of mod that is on to the place right
+// before or behind the entry of other that is on. The place counts every entry of the list.
+func moveEdit(path string, file []byte, mod, other string, after bool) (configedit.Edit, error) {
+	if mod == other {
+		return configedit.Edit{}, fmt.Errorf("site: cannot move mod %s relative to itself", mod)
+	}
+	es, err := configedit.Entries(file)
+	if err != nil {
+		return configedit.Edit{}, err
+	}
+	from, n, err := entryOf(path, es, mod)
+	if err != nil {
+		return configedit.Edit{}, err
+	}
+	to, _, err := entryOf(path, es, other)
+	if err != nil {
+		return configedit.Edit{}, err
+	}
+	// Without the moved entry, everything behind it is one place lower.
+	place := to
+	if to > from {
+		place--
+	}
+	if after {
+		place++
+	}
+	return configedit.Edit{Action: configedit.ModMove, Mod: mod, N: n, To: place}, nil
+}
+
+// entryOf is the place of the entry of mod that is on among all entries of the list, and which of
+// the entries of mod it is. Switched-off entries are no entry of the list for the command line.
+func entryOf(path string, es []configedit.Entry, mod string) (at, n int, err error) {
+	for i, e := range es {
+		if e.Ref.Key() == mod && e.On {
+			return i, e.N, nil
+		}
+	}
+	return 0, 0, fmt.Errorf("site: %s does not list mod %s", path, mod)
 }
 
 func newModListCmd() *cobra.Command {
@@ -284,7 +494,10 @@ func newModAddCmd() *cobra.Command {
 			if err := installMods(cmd, &f, cfg, tree, set, false); err != nil {
 				return err
 			}
-			if err := site.AddMod(filepath.Join(tree.Dir, "instances", instName, "instance.yaml"), ref); err != nil {
+			// The title is only a comment, and the lock covers the file alone: not the download.
+			title := modTitle(cmd.Context(), ref)
+			path := filepath.Join(tree.Dir, "instances", instName, "instance.yaml")
+			if err := addModToList(cmd.Context(), cfg, path, ref, title); err != nil {
 				return err
 			}
 			for _, w := range debugClientWarnings(instName, []site.ModRef{ref}) {

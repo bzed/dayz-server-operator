@@ -44,7 +44,7 @@ built-in ones. An entry of the same name replaces the built-in entry as a whole.
      remote: ssh://git@<git host>/<you>/dayz-site.git   # default: empty (not configured)
      branch: main                                 # default: empty, required with remote
      deploy_key_path: /var/lib/dzo/secrets/site_ed25519   # default: empty (ssh's own keys)
-     auto_push: false                             # default
+     auto_push: false                             # default: the web interface cannot save
 
    steam:
      account: <steam account name>   # default: empty
@@ -164,8 +164,18 @@ the file and print what is wrong. A key dzo does not know is ignored.
       An SSH private key (normally below ``paths.secrets``) used to fetch and push the
       site repository. Empty uses ssh's own keys and agent.
    ``auto_push``
-      ``true`` pushes the commits dzo makes itself (``dzo mod add``, edits in the web
-      interface) to ``remote`` at once; ``false`` only commits them in the checkout.
+      ``true`` pushes the commits that dzo makes itself to ``remote`` at once: those of ``dzo mod add`` and the
+      other commands that edit the site, and those of the saves of the web interface. ``false`` only commits them
+      in the checkout.
+
+      ``auto_push`` also switches the saves of the web interface on. With ``false`` the pages of the mods and the
+      update times are read-only, and a save is refused with the reason and the key to set
+      (:ref:`mods-and-times`). The deploy key of ``deploy_key_path`` must be allowed to push to ``branch``, and
+      the remote must answer: a save fetches the branch, makes the edited lines, downloads the mods that the
+      change needs, checks the whole site, commits the edited files, pushes them and applies them on the servers.
+      It writes one commit, with the name of the person who saved. A change of ``auto_push`` counts at the next
+      look at the pages, without a restart. ``remote``, ``branch`` and ``deploy_key_path`` are read when
+      ``dzo serve`` starts: a changed key or URL counts after a restart of ``dzo serve``.
 
 ``steam.account``
    The Steam account steamcmd logs in with for downloads. ``dzo steam login`` creates the
@@ -722,7 +732,10 @@ Keys:
    Escape hatches for the container of the server; site default.
 
    ``env``
-      Extra environment variables of the container, a map of name to value.
+      Extra environment variables of the container, a map of name to value. dzo treats every
+      value as a secret: it hides the values in its logs and in the web interface. It shows
+      ``true``, ``false`` and each value shorter than four characters, because such a value
+      matches too much text.
    ``mounts``
       Extra bind mounts, each ``source:destination`` or ``source:destination:ro``.
    ``logz_dir``
@@ -835,7 +848,8 @@ Keys:
       dzo refuses ``only_if``: it is not supported yet.
 
 ``updates``
-   The mod update pipeline of the instance (:doc:`mods-and-updates`); site default.
+   The mod update pipeline of the instance (:doc:`mods-and-updates`); site default. The web interface can change
+   these keys on the page of a server (:ref:`web-settings-times`), all of them except ``restart_announce.ways``.
 
    ``policy``
       What happens when a mod update is found. ``auto`` (default) restarts the server
@@ -854,18 +868,34 @@ Keys:
       the value applies at the next run; run ``dzo instance apply`` to change the timer.
    ``window``
       Time ranges (``HH:MM-HH:MM``, a range can span midnight) in which an automatic update
-      restart can happen. Default: any time.
+      restart can happen. Default: any time. The ranges count in the local time of the host, the
+      start included and the end excluded, as in ``quiet_hours``. A range that dzo cannot read
+      fails the check as a bad range of ``quiet_hours`` does.
    ``quiet_hours``
       Time ranges in which the update check starts no restart. Default: none. The form is that of
       ``window``: local time of the host, the start included, the end excluded, so ``23:00`` is outside of
       ``20:00-23:00``. The check looks at two times: now, and the time of the restart at the end of the
       ``restart_announce`` countdown. Both must be outside. With ``20:00-23:00`` and a countdown of 30
       minutes, a check starts a restart at 19:25, but not at 19:45 or 22:45. It can start one at 23:00.
-      The job begins shortly after the check and does not look at the key again. So a countdown that is planned
-      to end just before ``20:00`` can end some seconds after it.
+      The job begins shortly after the check and does not look at the key again. So a countdown that ends
+      just before ``20:00`` can end some seconds after it.
       ``max_delay`` does not override this key. Scheduled restarts and restarts by hand ignore it, and they
-      install the updates. A range that dzo cannot read makes the check report the server as failed
-      (``the update schedule is invalid``). The check reads the key on every run.
+      install the updates. The check reads the key on every run.
+
+      A range that dzo cannot read fails the check for the instance while a mod update waits:
+      ``livonia: failed (the update schedule is invalid): product: quiet_hours: invalid range
+      "18-24": invalid time "18", want "HH:MM"``. The instance then gets no update restart, and
+      ``dzo update check`` exits with an error and names the instances that failed. ``dzo serve``
+      runs the same check, so its log shows the same error. The mods are still downloaded, and the
+      failure repeats at every check until the range is right.
+
+      ``dzo site validate`` warns about every range of ``quiet_hours`` and ``window`` that dzo
+      cannot read, as ``warning: livonia: updates.quiet_hours: ...``. It exits with 0, because a
+      bad range stops no server. A value under ``defaults:`` in ``site.yaml`` gets its own
+      warning, ``warning: site.yaml: defaults.updates.quiet_hours: ...``, also when no instance
+      inherits it. An instance is not warned about a value that only comes from there.
+
+      ``24:00`` is the end of the day. A range whose end is not after its start spans midnight.
    ``min_restart_interval``
       No automatic update restart less than this after the last restart. Default: none. dzo takes the
       time from the restart history of the server. Every restart :ref:`job <jobs>` and start job that is done counts,
@@ -952,7 +982,8 @@ Keys:
    Maintenance restarts; site default.
 
    ``schedule``
-      The times of day as ``HH:MM`` or ``Mon,Thu HH:MM``, see :doc:`operations`. Default: none.
+      The times of day as ``HH:MM`` or ``Mon,Thu HH:MM``, see :doc:`operations`. Default: none. The web interface can
+      change this time on the page of a server (:ref:`web-settings-times`).
    ``announce``
       The countdown before the restart: ``minutes``, ``lock`` and ``kick`` (minutes before the
       restart, ``minutes`` >= ``lock`` >= ``kick``). The default is 0, no countdown. ``minutes`` can be 1440
@@ -963,7 +994,8 @@ Keys:
       instance apply <name>``: the timer starts ``minutes`` before the restart, and its service has ``minutes``, ``lock``
       and ``kick``. Until then, the timer keeps the earlier numbers. ``text`` is the message. ``ways`` sets how
       and when it reaches the players, with ``within``, ``way``, ``type``, ``every``, ``at`` and
-      ``now``. The explanation is in :doc:`operations`.
+      ``now``. The explanation is in :doc:`operations`. The web interface can change ``minutes``, ``lock``, ``kick``
+      and ``text`` on the page of a server (:ref:`web-settings-times`); ``ways`` only in git.
 
 ``health``
    ``startup_timeout`` is how long a start can take (large mod lists load

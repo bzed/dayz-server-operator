@@ -121,7 +121,7 @@ const slotTolerance = 10
 func inAnyRange(now time.Time, ranges []string) (bool, error) {
 	nowOfDay := timeOfDay(now)
 	for _, r := range ranges {
-		start, end, err := parseRange(r)
+		start, end, err := ParseRange(r)
 		if err != nil {
 			return false, err
 		}
@@ -143,7 +143,9 @@ func timeOfDay(t time.Time) time.Duration {
 	return time.Duration(t.Hour())*time.Hour + time.Duration(t.Minute())*time.Minute + time.Duration(t.Second())*time.Second
 }
 
-func parseRange(r string) (start, end time.Duration, err error) {
+// ParseRange reads one range of quiet_hours or window, "HH:MM-HH:MM". A range whose
+// end is not after its start spans midnight.
+func ParseRange(r string) (start, end time.Duration, err error) {
 	parts := strings.SplitN(r, "-", 2)
 	if len(parts) != 2 {
 		return 0, 0, fmt.Errorf("invalid range %q, want \"HH:MM-HH:MM\"", r)

@@ -31,6 +31,11 @@ type Installer struct {
 	Details func(ctx context.Context, ids []uint64) (map[uint64]FileDetails, error)
 	// OnLogin, if set, gets the outcome of every login with the cached Steam session.
 	OnLogin func(steam.Result)
+	// Waiting, if set, is called when another process holds the lock of steamcmd and a download has
+	// to wait for it.
+	Waiting func()
+	// Item, if set, gets the id of every workshop item whose download steamcmd begins.
+	Item func(id uint64)
 }
 
 // loginCheckTimeout limits CheckLogin: a steamcmd that hangs would keep the lock.
@@ -83,13 +88,14 @@ func (in *Installer) steamDir(name string) string {
 	return filepath.Join(in.CacheRoot, "steamcmd", name)
 }
 
-// lockSteam serialises steamcmd jobs across processes (§C7).
-func (in *Installer) lockSteam() (func(), error) {
+// lockSteam serialises steamcmd jobs across processes (§C7). It waits while another one runs, and
+// tells in.Waiting about it: a save that waits has to say so.
+func (in *Installer) lockSteam(ctx context.Context) (func(), error) {
 	path, err := in.steamLock()
 	if err != nil {
 		return nil, err
 	}
-	return cache.Flock(path)
+	return cache.FlockContext(ctx, path, in.Waiting)
 }
 
 // steamLock returns the lock file of the steamcmd jobs; its directory exists then.
@@ -117,7 +123,7 @@ var buildIDRe = regexp.MustCompile(`"buildid"\s+"(\d+)"`)
 // mod refresh). It never runs on its own: only `dzo product install|update`
 // calls it (D7).
 func (in *Installer) InstallProduct(ctx context.Context, name string, p config.Product, force bool) (InstallResult, error) {
-	unlock, err := in.lockSteam()
+	unlock, err := in.lockSteam(ctx)
 	if err != nil {
 		return InstallResult{}, err
 	}
@@ -215,8 +221,9 @@ func nextRefreshID(store *cache.Store, base string) string {
 	}
 }
 
-// baseGeneration strips a "-r<n>" refresh suffix.
-func baseGeneration(id string) string {
+// BaseGeneration strips a "-r<n>" refresh suffix from a generation id: the version that
+// Steam gave it, also after a forced refresh.
+func BaseGeneration(id string) string {
 	if i := strings.LastIndex(id, "-r"); i > 0 {
 		return id[:i]
 	}
@@ -272,7 +279,7 @@ func (in *Installer) InstallMods(ctx context.Context, workshopApp uint32, ids []
 			results[i].Err = err
 			continue
 		}
-		if !force && cur != "" && baseGeneration(cur) == ModGenerationID(fd.TimeUpdated, 0) {
+		if !force && cur != "" && BaseGeneration(cur) == ModGenerationID(fd.TimeUpdated, 0) {
 			results[i].Generation = cur
 			continue
 		}
@@ -282,7 +289,7 @@ func (in *Installer) InstallMods(ctx context.Context, workshopApp uint32, ids []
 		return results, nil
 	}
 
-	unlock, err := in.lockSteam()
+	unlock, err := in.lockSteam(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -300,7 +307,7 @@ func (in *Installer) InstallMods(ctx context.Context, workshopApp uint32, ids []
 	}
 	job, err := RunWorkshopDownload(ctx, WorkshopDownloadOptions{
 		Command: in.Command, Account: in.Account, WorkshopAppID: workshopApp, ItemIDs: todo, InstallDir: work, Validate: true,
-		OnLogin: in.OnLogin,
+		OnLogin: in.OnLogin, OnItem: in.Item,
 	})
 	if err != nil {
 		return nil, err
