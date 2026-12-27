@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,6 +27,7 @@ import (
 	"github.com/bzed/dayz-server-operator/internal/api"
 	"github.com/bzed/dayz-server-operator/internal/apiclient"
 	"github.com/bzed/dayz-server-operator/internal/auth"
+	"github.com/bzed/dayz-server-operator/internal/configedit"
 	"github.com/bzed/dayz-server-operator/internal/geoip/geoiptest"
 	"github.com/bzed/dayz-server-operator/internal/jobs"
 	"github.com/bzed/dayz-server-operator/internal/moderation"
@@ -279,8 +281,160 @@ func demoHistory(now time.Time) []jobs.Entry {
 	}
 }
 
+// demoControl serves the restart history and a mutable configuration notice for the screenshots.
+type demoControl struct {
+	api.Control
+	history []jobs.Entry
+	mu      sync.Mutex
+	cfg     api.ConfigState
+}
+
+func (c *demoControl) History(_ string, limit int) ([]jobs.Entry, error) {
+	return c.history[:min(limit, len(c.history))], nil
+}
+
+func (c *demoControl) ConfigState(context.Context) (api.ConfigState, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	st := c.cfg
+	st.Changed = slices.Clone(st.Changed)
+	return st, nil
+}
+
+func (c *demoControl) setConfig(st api.ConfigState) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	st.Changed = slices.Clone(st.Changed)
+	c.cfg = st
+}
+
+// demoEditor serves the invented settings, site defaults, and review preview for the screenshots.
+type demoEditor struct {
+	instance api.ConfigView
+	defaults api.ConfigView
+	preview  api.Preview
+}
+
+func (e *demoEditor) InstanceConfig(context.Context, string) (api.ConfigView, error) {
+	return e.instance, nil
+}
+
+func (e *demoEditor) DefaultsConfig(context.Context) (api.ConfigView, error) {
+	return e.defaults, nil
+}
+
+func (e *demoEditor) WorkshopItem(_ context.Context, id uint64) (api.WorkshopItem, error) {
+	return api.WorkshopItem{ID: id, Listed: true}, nil
+}
+
+func (e *demoEditor) Preview(context.Context, api.SaveBody) (api.Preview, error) {
+	return e.preview, nil
+}
+
+func (e *demoEditor) Save(context.Context, api.SaveBody, string, string) (string, error) {
+	return "demo", nil
+}
+
+func (e *demoEditor) SaveState(context.Context) (api.SaveState, error) {
+	return api.SaveState{}, nil
+}
+
+func (e *demoEditor) CancelSave(context.Context, string) error {
+	return nil
+}
+
+func demoSettings(own, siteDef map[string]string) []api.ConfigSetting {
+	dzoDef := map[string]string{
+		"updates.policy":                       `"auto"`,
+		"updates.check_interval":               `"1h"`,
+		"updates.apply_with_scheduled_restart": `false`,
+		"restarts.announce.minutes":            `0`,
+		"restarts.announce.lock":               `0`,
+		"restarts.announce.kick":               `0`,
+		"updates.restart_announce.minutes":     `0`,
+		"updates.restart_announce.lock":        `0`,
+		"updates.restart_announce.kick":        `0`,
+	}
+	fields := configedit.Fields()
+	out := make([]api.ConfigSetting, 0, len(fields))
+	for _, f := range fields {
+		s := api.ConfigSetting{Field: f, Default: json.RawMessage("null")}
+		if v, ok := own[f.Path]; ok {
+			s.Own = json.RawMessage(v)
+		}
+		if v, ok := siteDef[f.Path]; ok {
+			s.Default, s.DefaultFrom = json.RawMessage(v), "site"
+		} else if v, ok := dzoDef[f.Path]; ok {
+			s.Default, s.DefaultFrom = json.RawMessage(v), "dzo"
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+func newDemoEditor(now time.Time) *demoEditor {
+	siteOwn := map[string]string{
+		"restarts.schedule":                `["04:00","16:00"]`,
+		"restarts.announce.minutes":        `30`,
+		"restarts.announce.lock":           `7`,
+		"restarts.announce.kick":           `3`,
+		"updates.quiet_hours":              `["19:00-23:00"]`,
+		"updates.min_restart_interval":     `"2h"`,
+		"updates.restart_announce.minutes": `15`,
+		"updates.restart_announce.lock":    `5`,
+		"updates.restart_announce.kick":    `2`,
+	}
+	instOwn := map[string]string{
+		"restarts.schedule":   `["06:00","18:00"]`,
+		"updates.quiet_hours": `["20:00-23:00"]`,
+	}
+	return &demoEditor{
+		instance: api.ConfigView{
+			Commit:   "9f2c41d",
+			Editable: true,
+			Zone:     "Europe/Berlin (CET)",
+			Ways:     []string{"chat", "notification"},
+			Mods: []api.ConfigEntry{
+				{Mod: "1559212036", ID: 1559212036, On: true, Name: "Community Framework"},
+				{Mod: "2900000001", ID: 2900000001, On: true, Name: "Better Lanterns"},
+				{Mod: "2900000002", ID: 2900000002, On: false, Name: "Quiet Rivers"},
+				{Mod: "dzo-admin", On: true, Server: true, Name: "dzo-admin"},
+			},
+			Settings: demoSettings(instOwn, siteOwn),
+		},
+		defaults: api.ConfigView{
+			Commit:   "9f2c41d",
+			Editable: true,
+			Zone:     "Europe/Berlin (CET)",
+			Ways:     []string{"chat", "notification"},
+			Servers:  []string{demoInst, "livonia", "sakhal-test"},
+			Settings: demoSettings(siteOwn, nil),
+		},
+		preview: api.Preview{
+			Files: []api.FileDiff{{
+				Path:     "instances/" + demoInst + "/instance.yaml",
+				Instance: demoInst,
+				Lines: []configedit.DiffLine{
+					{Op: "-", Text: "#  - {id: 2900000002}  # Quiet Rivers"},
+					{Op: "+", Text: "  - {id: 2900000002}  # Quiet Rivers"},
+				},
+			}},
+			Effects: []api.Scoped{
+				{Text: "downloads 84 MB first (1 mod)"},
+				{Instance: demoInst, Text: "at the next start, scheduled " + demoNext(now).Format("15:04")},
+			},
+			AlsoIn: []api.AlsoIn{{
+				Instance: "livonia",
+				Title:    "Quiet Rivers",
+				Edit:     configedit.Edit{Instance: "livonia", Action: configedit.ModOn, Mod: "2900000002"},
+			}},
+			Message: demoInst + ": switch on Quiet Rivers",
+		},
+	}
+}
+
 // demoEnv is the invented installation "home" with three instances and an admin called mara logged in.
-func demoEnv(t *testing.T) (url string) {
+func demoEnv(t *testing.T) (url string, ctl *demoControl) {
 	t.Helper()
 	dir, now, ctx := t.TempDir(), time.Now(), t.Context()
 	hubs := admin.NewRegistry(dir)
@@ -294,7 +448,9 @@ func demoEnv(t *testing.T) (url string) {
 	apiSrv.GeoIP = geoiptest.Legacy(t, map[string]string{"198.51.100.0/24": "DE", "203.0.113.0/24": "CZ", "192.0.2.0/24": "SE"})
 	apiSrv.TilesDir = os.Getenv("DZO_SCREENSHOT_TILES")
 
-	apiSrv.Control = webControl{history: demoHistory(now)}
+	ctl = &demoControl{history: demoHistory(now)}
+	apiSrv.Control = ctl
+	apiSrv.Editor = newDemoEditor(now)
 	main := hubs.Add(admin.NewHub(demoInst))
 	main.SetRestart(demoCountdown(now))
 	demoFeed(t, filepath.Join(dir, "feed.jsonl"), now)
@@ -356,8 +512,18 @@ func demoEnv(t *testing.T) (url string) {
 	t.Cleanup(ats.Close)
 	token, _, err := apiSrv.Tokens.Create("web", api.RoleAdmin, nil, false, true, time.Hour)
 	require.NoError(t, err)
-	const mara = "76561199999999090"
+	const (
+		mara  = "76561199999999090"
+		jonas = "76561199999999091"
+		elena = "76561199999999092"
+	)
 	require.NoError(t, st.PutPerson(ctx, moderation.Person{SteamID: mara, Name: "mara", Username: "mara", Grants: []moderation.Grant{{Instance: "*", Role: string(api.RoleAdmin)}}}, now))
+	require.NoError(t, st.PutPerson(ctx, moderation.Person{SteamID: jonas, Name: "jonas", Username: "jonas", Grants: []moderation.Grant{{Instance: demoInst, Role: string(api.RoleOperator)}, {Instance: "livonia", Role: string(api.RoleModerator)}}}, now))
+	require.NoError(t, st.PutPerson(ctx, moderation.Person{SteamID: elena, Name: "elena", Username: "elena", Grants: []moderation.Grant{{Instance: "*", Role: string(api.RoleViewer)}}}, now))
+	require.NoError(t, st.SetTOTP(ctx, mara, []byte("12345678901234567890")))
+	_, recoveryHashes, err := auth.NewRecoveryCodes()
+	require.NoError(t, err)
+	require.NoError(t, st.SetRecoveryCodes(ctx, mara, recoveryHashes))
 	session, hash, err := auth.NewSecret("dzs_")
 	require.NoError(t, err)
 	require.NoError(t, st.CreateSession(ctx, hash, mara, "", now))
@@ -368,7 +534,7 @@ func demoEnv(t *testing.T) (url string) {
 	ws := httptest.NewServer(withSession(srv.Handler(), session))
 	t.Cleanup(ws.Close)
 	apiSrv.Login = api.LoginSettings{WebURL: ws.URL}
-	return ws.URL
+	return ws.URL, ctl
 }
 
 func demoParties(t *testing.T) []admin.Party {
@@ -406,7 +572,7 @@ func (b *browser) shoot(t *testing.T, name, sel string, height float64) {
 
 func TestScreenshots(t *testing.T) {
 	require.NotEmpty(t, os.Getenv("DZO_SCREENSHOT_DIR"), "run make screenshots")
-	base := demoEnv(t)
+	base, ctl := demoEnv(t)
 	b := newBrowserWithin(t, 3*time.Minute)
 	size := func(w, h int64) chromedp.Action { return chromedp.EmulateViewport(w, h, chromedp.EmulateScale(1.5)) }
 	open := func(path, wait string) {
@@ -420,6 +586,14 @@ func TestScreenshots(t *testing.T) {
 	b.shoot(t, "dashboard", "", 0)
 	b.clickUntil(t, "#restart-livonia", func() bool { return b.count("#ctl[open] .cdform") == 1 })
 	b.shoot(t, "restart-form", "", 0)
+
+	ctl.setConfig(api.ConfigState{
+		Changed:  []string{"dzo-restart-chernarus.timer", "instances/chernarus/instance.yaml", "site.yaml"},
+		Announce: demoAnnounce,
+	})
+	open("/", "#apply-home")
+	b.shoot(t, "config-notice", "section.cfg", 0)
+	ctl.setConfig(api.ConfigState{})
 
 	b.run(t, size(1200, 900))
 	open(demoBase, "#rhist summary")
@@ -468,4 +642,31 @@ func TestScreenshots(t *testing.T) {
 	b.clickUntil(t, `[aria-label^="Player Mossback"]`, func() bool { return b.count(".ctx [role=menuitem]") > 0 })
 	b.run(t, chromedp.Sleep(time.Second))
 	b.shoot(t, "map-player", "", 0)
+
+	b.run(t, size(1200, 1400))
+	open("/b/home/settings", ".setform.live")
+	var defaultsEnd float64
+	b.run(t, chromedp.Evaluate(`Math.ceil(document.querySelector('.setpart').getBoundingClientRect().bottom + scrollY + 24)`, &defaultsEnd))
+	b.shoot(t, "site-defaults", "", defaultsEnd)
+
+	open("/users", "form[action='/users']")
+	var peopleEnd float64
+	b.run(t, chromedp.Evaluate(`Math.ceil(document.querySelector('main').getBoundingClientRect().bottom + scrollY + 20)`, &peopleEnd))
+	b.shoot(t, "people", "", peopleEnd)
+
+	open("/account", "form[action='/account/sessions/delete']")
+	var accountEnd float64
+	b.run(t, chromedp.Evaluate(`Math.ceil(document.querySelector('main').getBoundingClientRect().bottom + scrollY + 20)`, &accountEnd))
+	b.shoot(t, "account", "", accountEnd)
+
+	b.run(t, size(1200, 720))
+	open(demoBase+"/settings", ".setform.live")
+	var modsEnd float64
+	b.run(t, chromedp.Evaluate(`Math.ceil(document.querySelector('.mods').getBoundingClientRect().bottom + scrollY + 20)`, &modsEnd))
+	b.shoot(t, "settings-mods", "", modsEnd)
+	b.shoot(t, "settings-times", ".setpart", 0)
+	b.clickUntil(t, `input[role=switch][aria-label="Quiet Rivers"]`, func() bool { return !b.truth(`document.querySelector('.setbar').hidden`) })
+	b.clickUntil(t, ".setbar .review", func() bool { return b.count("#review[open] .rvform") == 1 })
+	b.run(t, chromedp.Evaluate(`window.scrollTo(0, 0)`, nil))
+	b.shoot(t, "settings-review", "", 0)
 }

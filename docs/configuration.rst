@@ -116,7 +116,7 @@ built-in ones. An entry of the same name replaces the built-in entry as a whole.
        cert_file: /etc/dzo/tls/cert.pem    # default: empty (plain HTTP)
        key_file: /etc/dzo/tls/key.pem      # default: empty
        client_ca_file: /etc/dzo/tls/ca.pem # default: empty (no client certificates)
-     allow: ["192.0.2.0/24"]         # default: none (every address may connect)
+     allow: ["192.0.2.0/24"]         # default: none (every address can connect)
      bearer_token_file: /var/lib/dzo/secrets/exporter.token   # default: empty (no token)
 
 dzo reads the settings of ``serve``, ``web`` and ``exporter`` when the service starts;
@@ -164,18 +164,27 @@ the file and print what is wrong. A key dzo does not know is ignored.
       An SSH private key (normally below ``paths.secrets``) used to fetch and push the
       site repository. Empty uses ssh's own keys and agent.
    ``auto_push``
-      ``true`` pushes the commits that dzo makes itself to ``remote`` at once: those of ``dzo mod add`` and the
-      other commands that edit the site, and those of the saves of the web interface. ``false`` only commits them
-      in the checkout.
+      ``true`` pushes the commit of ``dzo site commit -m <message>`` to the checkout's ``origin`` remote at
+      once. ``false`` only commits it in the checkout.
 
-      ``auto_push`` also switches the saves of the web interface on. With ``false`` the pages of the mods and the
-      update times are read-only, and a save is refused with the reason and the key to set
-      (:ref:`mods-and-times`). The deploy key of ``deploy_key_path`` must be allowed to push to ``branch``, and
-      the remote must answer: a save fetches the branch, makes the edited lines, downloads the mods that the
-      change needs, checks the whole site, commits the edited files, pushes them and applies them on the servers.
-      It writes one commit, with the name of the person who saved. A change of ``auto_push`` counts at the next
-      look at the pages, without a restart. ``remote``, ``branch`` and ``deploy_key_path`` are read when
-      ``dzo serve`` starts: a changed key or URL counts after a restart of ``dzo serve``.
+      ``dzo mod add``, ``dzo mod remove`` and ``dzo instance mods move`` edit
+      ``instances/<name>/instance.yaml`` and leave the change uncommitted. Commit it with
+      ``dzo site commit -m <message>``. With ``true`` that command also pushes it to ``origin``.
+
+      The web interface needs ``true`` to change the site. A save always commits and pushes to ``remote``. With
+      ``false`` the pages of the mods and the update times are read-only, and ``dzo site save`` and the save
+      routes refuse to run with the reason and the key to set (:ref:`mods-and-times`).
+
+      A save needs a remote that answers and credentials that can push to ``branch`` (for example,
+      ``deploy_key_path``, SSH keys or HTTPS credentials). The save fetches the branch and makes the edited
+      lines. It downloads the mods that the change needs and checks the whole site. Then it commits the edited
+      files, pushes them and applies them on the servers. It writes one commit, with the name of the person who
+      saved.
+
+      A change of ``auto_push`` counts at the next look at the pages, without a restart. ``remote``,
+      ``branch`` and ``deploy_key_path`` are read when ``dzo serve`` starts. A changed key or URL counts for
+      web saves after a restart of ``dzo serve``; for ``dzo site commit``, also update the checkout's remote
+      with ``git -C <paths.site> remote set-url origin <new URL>``.
 
 ``steam.account``
    The Steam account steamcmd logs in with for downloads. ``dzo steam login`` creates the
@@ -249,21 +258,23 @@ the file and print what is wrong. A key dzo does not know is ignored.
       with TLS 1.2 or later. ``client_ca_file`` (needs the other two) makes client certificates
       mandatory (mutual TLS), for example so that only the web host can reach the API. ``mod_listen``
       stays plain HTTP: the game servers on this host call it. dzo accepts a non-loopback ``listen``
-      without ``allow_insecure_http`` when ``tls`` is set. ``dzo serve`` checks the files on new
-      connections (every few seconds at most) and on ``systemctl reload``. A renewed certificate or
-      CA then takes effect without a restart and without dropping connections. ``dzo serve`` logs a
-      replacement that does not load and keeps the old one active. Everything else in this block is
-      read at start. If you give only one of the two files, or ``client_ca_file`` alone, dzo refuses
-      it when the configuration loads.
+      without ``allow_insecure_http`` when ``tls`` is set.
+
+      ``dzo serve`` checks the files on new connections (every few seconds at most) and on
+      ``systemctl reload``. A renewed certificate or CA then takes effect without a restart and
+      without dropping connections. ``dzo serve`` logs a replacement that does not load and keeps the
+      old one active. Everything else in this block is read at start. If you give only one of the two
+      files, or ``client_ca_file`` alone, dzo refuses it when the configuration loads.
    ``web_url``
       The address people open the web interface at, as scheme and host (and port) only, for example
       ``https://dzo.example.invalid``. User logins (:doc:`web`) need it: it fixes the return address
       of the Steam sign-in and the relying party of passkeys. Unset: logins are off and the web
       interface says so. ``web_url`` must be ``https``; dzo accepts plain ``http`` only for
       ``localhost``, ``127.0.0.1`` and ``[::1]``. dzo refuses a path, query, fragment or user name.
-      ``dzo web`` learns
-      the address from the API, so it is set once, on the host of ``dzo serve``. Changing it takes
-      effect when ``dzo serve`` starts, and passkeys registered under the old name stop working.
+
+      ``dzo web`` learns the address from the API, so set it once, on the host of ``dzo serve``.
+      Changing it takes effect when ``dzo serve`` starts, and passkeys registered under the old name
+      stop working.
    ``login``
       ``session_idle_hours`` (unset: 12) is how long a web session can sit unused before it ends. A page that
       refreshes itself is no use of the session.
@@ -280,30 +291,40 @@ the file and print what is wrong. A key dzo does not know is ignored.
       ``dzo serve`` writes a consistent copy of ``dzo.sqlite`` to
       ``<paths.db>/backup/dzo-<UTC time>.sqlite``, mode ``0600`` in a ``0750`` directory.
       SQLite's ``VACUUM INTO`` makes the copy, so it is valid while the server runs and needs no
-      stop. ``db_backup_hours`` (unset: 24) is the interval in whole hours; ``0`` turns the copies
+      stop.
+
+      ``db_backup_hours`` (unset: 24) is the interval in whole hours; ``0`` turns the copies
       off. dzo refuses a negative value with ``serve.db_backup_hours: must be 0
-      (off) or a number of hours``, and more than 87600 (ten years) with ``serve.db_backup_hours: must be at
-      most 87600``. ``db_backup_keep`` (unset: 7) is how many copies stay; dzo deletes older ones
+      (off) or a number of hours``. More than 87600 (ten years) is refused with
+      ``serve.db_backup_hours: must be at most 87600``.
+
+      ``db_backup_keep`` (unset: 7) is how many copies stay; dzo deletes older ones
       after each new copy. It must be at least 1, otherwise dzo reports ``serve.db_backup_keep: must be
       at least 1`` when the configuration loads. The time of the last copy is kept in the
       database, so a restart does not copy again early. dzo logs a failed copy and tries again at
-      the next minute's upkeep. ``dzo serve`` reads both when it starts; a change takes effect
-      after a restart. dzo passes the newest copy to ``post_backup`` hooks as ``extra.db_backup``, see
-      :doc:`backups`.
+      the next minute's upkeep.
+
+      ``dzo serve`` reads both when it starts; a change takes effect after a restart. dzo passes the
+      newest copy to ``post_backup`` hooks as ``extra.db_backup``, see :doc:`backups`.
    ``session_retention_days``
       How many days the sessions of the player history (who was on which instance, from when to when) are
-      kept. Unset: 365. ``0``: for ever. dzo refuses negative values. The sessions go first. Then dzo deletes
-      the players (with their names) that were not seen for this time and that nothing refers to: no
-      session, ban, evidence, note or web account. The other players, their names and the times they were first
-      and last seen stay (:ref:`player-history`). ``dzo serve`` applies it every minute with the other upkeep; a
-      change takes effect when ``dzo serve`` starts.
+      kept. Unset: 365. ``0``: for ever. dzo refuses negative values.
+
+      The sessions go first. Then dzo deletes the players that were not seen for this time and that nothing
+      refers to. A session, ban, evidence, note or web account counts as a reference. The names go with the
+      players.
+
+      The other players, their names and the times they were first and last seen stay
+      (:ref:`player-history`). ``dzo serve`` applies it every minute with the other upkeep; a change takes
+      effect when ``dzo serve`` starts.
    ``audit_ip_retention_days``
       How many days an entry of the audit log keeps the browser address (``client``) of a web action.
       Unset: 90. ``0``: for ever. dzo refuses negative values. Once a day ``dzo serve`` blanks the address
       of older entries; the entries themselves stay, as does the rest of the log. The address is personal
-      data, so it expires like the sightings of ``ip_retention_days``. A change takes effect when ``dzo
-      serve`` starts. The login lines in the service log (journald) are subject to the host's log
-      retention, not to this setting. See :ref:`audit-log`.
+      data, so it expires like the sightings of ``ip_retention_days``.
+
+      A change takes effect when ``dzo serve`` starts. The login lines in the service log (journald) are
+      subject to the host's log retention, not to this setting. See :ref:`audit-log`.
    ``geoip_dir``, ``geoip_legacy_dir``
       Where the GeoLite2 databases (``GeoLite2-City``, ``-Country``, ``-ASN``, ``.mmdb``) and
       the legacy ``GeoIP.dat`` / ``GeoIPv6.dat`` (country only, the fallback) are looked up,
@@ -327,10 +348,12 @@ the file and print what is wrong. A key dzo does not know is ignored.
       a loopback address) and ``token_file`` (an absolute path; a ``web`` token created on that
       installation) go together. dzo refuses one without the other, and ``ca_file`` without them.
       ``ca_file`` is a PEM file with the CA that signed the API's certificate, for a
-      private CA; unset, dzo uses the system's CAs. dzo reads it at start, unlike the other TLS
-      files. After you replace the CA, restart ``dzo web`` (a renewed certificate from the same CA
-      needs nothing). Without ``api`` the web interface uses this host's API (``serve.listen``) with
-      ``${paths.secrets}/web.token``. Read at start.
+      private CA; unset, dzo uses the system's CAs.
+
+      dzo reads it at start, unlike the other TLS files. After you replace the CA, restart
+      ``dzo web`` (a renewed certificate from the same CA needs nothing). Without ``api`` the web
+      interface uses this host's API (``serve.listen``) with ``${paths.secrets}/web.token``. Read at
+      start.
    ``trusted_proxies``
       Reverse proxies, as addresses or CIDR networks. dzo believes their ``X-Forwarded-For`` header
       when it works out the browser's address for the login log and the audit log. Default: none,
@@ -340,7 +363,9 @@ the file and print what is wrong. A key dzo does not know is ignored.
       An optional directory that overrides the web files compiled into dzo, file by file. htmx 2.0.4,
       Leaflet 1.7.1 and Fork Awesome 1.2.0 are built in. They are served under ``/vendor/``. A file the
       directory holds wins, and a file it lacks comes from the binary. So a directory with only
-      ``htmx/htmx.min.js`` replaces htmx alone and keeps the rest. A directory that is not there, for
+      ``htmx/htmx.min.js`` replaces htmx alone and keeps the rest.
+
+      A directory that is not there, for
       example a stale ``/usr/share/javascript`` from an older configuration, is not an
       error. ``dzo web`` logs one warning at start and serves the built-in copies. Read at start of
       ``dzo web``; a change needs a restart. ``dzo site validate`` reads the same
@@ -516,7 +541,14 @@ explained there, see :ref:`instance-yaml`.
    ``path`` (an absolute directory on the host). A local mod without an entry is read from
    ``localmods/<name>/`` in the site repository. See :doc:`mods-and-updates`.
 
-Commit the change and run ``dzo site pull`` on the host.
+Commit the change and run ``dzo site pull`` on the host. Then run ``dzo units sync``, or click
+**Apply** in the web interface (:ref:`web-config-notice`). The sync writes the units and the timers,
+and reloads ``dzo serve``, so both read the new defaults.
+
+A server with a pending mod update keeps its unit: ``dzo units sync`` holds the unit it has, and
+writes its timers as usual. Run ``dzo instance apply <name>`` or ``dzo units sync --deploy <name>`` to
+deploy the pending generations and write the unit. A running server uses the new unit after
+``dzo restart <name>`` or at its next restart.
 
 .. _instance-yaml:
 
@@ -669,8 +701,9 @@ Keys:
    The name of the instance; required, and it must be the name of the directory
    ``instances/<name>/``. It is the name in every command, the unit names
    (``dzo-<name>.service``) and the directory below ``paths.instances``. A name must not
-   start with ``job@`` or ``apply@``, because dzo uses the units ``dzo-job@<name>.service`` and
-   ``dzo-apply@site.service`` for its own jobs, or with ``-``, because commands read it as a flag. A name must not be ``watchdog``,
+   start with ``job@`` or ``apply@``, because dzo uses the units ``dzo-job@<name>.service``,
+   ``dzo-apply@site.service`` and ``dzo-apply@save.service`` for its own jobs, or with ``-``,
+   because commands read it as a flag. A name must not be ``watchdog``,
    because dzo uses the unit ``dzo-watchdog.service`` for its watchdog. The site does not load
    with such a name.
 

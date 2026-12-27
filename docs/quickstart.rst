@@ -52,7 +52,8 @@ Create ``instances/chernarus/instance.yaml`` in the site repository:
    restarts:
      schedule: ["00:00", "04:00", "08:00", "12:00", "16:00", "20:00"]    # every 4 hours
 
-This is a minimal file; every key and its default is in :ref:`instance-yaml`.
+This is a minimal file; every key and its default is in :ref:`instance-yaml`. Creating
+``instance.yaml`` and ``serverDZ.cfg`` still needs a text editor today (:ref:`web-editor-free-setup`).
 
 Without ``mission_source`` the mission comes from the ``dayzOffline.chernarusplus``
 folder of the Central Economy repository (see :doc:`missions`). Add a
@@ -100,7 +101,10 @@ players and restarts with the new mod generations. See :doc:`operations`.
 A web interface with logins
 ---------------------------
 
-The web interface has real logins (:ref:`web-login`). On the host of ``dzo serve``:
+The web interface has real logins (:ref:`web-login`). On the host of ``dzo serve``, set the keys of
+``config.yaml`` first: ``serve.web_url``, ``web.tls``, and ``web.trusted_proxies`` if a reverse proxy
+stands in front. ``dzo units sync`` reloads only the site in a running ``dzo serve``, not ``config.yaml``. A later
+change of these keys needs a restart of ``dzo-serve.service`` or ``dzo-web.service``.
 
 .. code-block:: sh
 
@@ -109,13 +113,14 @@ The web interface has real logins (:ref:`web-login`). On the host of ``dzo serve
    sudo -iu dayz dzo user grant <your Steam64 ID> --role admin --username <name>
    sudo -iu dayz dzo units sync
 
-(If Steam sign-in does not work yet, give yourself a password instead:
-``dzo user password <name>``.) Then open the web interface. Sign in through
-Steam and set up your second factor (an authenticator app or a passkey). Put it behind HTTPS: certificate files in ``web.tls`` or a reverse proxy (:ref:`web-https`).
+Then open the web interface. Sign in through Steam and set up your second factor: an authenticator
+app or a passkey. If Steam sign-in does not work yet, give yourself a password with
+``dzo user password <name>``. Put the web interface behind HTTPS: certificate files in ``web.tls``, or
+a reverse proxy (:ref:`web-https`).
 
-To change the mods and the times of a server in the web interface, set ``site.auto_push: true`` in ``config.yaml``, and
-give the host the right to push to ``site.remote``. Each save is then one commit in the site repository
-(:ref:`mods-and-times`).
+To change the mods and the times of a server in the web interface, set ``site.auto_push: true`` in
+``config.yaml``. Then give the host the right to push to ``site.remote``. Each save is then one commit
+in the site repository (:ref:`mods-and-times`).
 
 What next
 ---------

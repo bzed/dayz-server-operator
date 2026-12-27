@@ -102,10 +102,11 @@ What runs on the host
    * - ``dzo-serve.service``
      - the API, the endpoint of the dzo-admin mods, the logins and the ban database (``dzo serve``); written when an instance runs dzo-admin or ``serve.enabled`` is true. It also writes the regular database backups (``serve.db_backup_hours``)
    * - ``dzo-web.service``
-     - optional web interface (``dzo web``), written once the web interface is set up (``web.api`` or ``web.token``)
+     - optional web interface (``dzo web``), written once the web interface is set up (``web.api``, ``<paths.secrets>/web.token``, or ``web.enabled``)
    * - ``dzo-job@<name>.service``
-     - one restart, stop or start of a server, transient: from a command, a timer, the web interface or the API
-       (:ref:`jobs`)
+     - one restart, stop, start or upgrade job of a server, transient: from a command, a timer, the web
+       interface or the API (:ref:`jobs`). There is one unit name per server, so systemd refuses a second
+       job. It does not wait for the first one
    * - ``dzo-apply@site.service``
      - one run of ``dzo units sync``, transient: **Apply** in the web interface and the API start it (:ref:`config-routes`)
    * - ``dzo-apply@save.service``
