@@ -1,3 +1,44 @@
+dayz-server-operator (0.14.0-1) trixie; urgency=medium
+
+  * Web: a Settings tab on every server. Add a mod from the workshop or
+    from the repository, switch it on and off, remove it, and sort the
+    list with the mouse, the keyboard or on a phone. Set the restart
+    schedule, the countdown, the update rule, the quiet hours and the
+    rest of the update times, and the site defaults. A review shows the
+    changed lines, what each change does and when, and the commits that
+    come along. One save writes one commit on the branch and brings it
+    to the servers. The API has the same, with the new permission
+    config.edit.
+  * This needs site.remote and site.auto_push: true. Note for the
+    upgrade: an installation that has auto_push: true already gets the
+    tab for the admins of all servers, and so does an API token with the
+    role admin on all servers (config.edit). Without the key the pages
+    stay read-only.
+  * A restart or a start with a changed mod list takes the mod_update
+    snapshot first, if backup.before has it (the default). If this
+    snapshot fails and no mod update waits, the server starts with the
+    new list, with an alert and a note in the restart history. If an
+    update waits, a failed snapshot still stops the change, as before.
+  * dzo mod add, dzo mod remove and dzo instance mods move keep the
+    layout and the comments of instance.yaml. dzo mod add writes the
+    title of the mod as a comment.
+  * dzo site commit --push also pushes the commits that the checkout has
+    already. The commands that change the site checkout wait for each
+    other, and a save of the web interface never runs beside them.
+  * Fix: a server that waits for a restart takes the mod list of the
+    site at its next start, with the mod generations that it runs. A
+    start by systemd after a crash no longer loads a list that its
+    mission was not rendered for.
+  * Fix: a restart or an upgrade job no longer overwrites a
+    configuration that was applied while it ran.
+  * The Steam login is monitored: dzo records the answer of every
+    command that runs steamcmd, says since when a login is required and
+    why, shows it in /metrics and in dzo check, and tests the session
+    when the lookup of the mod versions fails. An old refusal no longer
+    hides a login that worked afterwards.
+
+ -- Bernd Zeimetz <bernd@bzed.de>  Sun, 27 Dec 2026 01:18:17 +0100
+
 dayz-server-operator (0.13.1-1) trixie; urgency=medium
 
   * Fix: dzo units sync, dzo instance apply and Apply in the web removed
