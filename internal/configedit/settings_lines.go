@@ -75,12 +75,38 @@ func (d *doc) addValue(full []string, text string) ([]line, error) {
 	case last.value.Kind == yaml.MappingNode:
 		block := last.value
 		indent := indentOf(d.lines[block.Content[0].Line-1].text)
-		return d.insertChain(lastLine(block.Content[len(block.Content)-1]), indent, rest, text)
+		return d.insertChain(d.blockEnd(block, indent), indent, rest, text)
 	case last.value.Tag == "!!null":
 		indent := indentOf(d.lines[last.key.Line-1].text) + 2
 		return d.insertChain(last.key.Line, indent, rest, text)
 	}
 	return nil, unsafe("the setting " + strings.Join(full, ".") + " holds a value that no key fits into")
+}
+
+// blockEnd is the line below the last value of a block whose keys have this indentation. A node
+// says where it starts and not where it ends, and a text can go on over several lines: every line
+// that is indented deeper than the keys belongs to the value above it. A comment there is a part of
+// it only in a text block (| or >), or with more of the value below.
+func (d *doc) blockEnd(block *yaml.Node, indent int) int {
+	last := block.Content[len(block.Content)-1]
+	at := lastLine(last)
+	for len(last.Content) > 0 {
+		last = last.Content[len(last.Content)-1]
+	}
+	text := last.Style&(yaml.LiteralStyle|yaml.FoldedStyle) != 0
+	for k := at; k < len(d.lines); k++ {
+		t := d.lines[k].text
+		if blank(t) {
+			continue
+		}
+		if indentOf(t) <= indent {
+			break
+		}
+		if text || !isComment(t) {
+			at = k + 1
+		}
+	}
+	return at
 }
 
 // addToFlow puts one key into a mapping that the file writes in one line.
