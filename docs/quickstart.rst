@@ -103,8 +103,8 @@ A web interface with logins
 
 The web interface has real logins (:ref:`web-login`). On the host of ``dzo serve``, set the keys of
 ``config.yaml`` first: ``serve.web_url``, ``web.tls``, and ``web.trusted_proxies`` if a reverse proxy
-stands in front. ``dzo units sync`` reads the site again, not ``config.yaml``. A later change of these
-keys needs a restart of ``dzo-serve.service`` or ``dzo-web.service``.
+stands in front. ``dzo units sync`` reloads only the site in a running ``dzo serve``, not ``config.yaml``. A later
+change of these keys needs a restart of ``dzo-serve.service`` or ``dzo-web.service``.
 
 .. code-block:: sh
 

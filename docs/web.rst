@@ -736,9 +736,9 @@ it names the files, commits and commands. Solve the reason on the host of ``dzo 
      - ``site.remote`` is not set. A save has to push the commit somewhere, so set the remote of the site repository
        and restart ``dzo serve``
    * - ``The site on the host has changes that are not in git``
-     - The reason names the files. Commit them on the host, with ``dzo site commit --push`` or with git
+     - The reason names the files. Commit them on the host, with ``dzo site commit -m "..." --push`` or with git
    * - ``The site on the host has commits that are not pushed``
-     - The reason names the commits. Push them: ``dzo site commit --push`` pushes commits that exist already
+     - The reason names the commits. Push them: ``dzo site commit -m "..." --push`` pushes commits that exist already
    * - ``The site on the host and the repository went separate ways``
      - Only git by hand helps here. Merge or rebase the two, then push
    * - ``The repository does not answer``
