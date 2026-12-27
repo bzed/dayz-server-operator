@@ -312,7 +312,10 @@ affiliation_tests() {
 	s=0
 	waitfor 60 "'$work/dzo' player groups t1 --config '$work/config.yaml' --token-file '$work/api.token' | grep -q 'Probe Bears'" || s=1
 	out=$(dzo player groups t1 2>&1) || s=1
-	grep -q 'Probe Wolves' <<<"$out" && grep -q 'Probe Bears' <<<"$out" && grep -q "$wguid" <<<"$out" || { s=1; echo "$out" >&2; }
+	if ! { grep -q 'Probe Wolves' <<<"$out" && grep -q 'Probe Bears' <<<"$out" && grep -q "$wguid" <<<"$out"; }; then
+		s=1
+		echo "$out" >&2
+	fi
 	verdict "groups: dzo lists the probe groups" $s
 	wolves=$(aget instances/t1/groups | jq -r '.[] | select(.name == "Probe Wolves") | .id' | head -1)
 	bears=$(aget instances/t1/groups | jq -r '.[] | select(.name == "Probe Bears") | .id' | head -1)
@@ -699,7 +702,7 @@ airdrop_tests() {
 server_tests() {
 # Motorbike is not a Car, dzo-admin keeps a registry for it.
 # The world already has motorbikes of the economy: the probe's is the id that is new.
-vl() { "$work/dzo" vehicle list t1 --config "$work/config.yaml" --token-file "$work/api.token" "$@"; }
+vl() { "$work/dzo" vehicle list t1 --config "$work/config.yaml" --token-file "$work/api.token"; }
 waitfor 120 "[ -d '$tree/profiles/dzo_probe' ] && '$work/dzo' vehicle list t1 --config '$work/config.yaml' --token-file '$work/api.token' >/dev/null 2>&1" # the probe and the mod are up
 # The airdrops come first: a plane of either mod is on the map only for minutes, and a run that loads a mod with its
 # own world content (Deer Isle) can fail later for a reason that has nothing to do with the airdrop.
@@ -778,7 +781,7 @@ verdict "motorbike: moved on top of the object at the point (y $y, its top 305.0
 # review plan, Task 4 (docs/superpowers/plans/2026-12-11-vehicle-review.md on branch test/more-e2e). The verdicts
 # stay red, which is the honest result; move and delete run on a new boat.
 boat_checks() {
-	local class=$1 label=$2 x=$3 z=$4 id= y
+	local class=$1 label=$2 x=$3 z=$4 id='' y
 	s=0
 	"$work/dzo" vehicle spawn t1 "$class" --x "$x" --z "$z" --config "$work/config.yaml" --token-file "$work/api.token" | grep -q ok || s=1
 	for _ in $(seq 20); do
@@ -974,7 +977,8 @@ verdict "spawn item: 500 nails are several stacks that add up" $s
 # Quantity: default leaves what the game makes, max is one full stack, a number goes to SetQuantity (0 is
 # empty, and no item at all for a class that cannot exist empty).
 for q in "Canteen default" "Pot max" "WaterBottle 0" "Rag 0" "Nail 5" "Ammo_556x45 3"; do
-	set -- $q
+	read -r -a args <<<"$q"
+	set -- "${args[@]}"
 	"$work/dzo" player spawn t1 "$1" --qty "$2" --x 7460 --z 7460 --config "$work/config.yaml" --token-file "$work/api.token" >/dev/null || echo "spawn $q refused" >&2
 done
 sleep 4
@@ -1349,7 +1353,7 @@ if [ "$deerisle" = 0 ]; then
 touch "$tree/profiles/dzo_probe/feed"
 waitfor 40 "grep -q 'DZO-PROBE feed: done' '$script'" || true
 sleep 8 # the events reach dzo with the next syncs
-ev() { grep -E "$1" "$work/events.jsonl" | wc -l; }
+ev() { grep -cE "$1" "$work/events.jsonl" || true; }
 s=0; [ "$(ev '"kind":"kill".*"weapon":"M4-A1","distance":(99|100|101)')" -ge 1 ] || s=1
 verdict "event feed: a rifle kill with weapon and distance" $s
 s=0; [ "$(ev '"kind":"death".*"has_pos":true,"x":705.*"cause":"self"')" -ge 1 ] || s=1
@@ -1408,7 +1412,8 @@ done # dzo-be-test is built with armake2, not by dzo; the garage probe is inert 
 
 srv=$("$dev/find-dayzserver.sh" "${exp[@]}")
 "$dev/make-server-tree.sh" "$tree" "$srv" >/dev/null
-set -- $("$dev/free-ports.sh" 4)
+read -r -a ports <<<"$("$dev/free-ports.sh" 4)" # the ports come on one line
+set -- "${ports[@]}"
 game=$1 query=$2 api=$3 mod=$4
 cfg=$tree/serverDZ.cfg
 grep -q '^steamQueryPort' "$cfg" || sed -i '1i steamQueryPort = 0;' "$cfg"
@@ -1495,8 +1500,8 @@ start_server() {
 		kill -0 "$server" 2>/dev/null || { echo "server died" >&2; tail -20 "$log" >&2; exit 2; }
 	done
 	sleep 8
-	script=$(ls "$tree"/profiles/script_*.log | tail -1)
-	adm=$(ls "$tree"/profiles/*.ADM | tail -1)
+	script=$(printf '%s\n' "$tree"/profiles/script_*.log | tail -1)
+	adm=$(printf '%s\n' "$tree"/profiles/*.ADM | tail -1)
 }
 # feed_has <kind> <field> <value> [<field> <value>]: the event feed has such an event.
 feed_has() { grep -Eq "\"kind\":\"$1\".*\"$2\":\"$3\"${4:+.*\"$4\":\"$5\"}" "$work/events.jsonl"; }
@@ -1506,7 +1511,7 @@ ln -sfn "$work/tbuilt/dzo-client-probe" "$tree/@dzo-client-probe"
 ln -sfn "$work/tbuilt/dzo-garage-probe" "$tree/@dzo-garage-probe"
 # The probe of the airdrop of Deer Isle names the classes of that mod, so it joins the server only with --deerisle.
 servermods="@dzo-admin;@dzo-client-probe;@dzo-garage-probe"
-modargs=() clientmods=() smods= cmods=
+modargs=() clientmods=() smods='' cmods=''
 if [ "$expansion" = 1 ]; then
 	# server folder -> workshop id, and the folder the client knows the same mod by
 	ws=${WORKSHOP:-$HOME/.local/share/Steam/steamapps/workshop/content/221100}
@@ -1664,7 +1669,6 @@ if [ "$bans" = 1 ]; then
 	verdict "V2: GUID = md5(BE + little-endian Steam ID) ($id -> $guid)" $s
 fi
 if [ "$bans" = 1 ]; then
-	adm_kicks() { grep -c "dzotester.*kicked" "$adm" 2>/dev/null || true; }
 	client() { "$dev/dayz-client-headless.sh" "${exp[@]}" "$@" "$work/client" -name=dzotester -connect=127.0.0.1 -port="$game" >/dev/null; }
 	# stop ends sway, and the game with it, in the background: start refuses while a game still runs.
 	stop_client() {
@@ -1854,7 +1858,8 @@ probe | grep -q 'hands=Chemlight_Red' && s=0
 verdict "spawn_item into the hands" $s
 # With attachments: the item is given the kit it needs (the game's debug spawn, else the kit found in the configs).
 for t in "Flashlight --attachments" "PersonalRadio" "Rangefinder --attachments"; do
-	dzo player give t1 "$id" $t | grep -q ok || true
+	read -r -a args <<<"$t"
+	dzo player give t1 "$id" "${args[@]}" | grep -q ok || true
 done
 sleep 6
 s=1
@@ -1978,7 +1983,15 @@ verdict "bases: the web page shows the builder ($bname)" $s
 # pfield reads a number of the probe's latest player line; waitpf waits (30 s) for "<field> <test> <value>".
 id=$(dzo player list t1 | awk '/dzotester/{print $1}') # server_tests reuses the variable
 pfield() { probe | sed -n "s/.* $1=\([0-9]*\).*/\1/p"; }
-waitpf() { local i; for i in $(seq 1 15); do [ "$(pfield "$1")" ] && [ "$(pfield "$1")" "$2" "$3" ] && return 0; sleep 2; done; return 1; }
+waitpf() {
+	local i v
+	for i in $(seq 1 15); do
+		v=$(pfield "$1")
+		[ -n "$v" ] && test "$v" "$2" "$3" && return 0
+		sleep 2
+	done
+	return 1
+}
 touch "$tree/profiles/dzo_probe/hurt"
 s=1
 waitpf hp -lt 50 && s=0
