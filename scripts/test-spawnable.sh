@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+# SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd(at)bzed.de>
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # Finds the item classes that crash or break a server when they are spawned. A local server runs the

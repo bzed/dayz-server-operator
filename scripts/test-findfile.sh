@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+# SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd(at)bzed.de>
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # Boots a DayZ Experimental (1.30) server with CF-Test and the probe servermod

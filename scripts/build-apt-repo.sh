@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+# SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd(at)bzed.de>
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # Build the signed apt repository (reprepro) from the .deb files in a directory.
