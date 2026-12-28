@@ -1033,11 +1033,16 @@ Acting
      - spawn an item on the ground at a position, as ``give`` with ``target`` ``ground`` does at a player
    * - ``POST /instances/<i>/spawn-vehicle`` ``{"type", "x", "z"}``
      - ``operator``
-     - spawn a vehicle on the ground at a position, with the parts and fuel of the game's debug spawn
+     - spawn a vehicle on the ground at a position, with the parts and fuel of the game's debug spawn. A lifetime
+       that ``types.xml`` gives its class and that is shorter than one day (86400 seconds) is raised to one day,
+       so the economy does not delete it while players are online; a longer lifetime stays. Needs dzo-admin 0.13.0
    * - ``POST /instances/<i>/vehicles/<id>/repair`` ``{"scope"}``
      - ``operator``
      - ``all`` (repair, refuel and fit missing parts), ``engine``, ``parts``,
-       ``wheels``, ``fluids`` (refuel) or ``missing`` (fit missing parts)
+       ``wheels``, ``fluids`` (refuel) or ``missing`` (fit missing parts). ``parts`` and ``all`` fill every battery
+       of the vehicle to full after the repair of its health; a damaged battery stores less, so a charge before the
+       repair stays below full. ``wheels`` does not touch a battery: a battery is no wheel. Needs dzo-admin 0.13.0
+       for the charge
    * - ``POST /instances/<i>/vehicles/<id>/flip``
      - ``operator``
      - stand the vehicle upright on its wheels, with speed and spin at zero. It keeps its own height when that is already above

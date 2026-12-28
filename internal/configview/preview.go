@@ -135,7 +135,7 @@ func (v *Viewer) Preview(ctx context.Context, b api.SaveBody) (out api.Preview, 
 		out.Warnings = []api.Scoped{{Instance: scopeOf(err), Text: v.scrub("the save would fail: " + err.Error())}}
 		return out, nil
 	}
-	out.Effects = v.effects(b.Edits)
+	out.Effects = v.effects(o, b.Edits)
 	if text := v.downloads(ctx, cfg, after, b.Edits); text != "" {
 		out.Effects = append(out.Effects, api.Scoped{Text: v.scrub(text)})
 		sortEffects(out.Effects)
@@ -294,7 +294,7 @@ func (n *namer) of(instance, mod string) string {
 }
 
 // effects is what the edits do and when, in the order of the servers, the whole site first.
-func (v *Viewer) effects(edits []configedit.Edit) []api.Scoped {
+func (v *Viewer) effects(o *opened, edits []configedit.Edit) []api.Scoped {
 	var out []api.Scoped
 	seen := map[api.Scoped]bool{}
 	add := func(instance, text string) {
@@ -307,7 +307,8 @@ func (v *Viewer) effects(edits []configedit.Edit) []api.Scoped {
 	}
 	for _, name := range changedLists(edits) {
 		text := "at the next start"
-		if next := v.next(name); !next.IsZero() {
+		// A new schedule gives another time than the one that the timer has now.
+		if next := v.next(name); !next.IsZero() && !v.scheduleChanged(o, name, edits) {
 			text += ", scheduled " + when(next)
 		}
 		add(name, text)
@@ -327,6 +328,35 @@ func (v *Viewer) effects(edits []configedit.Edit) []api.Scoped {
 	}
 	sortEffects(out)
 	return out
+}
+
+// scheduleChanged says whether the edits change the restart schedule that counts for a server: its own, or the
+// one of the site defaults when it sets no own schedule.
+func (v *Viewer) scheduleChanged(o *opened, name string, edits []configedit.Edit) bool {
+	defaulted := false
+	for _, e := range edits {
+		if !isSetting(e) || settingPath(e) != "restarts.schedule" {
+			continue
+		}
+		if e.Instance == name {
+			return true // its own schedule, whatever its file said before
+		}
+		if e.Instance == "" {
+			defaulted = true
+		}
+	}
+	if !defaulted {
+		return false
+	}
+	file, err := o.file(instancePath(name))
+	if err != nil {
+		return true // without its file the default may well count for it
+	}
+	vals, err := configedit.Values(file, true)
+	if err != nil {
+		return true
+	}
+	return len(vals["restarts.schedule"].Own) == 0
 }
 
 // sortEffects puts the effects of the whole site first and the servers after them in their

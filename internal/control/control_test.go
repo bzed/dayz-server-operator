@@ -490,6 +490,36 @@ func TestStateHasNoNextWhileAStopRuns(t *testing.T) {
 	assert.NotNil(t, s.WaitingAt)
 }
 
+// Two starts are possible, so the review of a save must name the one that comes first: the restart that
+// counts down, not the timer.
+func TestNextNamesTheRunningRestart(t *testing.T) {
+	e := newEnv(t)
+	e.units("active", "20:00", jobUnit("x", "active"))
+	rec := e.countdown("x") // it goes down in 12 minutes, hours before the timer
+	e.save(rec)
+	e.watch()
+	e.until("x", func(s jobs.State) bool { return s.Next != nil }, "the timer and the restart are known")
+	next := e.c.Next("x")
+	require.True(t, next.Equal(rec.DownAt), "the restart that counts down comes first: %v", next)
+
+	// A stop leaves the server down: no start has a time.
+	rec.Kind, rec.Reason = jobs.KindStop, jobs.ReasonManual
+	e.save(rec)
+	e.until("x", func(s jobs.State) bool { return s.Job != nil && s.Job.Kind == jobs.KindStop }, "the stop is known")
+	assert.True(t, e.c.Next("x").IsZero(), "a stop names no start: %v", e.c.Next("x"))
+}
+
+// A server in maintenance has no start that a save could count from.
+func TestNextIsUnknownInMaintenance(t *testing.T) {
+	e := newEnv(t)
+	e.units("inactive", "20:00")
+	require.NoError(t, e.store.SetMark("x", jobs.Mark{Since: e.now()}))
+	e.watch()
+	e.until("x", func(s jobs.State) bool { return s.Maintenance != nil }, "the mark is known")
+	assert.True(t, e.c.Next("x").IsZero(), "in maintenance no start has a time: %v", e.c.Next("x"))
+	assert.True(t, e.c.Next("nope").IsZero(), "a server that the site does not have")
+}
+
 // Nobody knows whether a job runs, so the scheduled restart is not the next one for sure.
 func TestStateOfARecordThatCannotBeRead(t *testing.T) {
 	e := newEnv(t)

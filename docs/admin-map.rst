@@ -391,6 +391,15 @@ control):
    * - Santa's sleigh
      - gift
      - ``Wreck_SantasSleigh``
+   * - Airdrop planes
+     - plane
+     - ``jmc_plane`` (Deer Isle), ``ExpansionAirdropPlane*``, ``ExpansionAirdropStarDestroyer`` (DayZ Expansion)
+   * - Airdrop targets
+     - bullseye
+     - ``jmc_airdrop_target``, the flare at the next drop position of Deer Isle
+   * - Airdrop crates
+     - cube
+     - ``jmc_airdrop_crate*`` (Deer Isle: the falling and the landed crate), ``ExpansionAirdropContainer*`` (DayZ Expansion)
    * - Airplane crates
      - archive
      - ``StaticObj_Misc_SupplyBox*_DE``
@@ -433,6 +442,20 @@ control):
    * - Brick piles, plank piles
      - cubes
      - ``PileOfBricks``, ``PileOfWoodenPlanks``
+
+A plane moves on the map. Every marker sync sends the current position of each watched object, so the plane of
+Deer Isle and the plane of DayZ Expansion move while they fly. The marker is gone when the game deletes the plane.
+The flare of Deer Isle and the crates of both mods work the same way: each marker shows its object at the position
+that the object has at that moment.
+
+These three layers are for operators and admins: a crate brings the best loot of the map, and the plane marks where
+it comes down before any player sees a crate. Their visibility is ``operator``. A rule of your own for one of these
+layers with another ``visibility`` changes it, for the markers of the mod as for the objects it watches.
+
+DayZ Expansion plans the place where its crate comes down before the plane starts, and no object stands there. The
+mod reports that place on the layer ``Airdrop targets``, with the icon and the colour of the flare of Deer Isle, as
+long as the plane has not dropped its crate: the marker is gone when the crate is out and when the plane is. The
+mod needs dzo-admin 0.13.0 for it, and DayZ Expansion with the missions module.
 
 The first rule that matches a class wins, so the specific rules stand before the
 catch-alls. A rule of your own with the same layer name (in ``admin_map: watch`` of an
@@ -709,7 +732,8 @@ Configure per instance which object classes appear on the map:
 
 ``icon`` and ``color`` give the markers of the layer their look, see :ref:`map-icons`.
 ``visibility`` (``viewer``, ``moderator``, ``operator`` or ``admin``) is the lowest role that sees the
-markers of the layer; without it they are admin-only. The shipped event rules use ``viewer``.
+markers of the layer; without it they are admin-only. The shipped event rules use ``viewer``, except the three
+airdrop layers, which use ``operator``: a rule of your own for such a layer replaces that visibility.
 Watch rules can also be set once for all instances, under ``defaults:`` in ``site.yaml``
 (``defaults: admin_map: watch: [...]``). dzo merges them with the rules of an instance
 **by layer name, and the instance wins**. A rule of the instance replaces the default rule

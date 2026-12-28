@@ -423,6 +423,40 @@ func TestTheConflictsOfASaveAndOfAReviewAreTheSame(t *testing.T) {
 	assert.Equal(t, got, conflict.Conflicts)
 }
 
+// TestASaveThatChangesTheScheduleNamesNoTime requires the review to name no time when the same save changes
+// the restart times that count for the server: the time of the timer is then the one of the old schedule.
+func TestASaveThatChangesTheScheduleNamesNoTime(t *testing.T) {
+	h := newHarness(t, defaultSite)
+	at := time.Now().In(time.Local).Add(2 * time.Hour).Truncate(time.Minute)
+	h.views.Next = func(string) time.Time { return at }
+	off := configedit.Edit{Instance: "alpha", Action: configedit.ModOff, Mod: "2", N: 0}
+	set := func(instance string) configedit.Edit {
+		return configedit.Edit{Instance: instance, Action: configedit.Set, Setting: "restarts.schedule",
+			Value: json.RawMessage(`["04:00"]`)}
+	}
+
+	// alpha sets no own schedule: the one of the site defaults counts for it.
+	p := h.preview(off, set(""))
+	assert.Equal(t, "at the next start", instanceEffect(t, p, "alpha"))
+
+	// Its own schedule.
+	p = h.preview(off, set("alpha"))
+	assert.Equal(t, "at the next start", instanceEffect(t, p, "alpha"))
+
+	// beta sets its own schedule, so the default does not count for it.
+	files := map[string]string{}
+	for name, content := range defaultSite {
+		files[name] = content
+	}
+	files["instances/beta/instance.yaml"] = strings.Replace(defaultSite["instances/beta/instance.yaml"],
+		"mods:", "restarts:\n  schedule: [\"06:00\"]\nmods:", 1)
+	h = newHarness(t, files)
+	h.views.Next = func(string) time.Time { return at }
+	p = h.preview(configedit.Edit{Instance: "beta", Action: configedit.ModOff, Mod: "1", N: 0}, set(""))
+	assert.Equal(t, "at the next start, scheduled "+when(at), instanceEffect(t, p, "beta"),
+		"the default does not change the times of this server")
+}
+
 // TestTheRestartOfAServerIsInTheReview requires the hour of the next restart to be the one of
 // the host.
 func TestTheRestartOfAServerIsInTheReview(t *testing.T) {

@@ -280,7 +280,7 @@ func newVehicleCmd() *cobra.Command {
 			return printResult(cmd, r)
 		},
 	}
-	repair.Flags().StringVar(&scope, "scope", "all", "all (repair, refuel, add missing parts), engine, parts, wheels, fluids or missing")
+	repair.Flags().StringVar(&scope, "scope", "all", "all (repair, refuel, charge the batteries, add missing parts), engine, parts, wheels, fluids or missing")
 	flip := &cobra.Command{
 		Use: "flip <instance> <id>", Short: "Stand a vehicle upright on its wheels", Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {

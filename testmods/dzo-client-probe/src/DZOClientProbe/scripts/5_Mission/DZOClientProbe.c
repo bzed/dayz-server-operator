@@ -15,7 +15,14 @@
 // the base the "destroyflag" trigger makes, and a file $profile:dzo_probe/base builds a flag kit with the
 // first player as its builder, so the bases list names them. The player is the only thing the probe touches.
 // Without a player, a codelock with a battery ("codelock", for the charge of a flag) and a plain flag with a
-// crate and an uncrewed car inside its radius ("destroyflag", for the destroy) go up.
+// crate and an uncrewed car inside its radius ("destroyflag", for the destroy) go up, and a file
+// $profile:dzo_probe/battery makes a car at 7700 7700 whose battery is at 20 % and half of its health
+// ("DZO-PROBE battery made ..."); a file $profile:dzo_probe/charge reports that battery again, after dzo
+// repaired the car ("DZO-PROBE battery after ... charge=1.00").
+// With DayZ Expansion's missions module (EXPANSIONMODMISSIONS) a file $profile:dzo_probe/expairdrop starts a real
+// airdrop of Expansion ("DZO-PROBE airdrop expansion at <x> <z> ...", the place that its plane has), at a speed that
+// spares the ten minutes of a flight. The airdrop of Deer Isle has its own probe,
+// testmods/dzo-deerisle-probe.
 modded class MissionServer
 {
 	// How many component indices of an object the part lookup below reads. A component index is not
@@ -33,6 +40,14 @@ modded class MissionServer
 	// The bolt of the last "bolt" trigger: the player line reports whether it is still stuck (it has a parent)
 	// or lies on the ground.
 	protected EntityAI m_Bolt;
+	// The car of the "battery" trigger: its battery starts at 20 % and half of its health, and the "charge"
+	// trigger reports it after dzo repaired the car. A damaged battery stores less, so a charge before the
+	// repair would stay below full.
+	protected EntityAI m_BatteryCar;
+#ifdef EXPANSIONMODMISSIONS
+	// The plane of the "expairdrop" trigger: its drop position is the marker of dzo's "Airdrop targets" layer.
+	protected ExpansionAirdropPlaneBase m_AirdropPlane;
+#endif
 
 	override void OnInit()
 	{
@@ -176,6 +191,24 @@ modded class MissionServer
 			DZOProbeParts(Vector(7400, 0, 7400), "bare");
 			DZOProbeParts(Vector(7600, 0, 7600), "spawned");
 		}
+		if (FileExist("$profile:dzo_probe/battery"))
+		{
+			DeleteFile("$profile:dzo_probe/battery");
+			DZOProbeBatteryMake();
+		}
+		if (FileExist("$profile:dzo_probe/charge"))
+		{
+			DeleteFile("$profile:dzo_probe/charge");
+			DZOProbeBatteryCharge();
+		}
+#ifdef EXPANSIONMODMISSIONS
+		// A real airdrop of DayZ Expansion: its plane, the place it drops at, and the container.
+		if (FileExist("$profile:dzo_probe/expairdrop"))
+		{
+			DeleteFile("$profile:dzo_probe/expairdrop");
+			DZOProbeExpansionAirdrop();
+		}
+#endif
 		if (FileExist("$profile:dzo_probe/ground"))
 		{
 			DeleteFile("$profile:dzo_probe/ground");
@@ -537,8 +570,16 @@ modded class MissionServer
 		b.SetHealthLevel(GameConstants.STATE_BADLY_DAMAGED, zone);
 		int comp = ComponentOf(b, con, part.GetPartName());
 		// Vanilla's own condition for the action (ActionRepairPart.RepairCondition -> ConstructionBase.
-		// CanRepairPart): the zone is damaged, the part can be repaired and the materials are there.
-		bool can = con.CanRepairPart(part.GetPartName(), hammer, player, false);
+		// CanRepairPart): the zone is damaged, the part can be repaired and the materials are there. The end of
+		// CanRepairPart hands the target part to the player's construction action data, which the game fills for
+		// a client and not for a character of a dedicated server (1.30 reads it there without a check, at line
+		// 963, and raises a null pointer): such a player is checked without the facing checks and the materials
+		// after them.
+		bool can;
+		if (player.GetConstructionActionData())
+			can = con.CanRepairPart(part.GetPartName(), hammer, player, false);
+		else
+			can = con.CanRepairPart(part.GetPartName(), hammer, null, false) && con.HasMaterials(part.GetPartName(), true);
 		float before = b.GetHealth(zone, "Health");
 		if (comp < 0)
 		{
@@ -610,6 +651,113 @@ modded class MissionServer
 		}
 	}
 
+	// The battery of a car of this mod: every battery of a vehicle is a VehicleBattery in the scripts (CarBattery,
+	// TruckBattery, AircraftBattery, and the vehicles of the Expansion pack carry the vanilla ones). The cast
+	// decides, not IsKindOf: the config has no class of that name, so IsKindOf is false for every battery.
+	VehicleBattery DZOProbeBattery(EntityAI car)
+	{
+		if (!car)
+			return null;
+		GameInventory inv = car.GetInventory();
+		for (int i = 0; inv && i < inv.AttachmentCount(); i++)
+		{
+			VehicleBattery battery = VehicleBattery.Cast(inv.GetAttachmentFromIndex(i));
+			if (battery)
+				return battery;
+		}
+		return null;
+	}
+
+	// DZO-PROBE battery <tag> <type> charge=<0..1> health=<0..1> max=<j>: the battery of the car of the
+	// "battery" trigger. A damaged battery stores less (reduceMaxEnergyByDamageCoef), so "charge" must be 1.00
+	// only when the charge came after the repair.
+	void DZOProbeBatteryLine(string tag, EntityAI car, VehicleBattery battery)
+	{
+		string type = "none";
+		if (car)
+			type = car.GetType();
+		// One statement per line: Enforce Script ends a statement at the end of its line.
+		string text = "DZO-PROBE battery " + tag + " " + type;
+		text = text + " charge=" + DZOProbeF2(battery.GetCompEM().GetEnergy0To1());
+		text = text + " health=" + DZOProbeF2(battery.GetHealth01("", "")) + " max=" + DZOProbeF2(battery.GetCompEM().GetEnergyMax());
+		Print(text);
+	}
+
+	// The "battery" trigger: a car at 7700 7700 whose battery is at 20 % of its health-limited maximum, and at
+	// half of its health.
+	void DZOProbeBatteryMake()
+	{
+		vector pos = Vector(7700, 0, 7700);
+		pos[1] = GetGame().SurfaceY(pos[0], pos[2]);
+		Object car = GetGame().CreateObjectEx("CivilianSedan", pos, ECE_PLACE_ON_SURFACE | ECE_CREATEPHYSICS);
+		m_BatteryCar = EntityAI.Cast(car);
+		if (!m_BatteryCar)
+		{
+			Print("DZO-PROBE battery made none");
+			return;
+		}
+		m_BatteryCar.OnDebugSpawn();
+		// types.xml gives these cars 3 seconds, and no player is near to keep them alive.
+		m_BatteryCar.SetLifetimeMax(3600);
+		m_BatteryCar.SetLifetime(3600);
+		VehicleBattery battery = DZOProbeBattery(m_BatteryCar);
+		if (!battery)
+		{
+			Print("DZO-PROBE battery made " + m_BatteryCar.GetType() + " without a battery");
+			return;
+		}
+		battery.SetHealth("", "", battery.GetMaxHealth("", "") * 0.5);
+		battery.GetCompEM().SetEnergy0To1(0.2);
+		DZOProbeBatteryLine("made", m_BatteryCar, battery);
+	}
+
+	// The "charge" trigger: the battery of that car again, after dzo repaired the car.
+	void DZOProbeBatteryCharge()
+	{
+		VehicleBattery battery = DZOProbeBattery(m_BatteryCar);
+		if (!battery)
+		{
+			Print("DZO-PROBE battery after none");
+			return;
+		}
+		DZOProbeBatteryLine("after", m_BatteryCar, battery);
+	}
+
+
+#ifdef EXPANSIONMODMISSIONS
+	// The place of the airdrop of DayZ Expansion, far from the places of the other triggers.
+	static const float DZO_PROBE_EXPAIRDROP_X = 7660;
+	static const float DZO_PROBE_EXPAIRDROP_Z = 7420;
+
+	// DZO-PROBE airdrop expansion at <x> <z> requested <x> <z> plane=<pointer>: a real airdrop of the mod at that
+	// place. Its own update drops the container when the plane passes the place, and the plane removes itself when
+	// it leaves the map. The radius is 0, so the plane drops exactly there; the speed is higher than the 35 m/s of
+	// the settings, so a test run does not wait ten minutes. "at" is the place where the crate comes down, as the
+	// plane has it: dzo's check compares the marker of dzo-admin with it.
+	void DZOProbeExpansionAirdrop()
+	{
+		vector target = Vector(DZO_PROBE_EXPAIRDROP_X, 0, DZO_PROBE_EXPAIRDROP_Z);
+		// The loot list is empty and not null: Expansion's SpawnLoot walks it, and a null list is a null pointer
+		// there (SpawnLoot prints that it could not pick an item and stops, which is what a test wants). The list
+		// is a ref array, as Expansion declares its own.
+		ref array<ref ExpansionLoot> loot = new array<ref ExpansionLoot>();
+		ExpansionLootContainer container = new ExpansionLootContainer("ExpansionAirdropContainer", 1, 1, loot, null, 6, 0, false, 20);
+		m_AirdropPlane = ExpansionAirdropPlaneBase.Expansion_CreatePlane("ExpansionAirdropPlane", target, "dzo test airdrop", 0, 150, 100, 250, 250, container);
+		vector planned = "0 0 0";
+		string id = "";
+		if (m_AirdropPlane)
+		{
+			planned = m_AirdropPlane.DZOAdminExpansionPlanned();
+			id = m_AirdropPlane.GetID().ToString();
+		}
+		// "plane" is the id of the plane and not its pointer: dzo-admin names the markers of the plane and of its
+		// drop position after it ("w" and "p" before the id), so the test reads its own markers and not those of
+		// an airdrop that Expansion's own missions start on the same map.
+		Print("DZO-PROBE airdrop expansion at " + DZOProbeF2(planned[0]) + " " + DZOProbeF2(planned[2]) + " requested " + DZOProbeF2(target[0]) + " " + DZOProbeF2(target[2]) + " plane=" + id);
+	}
+
+#endif
+
 	// DZO-PROBE vehicle <type> x=<x> z=<z> clearance=<m> tilt=<deg>: every Transport in the world. clearance is the
 	// lowest world y of the 8 corners of the collision box (so a tilted vehicle is measured right) minus the highest
 	// surface at x/z, the same as dzo-admin's TopY: max(SurfaceY + water depth when above 0, SurfaceRoadY). tilt is
@@ -644,7 +792,9 @@ modded class MissionServer
 			}
 			vector ori = t.GetOrientation();
 			float tilt = Math.Max(Math.AbsFloat(ori[1]), Math.AbsFloat(ori[2]));
-			Print("DZO-PROBE vehicle " + t.GetType() + " x=" + DZOProbeF2(pos[0]) + " z=" + DZOProbeF2(pos[2]) + " clearance=" + clearance + " tilt=" + DZOProbeF2(tilt) + " boxy=" + DZOProbeF2(box[0][1]) + " y=" + DZOProbeF2(pos[1]) + " ground=" + DZOProbeF2(GetGame().SurfaceY(pos[0], pos[2])));
+			// max= and rest= are the lifetime the economy gives the vehicle and what it has left (EntityAI
+			// GetLifetimeMax/GetLifetime, seconds): dzo's spawn raises a short one to a day and leaves a longer one.
+			Print("DZO-PROBE vehicle " + t.GetType() + " x=" + DZOProbeF2(pos[0]) + " z=" + DZOProbeF2(pos[2]) + " clearance=" + clearance + " tilt=" + DZOProbeF2(tilt) + " boxy=" + DZOProbeF2(box[0][1]) + " y=" + DZOProbeF2(pos[1]) + " ground=" + DZOProbeF2(GetGame().SurfaceY(pos[0], pos[2])) + " max=" + DZOProbeF2(t.GetLifetimeMax()) + " rest=" + DZOProbeF2(t.GetLifetime()));
 		}
 	}
 

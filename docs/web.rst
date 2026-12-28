@@ -604,7 +604,11 @@ back to editing with everything as it was. While the answer comes, the button is
 The dialog shows, in this order:
 
 * warnings first, for example that the items of a mod disappear from the world at the next start. They are no error;
-* what the change does and when, for example ``alpha: at the next start, scheduled 18:00``;
+* what the change does and when, for example ``alpha: at the next start, scheduled 18:00``. The time is the one
+  of the start that takes the change. A restart that counts down takes the change at its own time, before the
+  timer fires. While a stop runs, or the server is in maintenance, no time is named. When the same save changes
+  the restart times that count for a server, the text says only ``at the next start``: the timer still holds the
+  old times until the save is applied;
 * the lines that the save would change in each file, with ``+`` and ``-`` before them. A long line wraps; the sign is
   a character, so the lines read without a colour too;
 * ``The same mod is also on:`` with a box per server that has that mod. A ticked box takes the same change along, and
@@ -671,8 +675,10 @@ After a save
 
 When the saved list is not the one that the servers run, the page says ``The new list counts from
 the next start``. It offers **Restart…** with the dialog of the restarts, or **Start** when the server
-is down. What the instance bar does not offer is not offered here either. A save for more than one
-server names the others, each a link to their settings.
+is down. The text also names the time of that start. A restart that counts down takes the list at its
+own time, before the timer fires. While a stop runs, or while the server is in maintenance, the text
+names no time. What the instance bar does not offer is not offered here either. A save for more than
+one server names the others, each a link to their settings.
 
 A save that changes only the times says nothing about the next start. It writes the units of the
 servers too, so a new schedule counts at once. ``updates.check_interval`` and

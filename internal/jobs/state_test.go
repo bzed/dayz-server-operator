@@ -72,6 +72,37 @@ func TestSame(t *testing.T) {
 	assert.True(t, State{}.Same(State{}))
 }
 
+// TestNextStart requires the restart that counts down to name the next start, and no start to name a time
+// while a stop runs or the server is in maintenance.
+func TestNextStart(t *testing.T) {
+	down := time.Date(2026, 12, 24, 15, 0, 0, 0, time.UTC)
+	evening := time.Date(2026, 12, 24, 18, 0, 0, 0, time.UTC)
+	at := func(kind Kind, phase Phase) *Record {
+		return &Record{Request: Request{Kind: kind}, Phase: phase, DownAt: down}
+	}
+	cases := []struct {
+		name string
+		s    State
+		want time.Time
+	}{
+		{"a restart counts down", State{Job: at(KindRestart, PhaseAnnouncing), Next: &evening}, down},
+		{"the countdown is locked in", State{Job: at(KindRestart, PhaseLocked), Next: &evening}, down},
+		{"it has begun to stop", State{Job: at(KindRestart, PhaseStopping), Next: &evening}, time.Time{}},
+		{"it starts the server now", State{Job: at(KindRestart, PhaseStarting), Next: &evening}, time.Time{}},
+		{"a stop runs", State{Job: at(KindStop, PhaseAnnouncing), Next: &evening}, time.Time{}},
+		{"the server is in maintenance", State{Maintenance: &Mark{}, Next: &evening}, time.Time{}},
+		{"the schedule", State{Next: &evening}, evening},
+		{"no timer", State{}, time.Time{}},
+		{"the last restart failed", State{Job: at(KindRestart, PhaseFailed), Next: &evening}, evening},
+		{"the check runs, the countdown has no time yet", State{Job: &Record{Request: Request{Kind: KindRestart}, Phase: PhaseChecking}, Next: &evening}, time.Time{}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			assert.True(t, c.s.NextStart().Equal(c.want), "next start %v, want %v", c.s.NextStart(), c.want)
+		})
+	}
+}
+
 func TestStateFiles(t *testing.T) {
 	s := Store{Dir: t.TempDir()}
 	require.NoError(t, s.Save(Record{Request: Request{Instance: "x"}}))

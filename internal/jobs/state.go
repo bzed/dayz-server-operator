@@ -42,6 +42,26 @@ type State struct {
 // AnAdmin stands for a name that the reader may not see.
 const AnAdmin = "an admin"
 
+// NextStart is when the server starts next, which is when a configuration that is saved now counts. While a
+// restart counts down, that is the time it goes down and starts again. The zero time means that no start has a
+// time to name: a job that stops the server, a job that has begun to stop it or to start it, or a server in
+// maintenance.
+func (s State) NextStart() time.Time {
+	if j := s.Job; j != nil && !j.Final() {
+		if j.Kind == KindStop {
+			return time.Time{} // it ends in maintenance
+		}
+		if !j.CountingDown() || j.DownAt.IsZero() {
+			return time.Time{} // it stops the server, or starts it, now
+		}
+		return j.DownAt
+	}
+	if s.Maintenance != nil || s.Next == nil {
+		return time.Time{}
+	}
+	return *s.Next
+}
+
 // Shown is the record without the bookkeeping of the job, which clients have no use for.
 func (r Record) Shown() Record {
 	return Record{

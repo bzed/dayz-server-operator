@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/bzed/dayz-server-operator/internal/admin"
 	"github.com/bzed/dayz-server-operator/internal/apiclient"
 )
 
@@ -117,6 +118,14 @@ func TestVendorFileEmbedded(t *testing.T) {
 
 	_, err = VendorFile("", "fork-awesome/css/nonexistent.css")
 	assert.Error(t, err, "a file the tree does not have")
+}
+
+// TestTheWatchRuleIconsAreInTheStylesheet requires every icon of the built-in map rules to be one the
+// built-in Fork Awesome draws: a rule with an icon that the map cannot show is a rule without an icon.
+func TestTheWatchRuleIconsAreInTheStylesheet(t *testing.T) {
+	css, err := VendorFile("", "fork-awesome/css/fork-awesome.css")
+	require.NoError(t, err)
+	assert.Empty(t, admin.UnknownIcons(admin.VanillaEventWatch(), admin.IconNames(css)))
 }
 
 func TestVendorFileOverride(t *testing.T) {

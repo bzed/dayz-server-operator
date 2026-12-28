@@ -104,6 +104,24 @@ func TestSet(t *testing.T) {
 		value:   `"notify"`,
 		want:    "updates:\n  policy: notify  # set by hand\n",
 	}, {
+		name:    "a new key goes below a text that the file wraps",
+		in:      "updates:\n  restart_announce:\n    text: Server restarts\n      now\n#  policy: auto\n",
+		setting: "updates.policy",
+		value:   `"notify"`,
+		want:    "updates:\n  restart_announce:\n    text: Server restarts\n      now\n  policy: notify\n#  policy: auto\n",
+	}, {
+		name:    "a new key goes below a text block, whose # is no comment",
+		in:      "updates:\n  restart_announce:\n    text: >\n      Server restarts\n\n      # now\n\nname: a\n",
+		setting: "updates.policy",
+		value:   `"notify"`,
+		want:    "updates:\n  restart_announce:\n    text: >\n      Server restarts\n\n      # now\n  policy: notify\n\nname: a\n",
+	}, {
+		name:    "a new key goes below a quoted text that the file wraps",
+		in:      "updates:\n  restart_announce:\n    text: \"Server restarts\n      now\"  # note\n",
+		setting: "updates.policy",
+		value:   `"notify"`,
+		want:    "updates:\n  restart_announce:\n    text: \"Server restarts\n      now\"  # note\n  policy: notify\n",
+	}, {
 		name:    "replace a text that holds a quote",
 		in:      "updates:\n  restart_announce:\n    text: \"Restart\"  # keep\n",
 		setting: "updates.restart_announce.text",
