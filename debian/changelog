@@ -1,3 +1,23 @@
+dayz-server-operator (0.15.0-1) trixie; urgency=medium
+
+  * Web: the map shows the airdrops of Deer Isle and DayZ Expansion, in
+    the new layers "Airdrop planes", "Airdrop targets" and "Airdrop
+    crates". Only operators and above see them. Note for the upgrade: if
+    a watch rule of the site shows these classes under another layer
+    name, the objects move to the new layers. A rule of the site with the
+    same layer name replaces the shipped one.
+  * dzo-admin 0.13.0: a vehicle repair (parts, all) fills the batteries.
+    A spawned vehicle lives at least one day, so the economy does not
+    delete it while players are online. The planned drop place of an
+    Expansion airdrop is on the map. The servers need a restart to load
+    the new mod.
+  * Web: the review of a save names the time of the start that takes the
+    change, also while a restart counts down.
+  * Fix: the web can save a new setting below a text that the file wraps
+    over more than one line.
+
+ -- Bernd Zeimetz <bernd@bzed.de>  Mon, 28 Dec 2026 01:36:49 +0100
+
 dayz-server-operator (0.14.0-1) trixie; urgency=medium
 
   * Web: a Settings tab on every server. Add a mod from the workshop or
