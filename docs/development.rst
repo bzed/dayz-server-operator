@@ -295,7 +295,18 @@ it checks the players state, the messages in the three styles, and teleport (and
 a vehicle). Further checks cover ``spawn_item`` into the inventory, the hands and the
 ground. They also cover an unknown class, a class watch rule on an item,
 the crew of a car, and the refusal to delete a vehicle with a player inside. Flip and move must
-leave a motorbike, a truck and a boat upright and on the ground (a boat on the water). It also follows the event
+leave a motorbike, a truck and a boat upright and on the ground (a boat on the water). The placement checks
+measure a vehicle where it stands, at the position the API reports for it (a vehicle that a move or a flip sets
+down on a hillside settles a few metres downhill while nothing holds it, a light bicycle with its kickstand down
+rolls): the probe reports the height of its origin above the highest surface at its
+position (``top=``, so that ``y - top`` is right on a slope too), its tilt and, for a motorbike, whether it lies
+fallen (``fallen``) and how far its kickstand is down (``kickstand``). A vehicle moved to a flat open field or
+to a hillside that the probe finds (no coordinate is hardcoded) must stand there with its origin between
+-0.15 and 0.35 m (flat ground) or -0.25 and 0.50 m (hillside) above that surface, and with a tilt below
+20 degrees, before and after a flip. The probe topples a motorbike (``Motorbike.FallOver``) and sinks a vehicle
+3 m below the ground with its physics off, the way a vehicle that fell through the world lies. A flip must
+stand a fallen bike up again (``fallen=0``) and bring a sunk vehicle back upright onto the surface, and the mod
+must report that vehicle as ``underground`` until the flip and not afterwards. It also follows the event
 feed (``dzo events -f --json``) for the whole run. It checks the feed for the client's join and
 leave, and for the kill of the player as a death. The probe has a marker file that makes the
 game events happen without a player. It checks for a rifle shot, a death without a killer,
@@ -362,7 +373,9 @@ that was not there before stands at the drop position, and the flare is gone. Th
 mission files are not in the Steam workshop cache, so the run loads it on the standard test mission, which is enough
 for an airdrop. A run with ``--deerisle`` leaves the checks of the event feed out: the victim classes of the probe
 are the survivors of that mod then, and their collision ends the server on a map that is not their own (a crash of
-the mod, not of dzo). ``--deerisle --expansion`` runs both airdrop checks in one run.
+the mod, not of dzo). ``--deerisle --expansion`` runs both airdrop checks in one run. The ATV of the mod
+(``jmc_atv_Red``) gets the placement checks as well, with the Deer Isle mod on the server: on flat ground, on a
+hillside and sunk.
 
 The airdrop checks of DayZ Expansion (``--expansion``) are the same for its own airdrop: a real plane of the mod
 flies to a place of the test with a container. The place that the plane plans to drop at is a marker of the
@@ -376,7 +389,11 @@ Expansion's own missions start on the same map cannot pass them.
 and ArmA Bikes (2971993210) on the server, without a client. The bicycle mods need Survivor
 Animations first. It checks that their bicycles are listed with the kind ``bicycle``. The bicycles
 are motorbikes to the game, so dzo-admin reports them as motorbikes. dzo gives them the kind by
-their class. It needs the three mods in the Steam workshop cache.
+their class. Their bikes get the placement checks too (``Old_Bike`` on flat ground, on a hillside,
+toppled and sunk, ``MMTArma`` on flat ground, on a hillside and sunk), because they are
+``MotorbikeScript`` vehicles like the vanilla motorbike. ``--bicycles`` cannot run together with
+``--deerisle``: both set ``-mod``, which takes one list, and one of the two mod sets would be
+dropped. It needs the three mods in the Steam workshop cache.
 
 The BattlEye event patterns of ``internal/battleye`` come from a real capture
 (see :doc:`faq`). To repeat it you need a client that runs BattlEye. The headless
