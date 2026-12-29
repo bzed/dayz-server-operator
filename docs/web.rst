@@ -1002,6 +1002,19 @@ Instance
    the panel shows no Key group and no Uncover, and the API refuses with ``the dzo-admin mod of this
    instance does not report vehicle keys; update it or load the Expansion module`` (see :doc:`api`).
 
+   A vehicle that is more than 0.5 metres below the ground surface is *under the map*: the players
+   cannot reach it. dzo shows such a vehicle in a warning above the vehicle table. The warning reads
+   ``N vehicles are under the map`` and lists each vehicle with its class, its kind, its crew and its
+   position. The position links to the map. **Flip upright** lifts the vehicle to the surface. The
+   button asks first, because it also lifts a vehicle that is parked in a bunker or a cave. Every role
+   sees the warning; the button needs the ``vehicle.repair`` permission. The vehicle stays in the
+   table, marked ``(under ground)``. A vehicle under a cover or in the Expansion garage is not in the
+   warning: where Expansion put it is where it belongs. dzo cannot tell a vehicle in a bunker or a
+   cave from a vehicle under the map, so the warning can name one. After a flip, the warning goes at
+   the next sync of the mod; the page refreshes the list every 15 seconds. This needs a ``dzo-admin``
+   that reports the ``underground`` field (0.13.1 or newer). An older mod reports no vehicle under the
+   map, so the warning never shows.
+
    **Clean up** sits above the vehicle list. People who can delete vehicles see the button; a viewer
    sees no button and the two routes answer ``403``. The button deletes the vehicles nobody has driven
    for a chosen time, in two steps. First, you choose the threshold: 2 weeks

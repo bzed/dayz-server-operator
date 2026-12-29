@@ -224,8 +224,10 @@ func playerMapLink(backend, instance, steamID, name string) string {
 // in its virtual garage (they are not in the world, so they are listed apart).
 type vehiclesView struct {
 	listView[admin.Vehicle]
-	Stored []admin.Vehicle
-	Keys   bool // the mod reports the Expansion locks and keys (feature vehicle_keys): a locked vehicle is marked
+	Stored      []admin.Vehicle
+	Underground []admin.Vehicle // the vehicles under the map, named in a warning above the table
+	Keys        bool            // the mod reports the Expansion locks and keys (feature vehicle_keys): a locked vehicle is marked
+	Can         can             // the warning offers Flip upright to those who may repair vehicles
 }
 
 func (s *Server) vehiclesFragment(w http.ResponseWriter, r *http.Request) {
@@ -233,7 +235,7 @@ func (s *Server) vehiclesFragment(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	v := vehiclesView{listView: listView[admin.Vehicle]{Backend: b.Name, Instance: inst, Now: s.now()}}
+	v := vehiclesView{listView: listView[admin.Vehicle]{Backend: b.Name, Instance: inst, Now: s.now()}, Can: canOn(r, inst)}
 	if st, err := c.Status(r.Context(), inst); err == nil {
 		v.Keys = st.Hello.Has(admin.FeatureVehicleKeys)
 	}
@@ -244,8 +246,13 @@ func (s *Server) vehiclesFragment(w http.ResponseWriter, r *http.Request) {
 	for _, x := range all {
 		if x.Stored {
 			v.Stored = append(v.Stored, x)
-		} else {
-			v.Items = append(v.Items, x)
+			continue
+		}
+		v.Items = append(v.Items, x)
+		// A vehicle under the map is named in the warning above the table as well. A covered one is where
+		// Expansion put it, not under the map.
+		if x.Underground && !x.Covered {
+			v.Underground = append(v.Underground, x)
 		}
 	}
 	s.render(w, "vehicles", v)

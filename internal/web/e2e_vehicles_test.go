@@ -89,6 +89,39 @@ func TestE2EVehicleWithCrewCannotBeDeleted(t *testing.T) {
 	require.Contains(t, b.textOf(vehiclePanel+` strong.warn`), "1 player inside")
 }
 
+// A vehicle under the map is listed in the warning above the vehicle table. Its Flip upright button asks
+// first: only the accepted dialog sends the command, and the result shows on the page.
+func TestE2EUndergroundVehicleWarningFlips(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, api.RoleAdmin)
+	useRealAssets(t, e.assets)
+	e.hub.Sync(admin.SyncRequest{Proto: 1, Vehicles: []admin.Vehicle{
+		{ID: "1.2.3.4", Kind: "car", Type: "OffroadHatchback"},
+		{ID: "u1.2.3.4", Kind: "car", Type: "jmc_atv_Red", Underground: true, X: 3400, Z: 5600}}})
+	defer e.answerCommands(true, "done")()
+	b := newBrowser(t)
+
+	const btn = `#underground button[hx-post$="/vehicles/u1.2.3.4/flip"]`
+	b.run(t, chromedp.Navigate(e.url("/b/main/i/alpha")),
+		chromedp.Poll(`document.querySelector(`+jsString(btn)+`) !== null`, nil))
+	require.Contains(t, b.textOf("#underground"), "jmc_atv_Red", "the warning names the vehicle")
+
+	// Dismissing the confirmation lifts nothing.
+	b.dialogs <- false
+	b.clickUntil(t, btn, func() bool { return len(b.dialogs) == 0 })
+	require.Never(t, func() bool { return e.commandsOf(admin.KindVehicleFlip) > 0 }, 300*time.Millisecond, 20*time.Millisecond,
+		"dismissing the confirmation flips nothing")
+
+	b.dialogs <- true
+	b.clickUntil(t, btn, func() bool { return len(b.dialogs) == 0 })
+	require.Eventually(t, func() bool { return e.commandsOf(admin.KindVehicleFlip) == 1 }, 10*time.Second, 50*time.Millisecond)
+	cmds := e.commands()
+	require.Len(t, cmds, 1, "one command: %+v", cmds)
+	require.Equal(t, admin.KindVehicleFlip, cmds[0].Kind)
+	require.Equal(t, "u1.2.3.4", cmds[0].Vehicle)
+	require.Eventually(t, func() bool { return b.textOf("#flash") != "" }, 10*time.Second, 50*time.Millisecond, "the result shows on the page")
+}
+
 // armOpen reports whether the details element of the arm at sel is open.
 func (b *browser) armOpen(sel string) bool {
 	var open bool
