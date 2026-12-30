@@ -1013,7 +1013,8 @@ Instance
    cave from a vehicle under the map, so the warning can list a vehicle that is not under the map.
    After a flip, the warning can stay for a short time. This does not mean that the flip failed. The mod
    reports the vehicles every ``vehicles_s`` seconds (60 by default, see :doc:`admin-map`), not at
-   every sync. The page then refreshes the list within 15 seconds. This needs a ``dzo-admin``
+   every sync. The page then refreshes the list within 15 seconds, but not while the panel of a row is
+   open. This needs a ``dzo-admin``
    that reports the ``underground`` field (0.13.1 or newer). An older mod reports no vehicle under the
    map, so the warning never shows.
 
