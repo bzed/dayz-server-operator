@@ -103,6 +103,71 @@ func TestVehiclesFragmentWithoutStoredVehicles(t *testing.T) {
 	require.Contains(t, body, `/vehicles/1.2.3.4/panel`, "the live table keeps its panel button")
 }
 
+// A vehicle under the map is listed in a warning above the vehicle table, with its crew, a map link and a
+// confirmed Flip upright button. It stays in the table, marked. A covered or garage-stored vehicle is not
+// listed: where Expansion put it is where it belongs, not under the map.
+func TestVehiclesFragmentWarnsAboutUndergroundVehicles(t *testing.T) {
+	underground := []admin.Vehicle{
+		{ID: "n1.2.3.4", Kind: "car", Type: "OffroadHatchback", X: 100, Z: 200},
+		{ID: "u1.2.3.4", Kind: "car", Type: "jmc_atv_Red", Underground: true, Occupants: []string{"76561198000000001"}, X: 3400.4, Z: 5600.6},
+		{ID: "c1.2.3.4", Kind: "car", Type: "Sedan_02", Underground: true, Covered: true},
+		{ID: "g1.2.3.4", Type: "ExpansionOlga", Underground: true, Stored: true},
+	}
+
+	e := newEnv(t, api.RoleOperator)
+	e.hub.Sync(admin.SyncRequest{Proto: 1, Vehicles: underground})
+	_, body, _ := e.get("/b/main/i/alpha/vehicles")
+	warn := strings.Index(body, "vehicle is under the map")
+	require.Greater(t, warn, -1, "no warning block: %s", body)
+	require.Less(t, warn, strings.Index(body, `<th data-sort="text">Class</th>`), "the warning comes before the table: %s", body)
+	require.Contains(t, body, `<strong class="warn"><i class="fa fa-exclamation-triangle" aria-hidden="true"></i>1 vehicle is under the map</strong>`, body)
+	require.Contains(t, body, "Vehicles in an underground bunker or cave are also listed here.", "the caveat: %s", body)
+	// Only the vehicle in the world is listed, with its crew and a map link on its position.
+	require.Equal(t, 1, strings.Count(body, "(1 inside)"), "the list names the crew: %s", body)
+	require.Contains(t, body, "map?label=jmc_atv_Red", "the position opens the map: %s", body)
+	require.Contains(t, body, ">3400 / 5601</a>", "the link shows whole metres: %s", body)
+	// It offers Flip upright, with the confirmation that says what the lift does in a bunker or cave.
+	require.Contains(t, body, `hx-post="/b/main/i/alpha/vehicles/u1.2.3.4/flip"`, "no Flip upright: %s", body)
+	require.Contains(t, body, `hx-target="#flash"`, "the result flashes on the page, not in a row panel: %s", body)
+	require.Contains(t, body, `hx-confirm="Lift this jmc_atv_Red to the surface? If it is parked in a bunker or cave, it will be moved above ground."`, body)
+	// A covered vehicle and a garage-stored one are not under the map: the warning leaves them out.
+	end := strings.Index(body[warn:], "</ul>")
+	require.Positive(t, end, "the list of the warning is not closed: %s", body)
+	warning := body[warn : warn+end]
+	require.NotContains(t, warning, "Sedan_02", "a covered vehicle is not under the map: %s", warning)
+	require.NotContains(t, warning, "ExpansionOlga", "a garage-stored vehicle is not under the map: %s", warning)
+	// The list items are no rows: #vehicle-<id> still lands on the row of the table, which stays, marked.
+	require.Equal(t, 1, strings.Count(body, `id="vehicle-u1.2.3.4"`), "one row per vehicle: %s", body)
+	require.Contains(t, body, `<em class="warn">(under ground)</em>`, "the row of the vehicle is marked: %s", body)
+	require.Equal(t, 1, strings.Count(body, `<em class="warn">(under ground)</em>`), "only the vehicle under the map is marked: %s", body)
+
+	// A viewer sees the warning and the vehicle, but no Flip upright.
+	v := newEnv(t, api.RoleViewer)
+	v.hub.Sync(admin.SyncRequest{Proto: 1, Vehicles: underground})
+	_, body, _ = v.get("/b/main/i/alpha/vehicles")
+	require.Contains(t, body, "vehicle is under the map", "a viewer sees the warning: %s", body)
+	require.Contains(t, body, "jmc_atv_Red", body)
+	require.NotContains(t, body, "/flip", "a viewer cannot flip: %s", body)
+
+	// Nobody is under the map: no warning and no mark.
+	n := newEnv(t, api.RoleAdmin)
+	n.hub.Sync(admin.SyncRequest{Proto: 1, Vehicles: []admin.Vehicle{{ID: "n1.2.3.4", Kind: "car", Type: "OffroadHatchback"}}})
+	_, body, _ = n.get("/b/main/i/alpha/vehicles")
+	require.NotContains(t, body, "under the map", "no warning without an underground vehicle: %s", body)
+	require.NotContains(t, body, "(under ground)", "no mark without an underground vehicle: %s", body)
+}
+
+// Two vehicles under the map read in the plural.
+func TestVehiclesFragmentCountsTheUndergroundVehicles(t *testing.T) {
+	e := newEnv(t, api.RoleAdmin)
+	e.hub.Sync(admin.SyncRequest{Proto: 1, Vehicles: []admin.Vehicle{
+		{ID: "u1", Kind: "car", Type: "Sedan_02", Underground: true},
+		{ID: "u2", Kind: "motorbike", Type: "Motorbike_01_Red", Underground: true},
+	}})
+	_, body, _ := e.get("/b/main/i/alpha/vehicles")
+	require.Contains(t, body, "2 vehicles are under the map", body)
+}
+
 func TestVehiclesPanelOffersTheGarageActionsForAStoredVehicle(t *testing.T) {
 	e := newEnv(t, api.RoleAdmin)
 	e.hub.Sync(admin.SyncRequest{Proto: 1, Vehicles: []admin.Vehicle{

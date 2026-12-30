@@ -116,6 +116,7 @@ type Vehicle struct {
 	Ruined      Flag     `json:"ruined"`
 	Engine      Flag     `json:"engine"`
 	Occupants   []string `json:"occupants"`
+	Underground Flag     `json:"underground,omitempty"`  // the mod found the vehicle more than 0.5 m below the ground surface; an older mod sends none
 	Owner       string   `json:"owner,omitempty"`        // DayZ Expansion: the name on the key chain
 	Covered     Flag     `json:"covered,omitempty"`      // DayZ Expansion: stored under a cover; only class and place are known
 	Locked      Flag     `json:"locked,omitempty"`       // DayZ Expansion (feature vehicle_keys): the vehicle is locked

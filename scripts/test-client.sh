@@ -25,7 +25,12 @@
 # --expansion runs both airdrop checks in one run.
 # --bicycles loads the Survivor Animations, DayZBicycle and ArmA Bikes workshop mods on the server, without
 # a client, and checks that their bicycles are listed with kind bicycle (it also runs the checks of
-# --no-client, so the vanilla motorbike stays one).
+# --no-client, so the vanilla motorbike stays one). Their bikes get the vehicle placement checks too: on flat
+# ground, on a slope, toppled and sunk. --bicycles cannot be combined with --deerisle (both set -mod).
+# The vehicle placement checks (every run, and every kind of wheeled vehicle a run loads): a vehicle moved to a
+# spot the probe found must stand there with its origin (probe y) near the surface (probe top, the highest one),
+# before and after a flip; a vehicle the probe sinks 3 m below the ground must come back out of it upright with
+# a flip, and one the probe topples must come back up (fallen=0, upright) with a flip.
 # --bans runs the server with BattlEye and captures how its bans.txt behaves (ban spike V1).
 # --expansion runs the server and the client with DayZ Expansion (CF, Dabs Framework, Expansion Licensed and Bundle
 # from the Steam workshop) and checks the Expansion notification types of dzo-admin, with a screenshot of each in
@@ -73,9 +78,10 @@ if [ "$restart" = 1 ] && { [ "$noclient" = 1 ] || [ "$bans" = 1 ] || [ "$expansi
 	exit 2
 fi
 # --bicycles loads its own -mod list: with --expansion the Expansion mods would be dropped, --bans leaves
-# before its checks, and --bike-view links a client probe that no client loads (no client starts).
-if [ "$bicycles" = 1 ] && { [ "$bans" = 1 ] || [ "$expansion" = 1 ] || [ "$bikeview" = 1 ]; }; then
-	echo "--bicycles cannot run with --bans, --expansion or --bike-view" >&2
+# before its checks, --bike-view links a client probe that no client loads (no client starts), and --deerisle
+# would lose the Deer Isle mods the same way. -mod takes one list, so the two cannot share a run.
+if [ "$bicycles" = 1 ] && { [ "$bans" = 1 ] || [ "$expansion" = 1 ] || [ "$bikeview" = 1 ] || [ "$deerisle" = 1 ]; }; then
+	echo "--bicycles cannot run with --bans, --expansion, --bike-view or --deerisle" >&2
 	exit 2
 fi
 [ -x "$dev/dayz-client-headless.sh" ] || { echo "dayz-dev scripts not found in $dev (DAYZ_DEV_SCRIPTS)" >&2; exit 2; }
@@ -409,7 +415,7 @@ affiliation_leave_check() {
 # near the motorbike checks, and the vehicle list must show it with kind bicycle. The DayZBicycle mod reports its
 # bikes as motorbikes (ArmA Bikes extends them); dzo gives them the kind by their class.
 bicycle_tests() {
-	local n=0 c s x
+	local n=0 c s x bike bfx bfz bsx bsz
 	for c in Old_Bike Old_BikeArma MMTArma; do
 		s=0 x=$((7590 + n * 10))
 		"$work/dzo" vehicle spawn t1 "$c" --x "$x" --z 7550 --config "$work/config.yaml" --token-file "$work/api.token" | grep -q ok || s=1
@@ -417,10 +423,65 @@ bicycle_tests() {
 		verdict "bicycle: $c listed with kind bicycle" $s
 		n=$((n + 1))
 	done
+	# They are MotorbikeScript vehicles like the vanilla motorbike, so they get the placement checks too; a bike
+	# that lies on its side is what a flip has to stand up again (check_toppled_bike_flip).
+	read -r bfx bfz <<<"$(flatspot)"
+	read -r bsx bsz <<<"$(slopespot)"
+	s=0
+	[ -n "$bfx" ] && [ -n "$bsx" ] || s=1
+	verdict "bicycle: the probe found a flat field and a slope ($bfx $bfz, $bsx $bsz)" $s
+	[ "$s" = 0 ] || return 0
+	bike=$(vid Old_Bike 7590 7550)
+	s=0
+	[ -n "$bike" ] || s=1
+	verdict "bicycle: Old_Bike found for the placement checks (id $bike)" $s
+	if [ -n "$bike" ]; then
+		check_vehicle_placement "bicycle (Old_Bike) on flat ground" Old_Bike "$bike" "$((bfx + 20))" "$bfz"
+		check_toppled_bike_flip "bicycle (Old_Bike) toppled" Old_Bike "$bike" "$((bfx + 20))" "$bfz"
+		check_underground_flip "bicycle (Old_Bike) sunk" Old_Bike "$bike" "$((bfx + 20))" "$bfz"
+		check_vehicle_placement "bicycle (Old_Bike) on a slope" Old_Bike "$bike" "$bsx" "$bsz" 1
+	fi
+	bike=$(vid MMTArma 7610 7550)
+	s=0
+	[ -n "$bike" ] || s=1
+	verdict "bicycle: MMTArma found for the placement checks (id $bike)" $s
+	if [ -n "$bike" ]; then
+		check_vehicle_placement "bicycle (MMTArma) on flat ground" MMTArma "$bike" "$((bfx + 40))" "$bfz"
+		check_underground_flip "bicycle (MMTArma) sunk" MMTArma "$bike" "$((bfx + 40))" "$bfz"
+		check_vehicle_placement "bicycle (MMTArma) on a slope" MMTArma "$bike" "$bsx" "$bsz" 1
+	fi
+}
+
+# deerisle_atv_tests: --deerisle, in server_tests after the vehicle checks of the vanilla classes. The JMC ATV of
+# the mod (jmc_atv_Red) is a CarScript, and the class exists only with the mod loaded. Spawned on the flat field the
+# probe finds, it has to stand on the ground there, on a hillside and after a flip, and a flip has to bring it back
+# out of the ground. It gets no topple check: FallOver is a Motorbike method, and the ATV has four wheels.
+deerisle_atv_tests() {
+	local atv s fx fz sx sz
+	read -r fx fz <<<"$(flatspot)"
+	read -r sx sz <<<"$(slopespot)"
+	s=0
+	[ -n "$fx" ] && [ -n "$sx" ] || s=1
+	verdict "deerisle: the probe found a flat field and a slope ($fx $fz, $sx $sz)" $s
+	[ "$s" = 0 ] || return 0
+	s=0
+	"$work/dzo" vehicle spawn t1 jmc_atv_Red --x "$((fx + 60))" --z "$fz" --config "$work/config.yaml" --token-file "$work/api.token" | grep -q ok || s=1
+	atv=$(vid jmc_atv_Red "$((fx + 60))" "$fz")
+	[ -n "$atv" ] || s=1
+	verdict "deerisle: jmc_atv_Red spawned at the flat field (id $atv)" $s
+	[ -n "$atv" ] || return 0
+	check_vehicle_placement "deerisle ATV on flat ground" jmc_atv_Red "$atv" "$((fx + 80))" "$fz"
+	check_underground_flip "deerisle ATV sunk" jmc_atv_Red "$atv" "$((fx + 80))" "$fz"
+	check_vehicle_placement "deerisle ATV on a slope" jmc_atv_Red "$atv" "$sx" "$sz" 1
+	"$work/dzo" vehicle delete t1 "$atv" --config "$work/config.yaml" --token-file "$work/api.token" >/dev/null || true
 }
 
 # vjson prints the vehicle list of the API (the height a boat is reported at is its y).
 vjson() { curl -s -H "Authorization: Bearer $(cat "$work/api.token")" "http://127.0.0.1:$api/api/v1/instances/t1/vehicles"; }
+# vpos <id>: the x and z the vehicle is at now ("x z"), or nothing when it is gone. A vehicle that is set down on a
+# slope by a move or a flip settles a few metres downhill while nothing holds it (a light bicycle with its kickstand
+# down rolls), so the placement checks ask where it is instead of looking for it at the target it was sent to.
+vpos() { vjson | jq -r --arg id "$1" '.[] | select(.id == $id) | "\(.x) \(.z)"' | head -1; }
 # vlife <type> <x> <z>: the "max" lifetime of the vehicle of that type within 5 m, as the probe reports it
 # (DZO-PROBE vehicle <type> ... max=<seconds> ...), or nothing when the probe has no such line after 24 s.
 vlife() {
@@ -439,9 +500,11 @@ vlife() {
 	echo "$line"
 }
 
-# vprobe <type> <x> <z> [radius] prints "clearance tilt x z" of the vehicle of that type within radius m (default 5)
-# of x/z, as the probe reports it (DZO-PROBE vehicle <type> x= z= clearance= tilt=), or nothing when the probe has
-# no such line after 24 s.
+# vprobe <type> <x> <z> [radius] prints "clearance tilt x z boxy y ground top fallen" of the vehicle of that type
+# within radius m (default 5) of x/z, as the probe reports it (DZO-PROBE vehicle <type> x= z= clearance= tilt= boxy=
+# y= ground= top= fallen=), or nothing when the probe has no such line after 24 s. top is the highest surface at
+# x/z (the same as dzo-admin's TopY), so y - top is the height of the vehicle's origin above the ground on a slope
+# too; fallen is - for a vehicle that is not a motorbike.
 vprobe() {
 	local type=$1 x=$2 z=$3 r=${4:-5} line n
 	n=$(wc -l <"$script") # only the lines after this one count: an older line is stale
@@ -456,7 +519,151 @@ vprobe() {
 		touch "$tree/profiles/dzo_probe/vehicles"
 	done
 	[ -n "$line" ] || return 0
-	sed -E 's/.* x=([^ ]+) z=([^ ]+) clearance=([^ ]+) tilt=([^ ]+).*/\3 \4 \1 \2/' <<<"$line"
+	# The fields by their names: the log puts a timestamp in front of the line, and a field never comes twice.
+	awk '{
+		for (i = 1; i <= NF; i++) { k = $i; sub(/=.*/, "", k); v = $i; sub(/^[^=]*=/, "", v); f[k] = v }
+		print f["clearance"], f["tilt"], f["x"], f["z"], f["boxy"], f["y"], f["ground"], f["top"], f["fallen"]
+	}' <<<"$line"
+}
+# vdetails <vprobe words>: the probe's numbers as text, for a verdict: the height of the vehicle's origin above the
+# surface (y - top) and what it was measured from, so that a red check shows why.
+vdetails() {
+	awk -v v="$1" 'BEGIN{
+		if (split(v, a, " ") < 9 || a[6] == "" || a[8] == "") { print "no probe line"; exit }
+		printf "y=%s top=%s y-top=%.2f tilt=%s boxy=%s ground=%s fallen=%s", a[6], a[8], a[6] - a[8], a[2], a[5], a[7], a[9]
+	}'
+}
+# vplace <lo> <hi> <vprobe words>: true when the probe measured the vehicle, its origin (y) is lo..hi m above the
+# surface (top) and it is upright (tilt below 20 degrees).
+vplace() {
+	awk -v v="$3" -v lo="$1" -v hi="$2" 'BEGIN{
+		if (split(v, a, " ") < 9 || a[2] == "" || a[6] == "" || a[8] == "") exit 1
+		d = a[6] - a[8]
+		exit !(d >= lo && d <= hi && a[2] + 0 < 20)
+	}'
+}
+# spot <word>: the place of the last "DZO-PROBE <word> <x> <z>" line of the script log, as "x z" ("" when there is
+# none). It reads the two words after the name, so the timestamp in front of the line does not matter.
+spot() { awk -v w="$1" '{ for (i = 2; i < NF; i++) if ($(i - 1) == "DZO-PROBE" && $i == w) { printf "%d %d\n", $(i + 1), $(i + 2); exit } }'; }
+# flatspot: "x z" of the flat open field the probe finds ("flat": the ground within 0.4 m over 250 x 60 m, no water
+# or road), or "" when it found none. The answer is remembered, so that several checks share one search.
+flatspot() {
+	[ -n "${flat:-}" ] && { echo "$flat"; return 0; }
+	touch "$tree/profiles/dzo_probe/flat"
+	waitfor 60 "grep -q 'DZO-PROBE flat [0-9]' '$script'" || true
+	flat=$(grep 'DZO-PROBE flat [0-9]' "$script" | tail -1 | spot flat || true)
+	echo "$flat"
+}
+# slopespot: "x z" of a hillside the probe finds ("slope": the ground 1.5 to 3 m higher 20 m east of it, no water or
+# road), or "" when it found none. Remembered like flatspot.
+slopespot() {
+	[ -n "${slope:-}" ] && { echo "$slope"; return 0; }
+	touch "$tree/profiles/dzo_probe/slope"
+	waitfor 60 "grep -q 'DZO-PROBE slope [0-9]' '$script'" || true
+	slope=$(grep 'DZO-PROBE slope [0-9]' "$script" | tail -1 | spot slope || true)
+	echo "$slope"
+}
+# vsettle <type> <x> <z>: the tuple of vprobe, taken again for up to 30 s until the vehicle stands upright (tilt below
+# 20 degrees); the last reading is returned, so a vehicle that stays on its side still fails the check. A vehicle that
+# a move or a flip sets down on a slope can tip over while it settles and right itself a few seconds later.
+vsettle() {
+	local type=$1 x=$2 z=$3 vp last t
+	for _ in $(seq 6); do
+		vp=$(vprobe "$type" "$x" "$z")
+		[ -n "$vp" ] || continue
+		last=$vp
+		t=$(awk '{print $2}' <<<"$vp")
+		awk -v t="$t" 'BEGIN{exit !(t < 20)}' && break
+	done
+	echo "$last"
+}
+
+# check_vehicle_placement <label> <type> <id> <to_x> <to_z> [slope]: a move puts the vehicle on the ground at the
+# target and a flip keeps it there: the origin of the vehicle (y - top) stays within -0.15..0.35 m of the surface on
+# flat ground and within -0.25..0.50 m on a slope, and the tilt stays below 20 degrees (the slope is where a vehicle
+# on its wheels reaches below the surface, the flat ground is where a wrong resting height shows).
+check_vehicle_placement() {
+	local label=$1 type=$2 id=$3 tx=$4 tz=$5 lo=-0.15 hi=0.35 vp s px pz
+	[ "${6:-0}" = 1 ] && { lo=-0.25; hi=0.50; }
+	s=0
+	"$work/dzo" vehicle move t1 "$id" --x "$tx" --z "$tz" --config "$work/config.yaml" --token-file "$work/api.token" | grep -q ok || s=1
+	verdict "$label: move to $tx $tz" $s
+	[ "$s" = 0 ] || return 0
+	sleep 10
+	read -r px pz <<<"$(vpos "$id")" # a vehicle set down on a slope settles a little downhill
+	vp=$(vsettle "$type" "${px:-$tx}" "${pz:-$tz}")
+	s=0
+	vplace "$lo" "$hi" "$vp" || s=1
+	verdict "$label: stands on the ground ($(vdetails "$vp"))" $s
+	s=0
+	"$work/dzo" vehicle flip t1 "$id" --config "$work/config.yaml" --token-file "$work/api.token" >/dev/null || s=1
+	verdict "$label: flip" $s
+	sleep 10
+	read -r px pz <<<"$(vpos "$id")"
+	vp=$(vsettle "$type" "${px:-$tx}" "${pz:-$tz}")
+	s=0
+	vplace "$lo" "$hi" "$vp" || s=1
+	verdict "$label: stands on the ground after the flip ($(vdetails "$vp"))" $s
+}
+# check_underground_flip <label> <type> <id> <x> <z>: the probe sinks the vehicle at x/z 3 m below the ground with
+# its physics off (the "sink_vehicle" trigger), which dzo-admin must report as underground, and a flip must bring it
+# back upright and on the ground at the surface, without the underground flag.
+check_underground_flip() {
+	local label=$1 type=$2 id=$3 x=$4 z=$5 vp s n sunk
+	n=$(wc -l <"$script") # only what the trigger prints from now on counts
+	echo "$type $x $z" >"$tree/profiles/dzo_probe/sink_vehicle"
+	s=0
+	waitfor 60 "tail -n +$((n + 1)) '$script' | grep -q 'DZO-PROBE sink $type '" || s=1
+	sunk=$(tail -n +$((n + 1)) "$script" | grep -o "DZO-PROBE sink $type .*" | tail -1 || true)
+	[ -n "$sunk" ] || echo "no line for the sink of $type: $(tail -n +$((n + 1)) "$script" | grep 'DZO-PROBE sink' || true)" >&2
+	verdict "$label: sunk below the ground ($sunk)" $s
+	sleep 5
+	vp=$(vprobe "$type" "$x" "$z" 8) # a patch of ground wide enough for a vehicle the sink moved a little
+	s=0
+	awk -v v="$vp" 'BEGIN{ if (split(v, a, " ") < 9 || a[6] == "" || a[7] == "") exit 1; exit !(a[6] < a[7] - 2.0) }' || s=1
+	verdict "$label: 2 m or more below the terrain ($(vdetails "$vp"))" $s
+	# An older dzo-admin does not report the flag at all: jq's // false keeps that from passing for a warning.
+	s=0
+	waitfor 60 "curl -s -H 'Authorization: Bearer $(cat "$work/api.token")' http://127.0.0.1:$api/api/v1/instances/t1/vehicles | jq -e --arg id '$id' '.[] | select(.id == \$id) | (.underground // false) == true' >/dev/null" || s=1
+	verdict "$label: listed as underground" $s
+	s=0
+	"$work/dzo" vehicle flip t1 "$id" --config "$work/config.yaml" --token-file "$work/api.token" >/dev/null || s=1
+	verdict "$label: flip" $s
+	sleep 10
+	vp=$(vprobe "$type" "$x" "$z" 8)
+	s=0
+	vplace -0.15 0.35 "$vp" || s=1
+	verdict "$label: upright on the ground after the flip ($(vdetails "$vp"))" $s
+	s=0
+	waitfor 60 "curl -s -H 'Authorization: Bearer $(cat "$work/api.token")' http://127.0.0.1:$api/api/v1/instances/t1/vehicles | jq -e --arg id '$id' '.[] | select(.id == \$id) | (.underground // false) == false' >/dev/null" || s=1
+	verdict "$label: not underground after the flip" $s
+}
+# check_toppled_bike_flip <label> <type> <id> <x> <z>: the probe throws the motorbike at x/z over (the
+# "topple_vehicle" trigger, that is Motorbike.FallOver), the probe must report it fallen, and a flip must stand it up
+# again: not fallen, upright, and on the ground.
+check_toppled_bike_flip() {
+	local label=$1 type=$2 id=$3 x=$4 z=$5 vp s n line
+	n=$(wc -l <"$script")
+	echo "$type $x $z" >"$tree/profiles/dzo_probe/topple_vehicle"
+	s=0
+	waitfor 60 "tail -n +$((n + 1)) '$script' | grep -q 'DZO-PROBE topple $type '" || s=1
+	line=$(tail -n +$((n + 1)) "$script" | grep -o "DZO-PROBE topple $type .*" | tail -1 || true)
+	[ -n "$line" ] || echo "no line for the topple of $type: $(tail -n +$((n + 1)) "$script" | grep 'DZO-PROBE topple' || true)" >&2
+	verdict "$label: toppled ($line)" $s
+	s=0
+	waitfor 60 "tail -n +$((n + 1)) '$script' | grep -qE 'DZO-PROBE (topple|vehicle) $type .*fallen=1'" || s=1
+	verdict "$label: fallen before the flip (fallen=1)" $s
+	s=0
+	"$work/dzo" vehicle flip t1 "$id" --config "$work/config.yaml" --token-file "$work/api.token" >/dev/null || s=1
+	verdict "$label: flip" $s
+	sleep 10
+	vp=$(vprobe "$type" "$x" "$z" 8) # a toppled bike does not lie exactly where it stood
+	s=0
+	awk -v v="$vp" 'BEGIN{ split(v, a, " "); exit !(a[9] == "0") }' || s=1
+	verdict "$label: not fallen after the flip ($(vdetails "$vp"))" $s
+	s=0
+	vplace -0.15 0.35 "$vp" || s=1
+	verdict "$label: upright on the ground after the flip ($(vdetails "$vp"))" $s
 }
 # Flip and move put a vehicle on the ground, upright and at rest (a tilt below 20 degrees: the test spots are flat,
 # the checks do not compare with the terrain normal). The probe measures the vehicle (vprobe: clearance and tilt).
@@ -789,6 +996,38 @@ y=$(bikeat "$bike" .y)
 awk -v y="$y" 'BEGIN{exit !(y != "" && y > 304 && y < 306)}' || s=1
 verdict "motorbike: moved on top of the object at the point (y $y, its top 305.06)" $s
 "$work/dzo" vehicle delete t1 "$bike" --config "$work/config.yaml" --token-file "$work/api.token" >/dev/null || true
+
+# The placement checks of a wheeled vehicle, on the flat open field and on the hillside the probe finds (no spot is
+# hardcoded): a move has to leave the vehicle on the ground there, and a flip has to keep it there, a toppled one has
+# to stand up again and a sunk one has to come back out of the ground (check_vehicle_placement and the two after it).
+# Motorbike_01_Red: dzo raises the lifetime of a spawned vehicle to a day of game time, so the economy does not take
+# it while the checks run.
+read -r pfx pfz <<<"$(flatspot)"
+s=0
+[ -n "$pfx" ] || s=1
+verdict "vanilla motorbike: the probe found a flat field ($pfx $pfz)" $s
+read -r psx psz <<<"$(slopespot)"
+s=0
+[ -n "$psx" ] || s=1
+verdict "vanilla motorbike: the probe found a slope ($psx $psz)" $s
+if [ -n "$pfx" ] && [ -n "$psx" ]; then
+	s=0
+	"$work/dzo" vehicle spawn t1 Motorbike_01_Red --x "$((pfx + 40))" --z "$pfz" --config "$work/config.yaml" --token-file "$work/api.token" | grep -q ok || s=1
+	pbike=$(vid Motorbike_01_Red "$((pfx + 40))" "$pfz")
+	[ -n "$pbike" ] || s=1
+	verdict "vanilla motorbike: spawned at the flat field (id $pbike)" $s
+	if [ -n "$pbike" ]; then
+		# Each check leaves the bike where it was put, so the topple and the sink work on the place of the check
+		# before them.
+		check_vehicle_placement "vanilla motorbike on flat ground" Motorbike_01_Red "$pbike" "$((pfx + 20))" "$pfz"
+		check_toppled_bike_flip "vanilla motorbike toppled" Motorbike_01_Red "$pbike" "$((pfx + 20))" "$pfz"
+		check_underground_flip "vanilla motorbike sunk" Motorbike_01_Red "$pbike" "$((pfx + 20))" "$pfz"
+		check_vehicle_placement "vanilla motorbike on a slope" Motorbike_01_Red "$pbike" "$psx" "$psz" 1
+		"$work/dzo" vehicle delete t1 "$pbike" --config "$work/config.yaml" --token-file "$work/api.token" >/dev/null || true
+	fi
+fi
+# The ATV of the Deer Isle mod, only when that mod is on the server (its class does not exist otherwise).
+[ "$deerisle" = 1 ] && deerisle_atv_tests
 
 # A vehicle that dzo spawns lives at least a day of game time, so that the economy does not take it while players are
 # online; a class whose types.xml lifetime is longer keeps that lifetime, because only a shorter one is raised.

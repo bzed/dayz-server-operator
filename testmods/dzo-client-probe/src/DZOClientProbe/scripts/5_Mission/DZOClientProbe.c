@@ -23,6 +23,12 @@
 // airdrop of Expansion ("DZO-PROBE airdrop expansion at <x> <z> ...", the place that its plane has), at a speed that
 // spares the ten minutes of a flight. The airdrop of Deer Isle has its own probe,
 // testmods/dzo-deerisle-probe.
+// For the vehicle placement checks, the "vehicles" line carries top= (the highest surface at x/z, so that y - top is
+// the height of a vehicle's origin above it, on a slope as well as on flat ground) and fallen=/kickstand= of a
+// Motorbike. A file $profile:dzo_probe/sink_vehicle holding "<type> <x> <z>" sinks the vehicle of that type nearest
+// to x/z 3 m below the ground and switches its physics off, the way a vehicle that fell through the world lies
+// there, and a file $profile:dzo_probe/topple_vehicle does the same to a motorbike (Motorbike.FallOver). Both print
+// a DZO-PROBE line of their own.
 modded class MissionServer
 {
 	// How many component indices of an object the part lookup below reads. A component index is not
@@ -231,6 +237,24 @@ modded class MissionServer
 		{
 			DeleteFile("$profile:dzo_probe/flat");
 			DZOProbeFlat();
+		}
+		if (FileExist("$profile:dzo_probe/slope"))
+		{
+			DeleteFile("$profile:dzo_probe/slope");
+			DZOProbeSlope();
+		}
+		// These two carry a request in the file ("<type> <x> <z>"), so it is read before the file goes.
+		if (FileExist("$profile:dzo_probe/sink_vehicle"))
+		{
+			string sink = DZOProbeRequestLine("$profile:dzo_probe/sink_vehicle");
+			DeleteFile("$profile:dzo_probe/sink_vehicle");
+			DZOProbeSinkVehicle(sink);
+		}
+		if (FileExist("$profile:dzo_probe/topple_vehicle"))
+		{
+			string topple = DZOProbeRequestLine("$profile:dzo_probe/topple_vehicle");
+			DeleteFile("$profile:dzo_probe/topple_vehicle");
+			DZOProbeToppleVehicle(topple);
 		}
 		if (FileExist("$profile:dzo_probe/items"))
 		{
@@ -758,10 +782,14 @@ modded class MissionServer
 
 #endif
 
-	// DZO-PROBE vehicle <type> x=<x> z=<z> clearance=<m> tilt=<deg>: every Transport in the world. clearance is the
-	// lowest world y of the 8 corners of the collision box (so a tilted vehicle is measured right) minus the highest
-	// surface at x/z, the same as dzo-admin's TopY: max(SurfaceY + water depth when above 0, SurfaceRoadY). tilt is
-	// max(|pitch|, |roll|) of GetOrientation(). A vehicle without a collision box has clearance=nan.
+	// DZO-PROBE vehicle <type> x=<x> z=<z> clearance=<m> tilt=<deg> boxy=<m> y=<m> ground=<m> top=<m> fallen=<0|1>
+	// kickstand=<f> max=<s> rest=<s>: every Transport in the world. clearance is the lowest world y of the 8 corners
+	// of the collision box (so a tilted vehicle is measured right) minus top, the same as dzo-admin's TopY: the
+	// highest surface at x/z (the ground or the water, or a road or a rock on top of it). y - top is therefore the
+	// height of the vehicle's origin above that surface, which a placement check can compare on a slope too, while
+	// ground= is the terrain there. tilt is max(|pitch|, |roll|) of GetOrientation(). A vehicle without a collision
+	// box has clearance=nan. fallen and kickstand are for a Motorbike (a bicycle of the workshop mods is one), - for
+	// every other vehicle.
 	void DZOProbeVehicles()
 	{
 		foreach (Transport t : DZOProbeRegistry.s_All)
@@ -769,6 +797,12 @@ modded class MissionServer
 			if (!t)
 				continue;
 			vector pos = t.GetPosition();
+			float ground = GetGame().SurfaceY(pos[0], pos[2]);
+			float top = ground;
+			float depth = GetGame().GetWaterDepth(Vector(pos[0], ground, pos[2]));
+			if (depth > 0)
+				top += depth;
+			top = Math.Max(top, GetGame().SurfaceRoadY(pos[0], pos[2]));
 			string clearance = "nan";
 			vector box[2];
 			if (t.GetCollisionBox(box))
@@ -783,19 +817,163 @@ modded class MissionServer
 					if (wy < low)
 						low = wy;
 				}
-				float sy = GetGame().SurfaceY(pos[0], pos[2]);
-				float depth = GetGame().GetWaterDepth(Vector(pos[0], sy, pos[2]));
-				if (depth > 0)
-					sy += depth;
-				sy = Math.Max(sy, GetGame().SurfaceRoadY(pos[0], pos[2]));
-				clearance = DZOProbeF2(low - sy);
+				clearance = DZOProbeF2(low - top);
 			}
 			vector ori = t.GetOrientation();
 			float tilt = Math.Max(Math.AbsFloat(ori[1]), Math.AbsFloat(ori[2]));
+			// A bike that lies on its side is what the flip has to stand up again, and its kickstand has to be
+			// down for it to stand: both are reported for it and for nothing else.
+			string fallen = "-";
+			string kickstand = "-";
+			Motorbike bike = Motorbike.Cast(t);
+			if (bike)
+			{
+				int down = 0;
+				if (bike.IsFallen())
+					down = 1;
+				fallen = "" + down;
+				kickstand = DZOProbeF2(bike.GetKickstand());
+			}
 			// max= and rest= are the lifetime the economy gives the vehicle and what it has left (EntityAI
 			// GetLifetimeMax/GetLifetime, seconds): dzo's spawn raises a short one to a day and leaves a longer one.
-			Print("DZO-PROBE vehicle " + t.GetType() + " x=" + DZOProbeF2(pos[0]) + " z=" + DZOProbeF2(pos[2]) + " clearance=" + clearance + " tilt=" + DZOProbeF2(tilt) + " boxy=" + DZOProbeF2(box[0][1]) + " y=" + DZOProbeF2(pos[1]) + " ground=" + DZOProbeF2(GetGame().SurfaceY(pos[0], pos[2])) + " max=" + DZOProbeF2(t.GetLifetimeMax()) + " rest=" + DZOProbeF2(t.GetLifetime()));
+			Print("DZO-PROBE vehicle " + t.GetType() + " x=" + DZOProbeF2(pos[0]) + " z=" + DZOProbeF2(pos[2]) + " clearance=" + clearance + " tilt=" + DZOProbeF2(tilt) + " boxy=" + DZOProbeF2(box[0][1]) + " y=" + DZOProbeF2(pos[1]) + " ground=" + DZOProbeF2(ground) + " top=" + DZOProbeF2(top) + " fallen=" + fallen + " kickstand=" + kickstand + " max=" + DZOProbeF2(t.GetLifetimeMax()) + " rest=" + DZOProbeF2(t.GetLifetime()));
 		}
+	}
+
+	// The request of a vehicle trigger, the first line of its file ("<type> <x> <z>"), or "" when the file cannot be
+	// read. The triggers that only need a marker are touched, not written to.
+	string DZOProbeRequestLine(string path)
+	{
+		FileHandle fh = OpenFile(path, FileMode.READ);
+		if (fh == 0)
+			return "";
+		string line;
+		if (FGets(fh, line) < 0)
+			line = "";
+		CloseFile(fh);
+		return line.Trim();
+	}
+
+	// "<type> <x> <z>" (the request of the sink and topple triggers) as its type and place. False when it is not
+	// three words, and on a type that no line could name.
+	bool DZOProbeRequest(string line, out string type, out float x, out float z)
+	{
+		TStringArray words = new TStringArray;
+		line.Split(" ", words);
+		if (words.Count() < 3)
+			return false;
+		type = words.Get(0);
+		x = words.Get(1).ToFloat();
+		z = words.Get(2).ToFloat();
+		return type != "";
+	}
+
+	// The distance of a vehicle's origin from x/z on the map, in metres.
+	float DZOProbeDistance(Transport t, float x, float z)
+	{
+		vector pos = t.GetPosition();
+		float dx = pos[0] - x;
+		float dz = pos[2] - z;
+		return Math.Sqrt(dx * dx + dz * dz);
+	}
+
+	// The Transport of that type nearest to x/z within 15 m, boats and vehicles with crew left out: a vehicle a
+	// player sits in must not be sunk or thrown by a test. Null when there is none.
+	Transport DZOProbeNearestTransport(string type, float x, float z)
+	{
+		Transport found = null;
+		float best = 0;
+		foreach (Transport t : DZOProbeRegistry.s_All)
+		{
+			if (!t || t.GetType() != type || BoatScript.Cast(t) || t.HasCrew())
+				continue;
+			float d = DZOProbeDistance(t, x, z);
+			if (d > 15)
+				continue;
+			if (found && d >= best)
+				continue;
+			found = t;
+			best = d;
+		}
+		return found;
+	}
+
+	// The Motorbike of that type nearest to x/z within 15 m, a bike with a rider left out. Null when there is none.
+	Motorbike DZOProbeNearestBike(string type, float x, float z)
+	{
+		Motorbike found = null;
+		float best = 0;
+		foreach (Transport t : DZOProbeRegistry.s_All)
+		{
+			Motorbike bike = Motorbike.Cast(t);
+			if (!bike || bike.GetType() != type || bike.HasCrew())
+				continue;
+			float d = DZOProbeDistance(bike, x, z);
+			if (d > 15)
+				continue;
+			if (found && d >= best)
+				continue;
+			found = bike;
+			best = d;
+		}
+		return found;
+	}
+
+	// DZO-PROBE sink <type> y=<y> ground=<ground>: the "sink_vehicle" trigger ("<type> <x> <z>") takes the vehicle
+	// of that type nearest to x/z and sinks it 3 m below the ground of its own place, at rest and with its physics
+	// off (dBodyActive INACTIVE, as a sleeping body): what a vehicle that fell through the world looks like, and
+	// what dzo's flip has to bring back. No line names what to sink when the file is wrong or nothing is there.
+	void DZOProbeSinkVehicle(string line)
+	{
+		string type;
+		float x, z;
+		if (!DZOProbeRequest(line, type, x, z))
+		{
+			Print("DZO-PROBE sink none: '" + line + "' is not '<type> <x> <z>'");
+			return;
+		}
+		Transport t = DZOProbeNearestTransport(type, x, z);
+		if (!t)
+		{
+			Print("DZO-PROBE sink " + type + " none within 15 m of " + DZOProbeF2(x) + " " + DZOProbeF2(z));
+			return;
+		}
+		vector pos = t.GetPosition();
+		float ground = GetGame().SurfaceY(pos[0], pos[2]);
+		pos[1] = ground - 3.0;
+		t.SetPosition(pos);
+		Physics ph = t.GetPhysics();
+		if (ph)
+			ph.SetVelocity("0 0 0");
+		dBodySetAngularVelocity(t, "0 0 0");
+		dBodyActive(t, ActiveState.INACTIVE);
+		t.Synchronize();
+		Print("DZO-PROBE sink " + t.GetType() + " y=" + DZOProbeF2(pos[1]) + " ground=" + DZOProbeF2(ground));
+	}
+
+	// DZO-PROBE topple <type> fallen=<0|1>: the "topple_vehicle" trigger ("<type> <x> <z>") throws the motorbike of
+	// that type nearest to x/z over (Motorbike.FallOver, which ejects a rider), so that a flip of dzo has a fallen
+	// bike to stand up again. A fallen bike stays fallen until something picks it up.
+	void DZOProbeToppleVehicle(string line)
+	{
+		string type;
+		float x, z;
+		if (!DZOProbeRequest(line, type, x, z))
+		{
+			Print("DZO-PROBE topple none: '" + line + "' is not '<type> <x> <z>'");
+			return;
+		}
+		Motorbike bike = DZOProbeNearestBike(type, x, z);
+		if (!bike)
+		{
+			Print("DZO-PROBE topple " + type + " none within 15 m of " + DZOProbeF2(x) + " " + DZOProbeF2(z));
+			return;
+		}
+		bike.FallOver();
+		int down = 0;
+		if (bike.IsFallen())
+			down = 1;
+		Print("DZO-PROBE topple " + bike.GetType() + " fallen=" + down);
 	}
 
 	// The road surface above the ground at x/z (0 when there is no road).
@@ -852,6 +1030,32 @@ modded class MissionServer
 					Print("DZO-PROBE flat " + x + " " + z);
 					return;
 				}
+			}
+		}
+	}
+
+	// DZO-PROBE slope <x> <z> rise=<m>: a hillside for the placement checks, the first point (step 100 m) whose
+	// ground is 1.5 to 3 m higher 20 m east of it and about half of that 10 m east, with no water or road at either
+	// point. A vehicle placed there stands on a slope and not on a road, which has a surface of its own.
+	void DZOProbeSlope()
+	{
+		for (float x = 2000; x < 13000; x += 100)
+		{
+			for (float z = 2000; z < 13000; z += 100)
+			{
+				float y0 = GetGame().SurfaceY(x, z);
+				float y10 = GetGame().SurfaceY(x + 10, z) - y0;
+				float rise = GetGame().SurfaceY(x + 20, z) - y0;
+				if (rise < 1.5 || rise > 3.0)
+					continue;
+				if (y10 < rise * 0.4 || y10 > rise * 0.6)
+					continue;
+				if (GetGame().GetWaterDepth(Vector(x, y0, z)) > 0 || GetGame().GetWaterDepth(Vector(x + 20, y0 + rise, z)) > 0)
+					continue;
+				if (GetGame().SurfaceRoadY(x, z) - y0 > 0.02 || GetGame().SurfaceRoadY(x + 20, z) - (y0 + rise) > 0.02)
+					continue;
+				Print("DZO-PROBE slope " + x + " " + z + " rise=" + DZOProbeF2(rise));
+				return;
 			}
 		}
 	}

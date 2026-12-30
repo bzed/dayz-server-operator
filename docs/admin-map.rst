@@ -206,11 +206,15 @@ A vehicle put inside an object is thrown out or falls through the world, where t
 A point on a building therefore puts the vehicle on its roof. A vehicle without a collision box goes 1 metre
 above the surface instead. A boat goes 1 metre above the water, also under a bridge, and its speed and spin
 are not reset, because the collision box of a boat does not give its floating height. A vehicle spawned at a
-point (not a boat) is placed the same way. A flip puts the vehicle upright where it is and keeps its own
-height when that is already above the point above, so a vehicle under a roof or on a bridge stays there.
-A flip clears the speed and the spin too. This needs dzo-admin 0.11.1; an older mod puts the vehicle 1 metre
-above the surface (0.8.1) or at the terrain height alone. Nothing else about the vehicle changes. A vehicle with
-**players inside** keeps them seated and moves them with it, under these rules:
+point (not a boat) is placed the same way. This needs dzo-admin 0.11.1; an older mod puts the vehicle 1 metre
+above the surface (0.8.1) or at the terrain height alone.
+
+The origin of a wheeled vehicle (ATV, bicycle, motorbike, car) is at the ground where its wheels touch it, and
+its collision box starts above the origin. The mod gives that box at least 0 metres of lift, so the wheels keep
+their 0.3 metres above the surface. Without that limit, such a vehicle sat lower than 0.3 metres, or in the
+ground. This needs dzo-admin 0.13.1.
+
+A vehicle with **players inside** keeps them seated and moves them with it, under these rules:
 
 * the move can be at most ``admin.move_occupied_max`` metres (default 200, ground distance); a longer one is refused with
   ``too far with players inside`` and 0 refuses every such move. An empty vehicle can go anywhere in the world;
@@ -221,11 +225,43 @@ above the surface (0.8.1) or at the terrain height alone. Nothing else about the
 
 This needs dzo-admin 0.7.0. The actions of the map show up in the audit log as ``vehicle_move``.
 
+Flipping a vehicle
+~~~~~~~~~~~~~~~~~~
+
+**Flip upright** in the vehicle menu, ``dzo vehicle flip`` (:doc:`cli`) and
+``POST /instances/<i>/vehicles/<id>/flip`` (:doc:`api`) do the same. The mod stands the vehicle upright where
+it is and keeps its heading. For land and air vehicles it sets the speed and the spin to zero. Nothing else
+about the vehicle changes.
+
+The vehicle keeps its own height when that height is already above the surface. A vehicle under a bridge or
+under a roof therefore stays there. The mod looks for a road or a bridge directly under the vehicle, not for
+the highest surface over it. Before dzo-admin 0.13.1 a flip lifted every vehicle to the highest surface, which
+put a vehicle parked under a bridge onto the bridge.
+
+A vehicle more than 0.5 m below the ground is *under the map* (:doc:`web`). A flip lifts it to the highest
+surface over its position, upright and above the ground. That is how you recover a vehicle that fell through
+the world. The lift puts the wheels on that surface, so an ATV, a bicycle, a motorbike or a car no longer stays
+in the ground.
+
+dzo cannot tell a vehicle in a bunker or in a cave of the map from a vehicle under the map. A flip lifts both.
+Do not flip a vehicle that stands in a bunker or in a cave, unless you want it above the ground. Move it out
+instead.
+
+A boat goes to the water surface that it floats on, 1 metre above it, and keeps its speed and spin: the
+collision box of a boat does not give its floating height. Before dzo-admin 0.13.1 a flip put a boat on the
+ground under the water.
+
+A motorbike or a bicycle that a flip or a move stands up while nobody sits on it gets the kickstand set. A bike
+that lies on its side is picked up first, because the new pose alone does not clear its fallen state. The mod
+looks at the bike again 2 seconds later, because a light bicycle can lie down while it settles on a slope. A
+bike with a player on it is left alone: the kickstand of a bike with crew is the rider's business. This needs
+dzo-admin 0.13.1.
+
+Known issue: in test runs, a ``Truck_01`` disappeared 10 to 20 seconds after a flip, while a player was near.
+The cause is not known. A flipped vanilla boat did the same until dzo-admin 0.13.1, which puts it on the water.
+
 A vehicle that was just spawned has no persistent id yet. Its id is ``n<low>.<high>`` (its network id) until the
 game gives it one. Then it is ``v<b1>.<b2>.<b3>.<b4>``. Every vehicle command accepts both forms.
-
-Known issue: in test runs, a vanilla boat disappeared a few seconds after a flip, and a ``Truck_01`` 10 to
-20 seconds after a flip, while a player was near. The cause is not known.
 
 Deleting vehicles
 -----------------

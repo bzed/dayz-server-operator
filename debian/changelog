@@ -1,3 +1,24 @@
+dayz-server-operator (0.16.0-1) trixie; urgency=medium
+
+  * Vehicles keep the clearance of their wheels on flat ground and on a
+    slope. A flip lifts only a vehicle that is more than 0.5 m below the
+    ground to the surface over it, and any other vehicle keeps its own
+    height, so one parked under a bridge or under a roof stays there. A
+    flipped boat goes to the water it floats on, not to the seabed, and
+    it stays there. A motorbike or a bicycle that a flip or a move stands
+    up while nobody sits on it gets its kickstand.
+  * Web: a warning above the vehicle list names every vehicle that is
+    under the map, with the crew of the vehicle and a link to the map.
+    Flip upright lifts it to the surface, after a confirmation, because
+    dzo cannot tell a vehicle in a bunker or a cave from a vehicle under
+    the map. Note for the upgrade: a vehicle that stands in a bunker or
+    in a cave reads as under the map too, so do not flip it.
+  * dzo-admin 0.13.1: the vehicles part reports "underground", and a flip
+    keeps a vehicle under a bridge or under a roof where it is. The
+    servers need a restart to load the new mod.
+
+ -- Bernd Zeimetz <bernd@bzed.de>  Wed, 30 Dec 2026 01:01:00 +0100
+
 dayz-server-operator (0.15.0-1) trixie; urgency=medium
 
   * Web: the map shows the airdrops of Deer Isle and DayZ Expansion, in

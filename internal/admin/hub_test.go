@@ -447,6 +447,26 @@ func TestSyncVehicleKind(t *testing.T) {
 	assert.Equal(t, "motorbike", r.Vehicles[1].Kind)
 }
 
+// The mod reports a vehicle under the map as underground. An older mod does not send the field: it stays
+// false, so dzo never warns about a vehicle on a guess.
+func TestSyncUndergroundVehicle(t *testing.T) {
+	decode := func(body string) Vehicle {
+		var req SyncRequest
+		require.NoError(t, json.Unmarshal([]byte(body), &req))
+		require.Len(t, req.Vehicles, 1)
+		return req.Vehicles[0]
+	}
+	got := decode(`{"protocol":1,"vehicles":[{"id":"v1","type":"Sedan_02","underground":true}]}`)
+	assert.True(t, bool(got.Underground), "the mod reports a vehicle under the map")
+	// The mod's JsonSerializer writes 1 for true.
+	got = decode(`{"protocol":1,"vehicles":[{"id":"v1","type":"Sedan_02","underground":1}]}`)
+	assert.True(t, bool(got.Underground), "1 is true too")
+	got = decode(`{"protocol":1,"vehicles":[{"id":"v1","type":"Sedan_02","underground":false}]}`)
+	assert.False(t, bool(got.Underground), "a vehicle on the ground is not under the map")
+	got = decode(`{"protocol":1,"vehicles":[{"id":"v1","type":"Sedan_02"}]}`)
+	assert.False(t, bool(got.Underground), "an older mod that omits the field: no warning on a guess")
+}
+
 // Bicycles and the helicopters of mods are cars or motorbikes to the game (they derive from CarScript or
 // MotorbikeScript); the hub gives the vehicles whose class matches the classes of a kind that kind, for the
 // icon and the list.
