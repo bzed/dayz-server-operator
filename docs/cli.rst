@@ -339,14 +339,18 @@ installation (default: the local ``serve.listen``). They need the
      - spawn a vehicle with its parts and fuel at a position, 0.3 m above the highest surface there (a boat: 1 m above the water). The
        answer holds the id of the new vehicle: ``n<low>.<high>`` until the game gives it a persistent id, then ``v...``; both work.
        A lifetime that ``types.xml`` gives its class and that is shorter than one day (86400 seconds) is raised
-       to one day, so the economy does not delete the vehicle while players are online; a longer lifetime stays.
-       Needs dzo-admin 0.13.0
+       to one day, so the economy does not delete the vehicle while players are online; a longer lifetime stays
+       (needs dzo-admin 0.13.0). The wheels keep their clearance (needs dzo-admin 0.13.1)
    * - ``dzo vehicle repair <instance> <id> [--scope all|engine|parts|wheels|fluids|missing]``
      - repair a vehicle; ``all`` also refuels it and fits missing parts. ``parts`` and ``all`` fill every battery
        that the vehicle carries to full, after its health is repaired (a damaged battery stores less); ``wheels``
        leaves the batteries alone, because a battery is no wheel
    * - ``dzo vehicle flip <instance> <id>``
-     - stand a vehicle upright on its wheels, with speed and spin at zero; it keeps its height when that is above the highest surface
+     - stand a vehicle upright where it is, with speed and spin at zero. It keeps its own height when that is
+       above the surface, so one under a bridge or under a roof stays there. A vehicle more than 0.5 m below the
+       ground goes to the highest surface over it, upright and above the ground: that recovers a vehicle that
+       fell through the world. A vehicle in a bunker or in a cave is lifted the same way. A boat goes 1 m above
+       the water. An unoccupied motorbike or bicycle gets its kickstand. Needs dzo-admin 0.13.1
    * - ``dzo vehicle uncover <instance> <id>``
      - take an Expansion vehicle out from under its cover; the vehicle gets a new id, and the answer names it
    * - ``dzo vehicle unlock <instance> <id>``
@@ -354,7 +358,7 @@ installation (default: the local ``serve.listen``). They need the
    * - ``dzo vehicle unregister-key <instance> <id>``
      - unpair the key of an Expansion vehicle and remove its lock; this cannot be undone
    * - ``dzo vehicle move <instance> <id> --x <x> --z <z>``
-     - put a vehicle at a position, its collision box 0.3 m above the highest surface there (ground, water, road or roof; a boat: 1 m above the water), upright and at rest; players inside move with it, at most
+     - put a vehicle at a position, its collision box 0.3 m above the highest surface there (ground, water, road or roof; a boat: 1 m above the water), upright and at rest. The highest surface at the target counts, also a bridge or a roof over it: a target under a bridge puts the vehicle on the bridge. The wheels keep their clearance, which needs dzo-admin 0.13.1. Players inside move with it, at most
        ``admin.move_occupied_max`` metres (:doc:`configuration`)
    * - ``dzo vehicle delete <instance> <id>``
      - delete a vehicle; one with players inside is not deleted (the game server crashes after it), so there is

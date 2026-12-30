@@ -132,7 +132,7 @@ func TestVehiclesFragmentWarnsAboutUndergroundVehicles(t *testing.T) {
 	require.Contains(t, body, `hx-confirm="Lift this jmc_atv_Red to the surface? If it is parked in a bunker or cave, it will be moved above ground."`, body)
 	// A covered vehicle and a garage-stored one are not under the map: the warning leaves them out.
 	end := strings.Index(body[warn:], "</ul>")
-	require.Greater(t, end, 0, "the list of the warning is not closed: %s", body)
+	require.Positive(t, end, "the list of the warning is not closed: %s", body)
 	warning := body[warn : warn+end]
 	require.NotContains(t, warning, "Sedan_02", "a covered vehicle is not under the map: %s", warning)
 	require.NotContains(t, warning, "ExpansionOlga", "a garage-stored vehicle is not under the map: %s", warning)

@@ -461,6 +461,8 @@ func TestSyncUndergroundVehicle(t *testing.T) {
 	// The mod's JsonSerializer writes 1 for true.
 	got = decode(`{"protocol":1,"vehicles":[{"id":"v1","type":"Sedan_02","underground":1}]}`)
 	assert.True(t, bool(got.Underground), "1 is true too")
+	got = decode(`{"protocol":1,"vehicles":[{"id":"v1","type":"Sedan_02","underground":false}]}`)
+	assert.False(t, bool(got.Underground), "a vehicle on the ground is not under the map")
 	got = decode(`{"protocol":1,"vehicles":[{"id":"v1","type":"Sedan_02"}]}`)
 	assert.False(t, bool(got.Underground), "an older mod that omits the field: no warning on a guess")
 }
