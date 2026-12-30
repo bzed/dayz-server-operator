@@ -567,7 +567,7 @@ slopespot() {
 # 20 degrees); the last reading is returned, so a vehicle that stays on its side still fails the check. A vehicle that
 # a move or a flip sets down on a slope can tip over while it settles and right itself a few seconds later.
 vsettle() {
-	local type=$1 x=$2 z=$3 vp last t
+	local type=$1 x=$2 z=$3 vp last='' t
 	for _ in $(seq 6); do
 		vp=$(vprobe "$type" "$x" "$z")
 		[ -n "$vp" ] || continue
@@ -578,10 +578,20 @@ vsettle() {
 	echo "$last"
 }
 
+# vnear <m> <x> <z> <to_x> <to_z>: true when x/z is known and within m metres of to_x/to_z.
+vnear() {
+	awk -v r="$1" -v x="$2" -v z="$3" -v tx="$4" -v tz="$5" 'BEGIN{
+		if (x == "" || z == "") exit 1
+		exit !((x - tx) * (x - tx) + (z - tz) * (z - tz) <= r * r)
+	}'
+}
+
 # check_vehicle_placement <label> <type> <id> <to_x> <to_z> [slope]: a move puts the vehicle on the ground at the
 # target and a flip keeps it there: the origin of the vehicle (y - top) stays within -0.15..0.35 m of the surface on
 # flat ground and within -0.25..0.50 m on a slope, and the tilt stays below 20 degrees (the slope is where a vehicle
-# on its wheels reaches below the surface, the flat ground is where a wrong resting height shows).
+# on its wheels reaches below the surface, the flat ground is where a wrong resting height shows). The height is
+# measured where the vehicle is, so a check of its own makes sure that this is within 15 m of the target: more than a
+# vehicle settles downhill, less than the 20 m of the shortest move of these checks.
 check_vehicle_placement() {
 	local label=$1 type=$2 id=$3 tx=$4 tz=$5 lo=-0.15 hi=0.35 vp s px pz
 	[ "${6:-0}" = 1 ] && { lo=-0.25; hi=0.50; }
@@ -591,6 +601,9 @@ check_vehicle_placement() {
 	[ "$s" = 0 ] || return 0
 	sleep 10
 	read -r px pz <<<"$(vpos "$id")" # a vehicle set down on a slope settles a little downhill
+	s=0
+	vnear 15 "$px" "$pz" "$tx" "$tz" || s=1
+	verdict "$label: arrived at the target (at ${px:-?} ${pz:-?})" $s
 	vp=$(vsettle "$type" "${px:-$tx}" "${pz:-$tz}")
 	s=0
 	vplace "$lo" "$hi" "$vp" || s=1
