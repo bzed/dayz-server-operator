@@ -296,11 +296,16 @@ a vehicle). Further checks cover ``spawn_item`` into the inventory, the hands an
 ground. They also cover an unknown class, a class watch rule on an item,
 the crew of a car, and the refusal to delete a vehicle with a player inside. Flip and move must
 leave a motorbike, a truck and a boat upright and on the ground (a boat on the water). The placement checks
-measure a vehicle where it stands, at the position the API reports for it (a vehicle that a move or a flip sets
-down on a hillside settles a few metres downhill while nothing holds it, a light bicycle with its kickstand down
-rolls): the probe reports the height of its origin above the highest surface at its
-position (``top=``, so that ``y - top`` is right on a slope too), its tilt and, for a motorbike, whether it lies
-fallen (``fallen``) and how far its kickstand is down (``kickstand``). A vehicle moved to a flat open field or
+measure a vehicle at the position that the API reports for it. On a hillside, a vehicle settles a few metres
+downhill after a move or a flip. A light bicycle rolls, even with its kickstand down. So a check of its own
+makes sure that the vehicle is within 15 m of the target of the move. The probe then reports:
+
+* the height of the vehicle's origin (``y``) and the highest surface at its position (``top``). Thus
+  ``y - top`` is right on a slope too.
+* its tilt.
+* for a motorbike, whether it lies fallen (``fallen``) and how far its kickstand is down (``kickstand``).
+
+A vehicle moved to a flat open field or
 to a hillside that the probe finds (no coordinate is hardcoded) must stand there with its origin between
 -0.15 and 0.35 m (flat ground) or -0.25 and 0.50 m (hillside) above that surface, and with a tilt below
 20 degrees, before and after a flip. The probe topples a motorbike (``Motorbike.FallOver``) and sinks a vehicle
@@ -389,9 +394,9 @@ Expansion's own missions start on the same map cannot pass them.
 and ArmA Bikes (2971993210) on the server, without a client. The bicycle mods need Survivor
 Animations first. It checks that their bicycles are listed with the kind ``bicycle``. The bicycles
 are motorbikes to the game, so dzo-admin reports them as motorbikes. dzo gives them the kind by
-their class. Their bikes get the placement checks too (``Old_Bike`` on flat ground, on a hillside,
-toppled and sunk, ``MMTArma`` on flat ground, on a hillside and sunk), because they are
-``MotorbikeScript`` vehicles like the vanilla motorbike. ``--bicycles`` cannot run together with
+their class. Their bikes get the placement checks too, because they are ``MotorbikeScript``
+vehicles like the vanilla motorbike. The checks put ``Old_Bike`` and ``MMTArma`` on flat ground and
+on a hillside, and sink them. They also topple ``Old_Bike``. ``--bicycles`` cannot run together with
 ``--deerisle``: both set ``-mod``, which takes one list, and one of the two mod sets would be
 dropped. It needs the three mods in the Steam workshop cache.
 
