@@ -2132,6 +2132,8 @@ if [ "$bikeview" = 1 ]; then
 	for clog in "$sroot/steamapps/compatdata/$capp/pfx/drive_c/users/steamuser/AppData/Local/$cdir/script_"*.log; do :; done
 	# Empty when the client never saw the vehicle: the checks below then fail, the script goes on.
 	vline() { { grep -h "DZO-VIEW $1 " "$clog" || true; } | tail -1; }
+	# samepose "x y z" "x y z": within 1 m on the map and 0.1 m in height.
+	samepose() { awk -v a="$1" -v b="$2" 'function off(i, d) { d = p[i] - q[i]; return d < 0 ? -d : d } BEGIN{exit !(split(a, p) == 3 && split(b, q) == 3 && off(1) < 1 && off(2) < 0.1 && off(3) < 1)}'; }
 	# The north-west airfield: open and flat, no tree on top of the player.
 	dzo player tp t1 "$id" --x 4600 --z 10290 | grep -q ok || true
 	sleep 6
@@ -2165,10 +2167,12 @@ if [ "$bikeview" = 1 ]; then
 			verdict "client view: the client sees the moved $t at $to ($(vline "$t"))" $s
 			sleep 12 # the drop and the settling (SyncUntilRest takes 10 s at most)
 			s=1
-			y=$(vline "$t" | sed -n 's/.* y=\([0-9.-]*\).*/\1/p')
-			sy=$(curl -s -H "Authorization: Bearer $(cat "$work/api.token")" "http://127.0.0.1:$api/api/v1/instances/t1/vehicles" | jq -r --arg id "$v" '.[] | select(.id == $id) | .y')
-			awk -v y="$y" -v g="$sy" 'BEGIN{d = y - g; if (d < 0) d = -d; exit !(y != "" && g != "" && d < 0.1)}' && s=0
-			verdict "client view: the client sees $t at $to as high as the server has it (client $y, server $sy)" $s
+			# Where the client and the server have it now, x y z each: the two places are about equally high, so the
+			# height alone does not tell them apart.
+			seen=$(vline "$t" | sed -n 's/.* x=\([0-9.-]*\) y=\([0-9.-]*\) z=\([0-9.-]*\).*/\1 \2 \3/p')
+			has=$(curl -s -H "Authorization: Bearer $(cat "$work/api.token")" "http://127.0.0.1:$api/api/v1/instances/t1/vehicles" | jq -r --arg id "$v" '.[] | select(.id == $id) | "\(.x) \(.y) \(.z)"')
+			samepose "$seen" "$has" && s=0
+			verdict "client view: $t rests at $to where the server has it, as high as there (client ${seen:-none}, server ${has:-none})" $s
 		done
 		dzo vehicle delete t1 "$v" >/dev/null || true
 	done
