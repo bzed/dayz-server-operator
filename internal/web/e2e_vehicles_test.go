@@ -265,28 +265,55 @@ func TestE2EVehicleLinkOpensTheActions(t *testing.T) {
 	}, 15*time.Second, 100*time.Millisecond, "the row is highlighted and its actions open")
 }
 
-// The covered vehicle of the list has its Actions button; its panel offers only Uncover, and the flash
-// names the new id of the vehicle.
-func TestE2EVehicleUncoverSendsTheCommand(t *testing.T) {
+// The covered vehicle of the list has its Actions button; its panel offers only Uncover. An uncover that went
+// through closes the panel, whose vehicle is gone with its id, and brings the list up to date at once: the open
+// panel would hold the next poll back, and the covered row with it. The flash names the new id.
+func TestE2EVehicleUncoverUpdatesTheList(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, api.RoleAdmin)
 	useRealAssets(t, e.assets)
 	e.hub.Sync(admin.SyncRequest{Proto: 1, Hello: true, Features: []string{admin.FeatureVehicleKeys}, Vehicles: []admin.Vehicle{
 		{ID: "c1.2.3", Kind: "car", Type: "Sedan_02", Covered: admin.Flag(true)}}})
-	defer e.answerCommands(true, "uncovered as n9.9")()
+	defer e.answerCommandsWith(true, "uncovered as n9.9", []admin.Vehicle{{ID: "n9.9", Kind: "car", Type: "Sedan_02"}})()
 	b := newBrowser(t)
-
-	const btn = `button[hx-get$="/vehicles/c1.2.3/panel"]`
-	b.run(t, chromedp.Navigate(e.url("/b/main/i/alpha")),
-		chromedp.Poll(`document.querySelector(`+jsString(btn)+`) !== null`, nil))
-	b.clickUntil(t, btn, func() bool { return b.count(vehiclePanel) == 1 })
+	b.openCoveredPanel(t, e)
 	require.Contains(t, b.textOf(vehiclePanel), "The cover holds a Sedan_02", "the panel names the cover")
 	require.Zero(t, b.count(vehiclePanel+` button[hx-post$="/flip"]`), "a covered vehicle is not flipped")
 
 	b.clickUntil(t, vehiclePanel+` button[hx-post$="/uncover"]`, func() bool { return e.commandsOf(admin.KindVehicleUncover) == 1 })
-	require.Eventually(t, func() bool { return strings.Contains(b.textOf("#panel-flash"), "uncovered as n9.9") }, 10*time.Second, 50*time.Millisecond, "the flash names the new id")
+	// Well below the 15 s of the poll: the list must not wait for it.
+	require.Eventually(t, func() bool {
+		return b.count(`button[hx-get$="/vehicles/n9.9/panel"]`) == 1 && b.count(`button[hx-get$="/vehicles/c1.2.3/panel"]`) == 0
+	}, 5*time.Second, 50*time.Millisecond, "the list shows the uncovered vehicle instead of the cover")
+	require.Zero(t, b.count(vehiclePanel), "the panel of the cover is closed")
+	require.Contains(t, b.textOf("#flash"), "uncovered as n9.9", "the flash of the page names the new id")
 	cmds := e.commands()
 	require.Len(t, cmds, 1, "one command: %+v", cmds)
 	require.Equal(t, admin.KindVehicleUncover, cmds[0].Kind)
 	require.Equal(t, "c1.2.3", cmds[0].Vehicle)
+}
+
+// A refused uncover leaves the panel open, with the reason in it.
+func TestE2EVehicleUncoverRefusedKeepsThePanel(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, api.RoleAdmin)
+	useRealAssets(t, e.assets)
+	e.hub.Sync(admin.SyncRequest{Proto: 1, Hello: true, Features: []string{admin.FeatureVehicleKeys}, Vehicles: []admin.Vehicle{
+		{ID: "c1.2.3", Kind: "car", Type: "Sedan_02", Covered: admin.Flag(true)}}})
+	defer e.answerCommands(false, "the cover could not be restored")()
+	b := newBrowser(t)
+	b.openCoveredPanel(t, e)
+
+	b.clickUntil(t, vehiclePanel+` button[hx-post$="/uncover"]`, func() bool { return e.commandsOf(admin.KindVehicleUncover) == 1 })
+	require.Eventually(t, func() bool { return strings.Contains(b.textOf("#panel-flash"), "the cover could not be restored") }, 10*time.Second, 50*time.Millisecond, "the panel says why")
+	require.Equal(t, 1, b.count(vehiclePanel), "the panel stays open")
+}
+
+// openCoveredPanel opens the Actions row under the covered Sedan_02 (c1.2.3) of the vehicle table.
+func (b *browser) openCoveredPanel(t *testing.T, e *env) {
+	t.Helper()
+	const btn = `button[hx-get$="/vehicles/c1.2.3/panel"]`
+	b.run(t, chromedp.Navigate(e.url("/b/main/i/alpha")),
+		chromedp.Poll(`document.querySelector(`+jsString(btn)+`) !== null`, nil))
+	b.clickUntil(t, btn, func() bool { return b.count(vehiclePanel) == 1 })
 }

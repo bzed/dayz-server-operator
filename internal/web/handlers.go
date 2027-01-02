@@ -570,7 +570,20 @@ type flash struct {
 type actFn func(r *http.Request, c *apiclient.Client, inst string) (api.ActionResult, error)
 
 // act wraps an action: CSRF check, call the API, answer with a flash box.
-func (s *Server) act(f actFn) http.HandlerFunc {
+func (s *Server) act(f actFn) http.HandlerFunc { return s.actThen(f, nil) }
+
+// actGone is act for an action after which the row it was started from is gone, as the cover of an uncovered
+// vehicle is. Once it went through, the flash goes to that of the page, and dzo:gone closes the panel and
+// reloads the list (rows.js): an open panel would hold the next poll back. A failure stays in the panel.
+func (s *Server) actGone(f actFn) http.HandlerFunc {
+	return s.actThen(f, func(h http.Header) {
+		h.Set("HX-Retarget", "#flash")
+		h.Set("HX-Trigger-After-Swap", "dzo:gone")
+	})
+}
+
+// actThen is act with a last word on the headers of the answer to an action that went through.
+func (s *Server) actThen(f actFn, done func(http.Header)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !s.csrfOK(r) {
 			http.Error(w, "bad CSRF token", http.StatusForbidden)
@@ -596,6 +609,9 @@ func (s *Server) act(f actFn) http.HandlerFunc {
 			text := res.Message // the mod says what it did (uncover names the new id of the vehicle); else the plain "done"
 			if text == "" {
 				text = "done"
+			}
+			if done != nil {
+				done(w.Header())
 			}
 			s.render(w, "flash", flash{OK: true, Text: text})
 		}

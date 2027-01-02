@@ -196,7 +196,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST "+inst+"/flags/{id}/owner", s.act(actOwner))
 	mux.HandleFunc("POST "+inst+"/vehicles/{id}/repair", s.act(actRepair))
 	mux.HandleFunc("POST "+inst+"/vehicles/{id}/flip", s.act(actFlip))
-	mux.HandleFunc("POST "+inst+"/vehicles/{id}/uncover", s.act(actUncover))
+	mux.HandleFunc("POST "+inst+"/vehicles/{id}/uncover", s.actGone(actUncover))
 	mux.HandleFunc("POST "+inst+"/vehicles/{id}/unlock", s.act(actUnlock))
 	mux.HandleFunc("POST "+inst+"/vehicles/{id}/unregister-key", s.act(actUnregisterKey))
 	mux.HandleFunc("POST "+inst+"/vehicles/{id}/move", s.act(actMoveVehicle))
