@@ -837,6 +837,8 @@ Keys:
    ``admin.sync_ms``, ``players_s``, ``vehicles_s``, ``markers_s``, ``events_s``
       How often the mod reports to ``dzo serve``. The periods: the sync in milliseconds
       (default 1000), players (5 s), vehicles (60 s), map markers (10 s) and events (30 s).
+      After a vehicle command that worked (a move or an uncover, for example) the mod reports the vehicles
+      at once and again 5 seconds later, whatever ``vehicles_s`` says. This needs dzo-admin 0.13.2.
       0 is the default; dzo refuses negative values.
    ``admin.allow_spawn``
       Whether admins can spawn items (default true).

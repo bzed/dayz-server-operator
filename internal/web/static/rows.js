@@ -26,6 +26,14 @@
       e.detail.shouldSwap = false;
     }
   });
+  // An action took the row away that its panel belongs to (the cover of an uncovered vehicle): the panel closes, so
+  // that it does not hold the poll back, and the list is asked for at once.
+  document.addEventListener('dzo:gone', function (e) {
+    var host = e.target.closest && e.target.closest('[data-poll]');
+    var row = e.target.closest && e.target.closest('.rowpanel');
+    if (row) { row.remove(); }
+    if (host) { htmx.trigger(host, 'dzo:refresh'); }
+  });
   // Forms that reset (data-reset) or close their dialog (data-close-dialog) once the request went through. The
   // CSP has no 'unsafe-eval', which htmx's hx-on needs to compile its handler, so the page says it with attributes.
   document.addEventListener('htmx:afterRequest', function (e) {

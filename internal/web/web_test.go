@@ -157,6 +157,12 @@ func (e *env) commands() []admin.Command {
 }
 
 func (e *env) answerCommands(ok bool, msg string) func() {
+	return e.answerCommandsWith(ok, msg, nil)
+}
+
+// answerCommandsWith is answerCommands for a mod that also reports its vehicles with the result, as dzo-admin does
+// after a vehicle command: a nil vehicles leaves the list alone.
+func (e *env) answerCommandsWith(ok bool, msg string, vehicles []admin.Vehicle) func() {
 	ctx, cancel := context.WithCancel(e.t.Context())
 	var wg sync.WaitGroup
 	wg.Add(1)
@@ -173,7 +179,7 @@ func (e *env) answerCommands(ok bool, msg string) func() {
 				res = append(res, admin.Result{ID: c.ID, OK: admin.Flag(ok), Message: msg})
 			}
 			if len(res) > 0 {
-				e.hub.Sync(admin.SyncRequest{Proto: 1, Results: res})
+				e.hub.Sync(admin.SyncRequest{Proto: 1, Results: res, Vehicles: vehicles})
 			}
 			select {
 			case <-ctx.Done():

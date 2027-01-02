@@ -996,7 +996,9 @@ Instance
 
    A covered vehicle has one action only. Its panel names the class under the cover and offers
    **Uncover** to people with the ``vehicle.repair`` permission. Uncover takes the cover off. The vehicle
-   then gets a new id; the flash names it, and the list shows the vehicle on the next refresh.
+   then gets a new id. When the uncover went through, the panel closes, the message of the page names the
+   new id, and the list shows the vehicle at once. When it failed, the panel stays open and says why.
+   This needs dzo-admin 0.13.2: an older mod reports the vehicle up to ``vehicles_s`` seconds later.
 
    These three actions need a ``dzo-admin`` that reports the ``vehicle_keys`` feature. With an older mod
    the panel shows no Key group and no Uncover, and the API refuses with ``the dzo-admin mod of this
@@ -1012,8 +1014,9 @@ Instance
    warning: where Expansion put it is where it belongs. dzo cannot tell a vehicle in a bunker or a
    cave from a vehicle under the map, so the warning can list a vehicle that is not under the map.
    After a flip, the warning can stay for a short time. This does not mean that the flip failed. The mod
-   reports the vehicles every ``vehicles_s`` seconds (60 by default, see :doc:`admin-map`), not at
-   every sync. The page then refreshes the list within 15 seconds, but not while the panel of a row is
+   reports the vehicles with the result of a vehicle command, and otherwise every ``vehicles_s`` seconds
+   (60 by default, see :doc:`admin-map`), not at every sync. Before dzo-admin 0.13.2 it reported them only
+   every ``vehicles_s`` seconds. The page then refreshes the list within 15 seconds, but not while the panel of a row is
    open. This needs a ``dzo-admin``
    that reports the ``underground`` field (0.13.1 or newer). An older mod reports no vehicle under the
    map, so the warning never shows.

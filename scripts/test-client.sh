@@ -222,7 +222,7 @@ garage_tests() {
 # an Expansion cover at 7644 7520: DZO-PROBE keys car=... / cover=... in the script log). The garage checks delete only
 # what stands within 25 m of 7600 7502, so both are still there. The vehicle ids come from the API's list.
 keys_tests() {
-	local s car cover newid out tok
+	local s car cover newid now="" now2="" out tok
 	tok=$(cat "$work/api.token")
 	# kat <type> <x> <covered>: the vehicle list entry of that class within 5 m of x, 7520, as JSON ("" when none).
 	kat() { vjson | jq -c --arg t "$1" --argjson x "$2" --argjson c "$3" '[.[] | select(.type == $t and ((.covered // false) == $c) and ((.x - $x) | fabs) < 5 and ((.z - 7520) | fabs) < 5)][0] // empty'; }
@@ -263,12 +263,19 @@ keys_tests() {
 	if [ -n "$cover" ]; then
 		out=$(dzo vehicle uncover t1 "$cover" 2>&1 || true)
 		echo "uncover $cover: $out" >&2
+		# The list comes with the result: no wait here, the cover must be gone from it already.
+		now=$(kat Hatchback_02 7644 true)
+		now2=$(kat Hatchback_02 7644 false)
 		newid=$(sed -n 's/^ok: uncovered as \(.*\)$/\1/p' <<<"$out")
 		if [ -n "$newid" ] && [ "$newid" != "$cover" ] && waitfor 30 "[ -z \"\$(kat Hatchback_02 7644 true)\" ] && [ -n \"\$(kat Hatchback_02 7644 false)\" ]"; then
 			[ "$(kat Hatchback_02 7644 false | jq -r '.id')" = "$newid" ] && s=0
 		fi
 	fi
 	verdict "keys: uncover takes the cover off (cover ${cover:-none}, now ${newid:-none})" $s
+	s=1
+	[ -n "$cover" ] && [ -z "$now" ] && [ -n "$now2" ] && s=0
+	[ "$s" = 0 ] || echo "right after the uncover: covered '$now', uncovered '$now2'" >&2
+	verdict "keys: the list shows the uncovered vehicle with the result of the command" $s
 	unset -f kat
 }
 
@@ -977,8 +984,13 @@ for _ in $(seq 20); do
 done
 [ -n "$refbike" ] || s=1
 "$work/dzo" vehicle move t1 "$bike" --x 7580 --z 7500 --config "$work/config.yaml" --token-file "$work/api.token" | grep -q ok || s=1
+# The list comes with the result of a vehicle command (dzo-admin 0.13.2), not with the next report.
+atonce=$(bikeat "$bike" .x)
 waitfor 30 "[ \"\$(curl -s -H 'Authorization: Bearer $(cat "$work/api.token")' http://127.0.0.1:$api/api/v1/instances/t1/vehicles | jq -r --arg id '$bike' '.[] | select(.id == \$id and (.x - 7580 | fabs) < 2 and (.z - 7500 | fabs) < 2) | .id')\" = '$bike' ]" || s=1
 verdict "motorbike: move" $s
+s=1
+awk -v x="$atonce" 'BEGIN{d = x - 7580; exit !(x != "" && d < 2 && d > -2)}' && s=0
+verdict "motorbike: the list has the new place with the result of the move (x $atonce)" $s
 sleep 20 # long enough to fall through the ground or be removed
 y=$(bikeat "$bike" .y) refy=$(bikeat "$refbike" .y) health=$(bikeat "$bike" .health)
 s=1
@@ -990,8 +1002,12 @@ s=0
 verdict "motorbike: flip" $s
 s=0
 "$work/dzo" vehicle delete t1 "$bike" --config "$work/config.yaml" --token-file "$work/api.token" >/dev/null || s=1
+atonce=$(bikeat "$bike" .id)
 waitfor 30 "! '$work/dzo' vehicle list t1 --config '$work/config.yaml' --token-file '$work/api.token' | grep -q '^$bike '" || s=1
 verdict "motorbike: delete" $s
+s=0
+[ -z "$atonce" ] || s=1
+verdict "motorbike: the list is without it with the result of the delete" $s
 # On top of what stands there, not in it (Chernarus): at 6020/8500 a surface is 2 m above the terrain, a bike spawned at
 # the terrain height fell through the world; at 6000/7880 one is 3.8 m above it, a bike moved there ended up beneath.
 # Motorbike_01_Red: its lifetime in types.xml is hours, the economy deletes a Motorbike_01_Blue left alone within a minute.
@@ -1719,6 +1735,9 @@ grep -q '^steamQueryPort' "$cfg" || sed -i '1i steamQueryPort = 0;' "$cfg"
 sed -i "s/^steamQueryPort = .*/steamQueryPort = $query;/" "$cfg"
 grep -q '^BattlEye' "$cfg" || sed -i '1i BattlEye = 0;' "$cfg" # the headless client has no BattlEye
 sed -i 's/^BattlEye = .*/BattlEye = 0;/; s/^password = .*/password = "";/' "$cfg"
+# Midday, whatever the time of this machine is: the screenshots of the client show something.
+grep -q '^serverTime *=' "$cfg" || sed -i '1i serverTime = "";' "$cfg"
+sed -i 's|^serverTime *=.*|serverTime = "2026/6/15/12/00";|; s/^serverTimeAcceleration *=.*/serverTimeAcceleration = 1;/' "$cfg"
 # The client-view probe is an unsigned locally built client mod (--bike-view); a local test verifies
 # nothing. (The workshop mods of --expansion are signed, so they pass either way.)
 grep -q '^verifySignatures' "$cfg" || sed -i '1i verifySignatures = 0;' "$cfg"
@@ -2111,35 +2130,54 @@ if [ "$bikeview" = 1 ]; then
 	# The client's own script log, the newest one (the glob sorts by name, and the names carry the
 	# date; no pipe: ls | head would die of SIGPIPE under pipefail).
 	for clog in "$sroot/steamapps/compatdata/$capp/pfx/drive_c/users/steamuser/AppData/Local/$cdir/script_"*.log; do :; done
-	vline() { grep -h 'DZO-VIEW Motorbike_01_Red ' "$clog" | tail -1; }
-	s=0
-	dzo vehicle spawn t1 Motorbike_01_Red --x 7530 --z 7500 | grep -q ok || s=1
-	verdict "client view: the bike is spawned" $s
-	bike=
-	for _ in $(seq 30); do
-		bike=$(curl -s -H "Authorization: Bearer $(cat "$work/api.token")" "http://127.0.0.1:$api/api/v1/instances/t1/vehicles" | jq -r '[.[] | select(.type == "Motorbike_01_Red" and (.x - 7530 | fabs) < 5)][0].id // empty')
-		[ -n "$bike" ] && break
-		sleep 2
+	# Empty when the client never saw the vehicle: the checks below then fail, the script goes on.
+	vline() { { grep -h "DZO-VIEW $1 " "$clog" || true; } | tail -1; }
+	# samepose "x y z" "x y z": within 1 m on the map and 0.1 m in height.
+	samepose() { awk -v a="$1" -v b="$2" 'function off(i, d) { d = p[i] - q[i]; return d < 0 ? -d : d } BEGIN{exit !(split(a, p) == 3 && split(b, q) == 3 && off(1) < 1 && off(2) < 0.1 && off(3) < 1)}'; }
+	# The north-west airfield: open and flat, no tree on top of the player.
+	dzo player tp t1 "$id" --x 4600 --z 10290 | grep -q ok || true
+	sleep 6
+	# A car as well: a motorbike gets a second look of the mod after a move, a car does not.
+	for t in Motorbike_01_Red OffroadHatchback; do
+		s=0
+		dzo vehicle spawn t1 "$t" --x 4600 --z 10312 | grep -q ok || s=1
+		verdict "client view: $t is spawned" $s
+		v=
+		for _ in $(seq 30); do
+			v=$(curl -s -H "Authorization: Bearer $(cat "$work/api.token")" "http://127.0.0.1:$api/api/v1/instances/t1/vehicles" | jq -r --arg t "$t" '[.[] | select(.type == $t and (.x - 4600 | fabs) < 5 and (.z - 10312 | fabs) < 5)][0].id // empty')
+			[ -n "$v" ] && break
+			sleep 2
+		done
+		s=1
+		[ -n "$v" ] && for _ in $(seq 30); do [ -n "$(vline "$t")" ] && { s=0; break; }; sleep 2; done
+		verdict "client view: the client sees the spawned $t ($(vline "$t"))" $s
+		sleep 15 # parked: a vehicle that came to rest sleeps, as the ones of a real server do
+		# 120 m and back. A move of 30 m always reached the client; with dzo-admin 0.13.1 one of 60 m or more did
+		# not, and the client kept the vehicle at the old place for good.
+		for to in 4480 4600; do
+			s=0
+			dzo vehicle move t1 "$v" --x "$to" --z 10312 | grep -q ok || s=1
+			verdict "client view: $t is moved to $to on the server" $s
+			s=1
+			for _ in $(seq 15); do
+				x=$(vline "$t" | sed -n 's/.* x=\([0-9.]*\).*/\1/p')
+				awk -v x="$x" -v to="$to" 'BEGIN{exit !(x > to - 5 && x < to + 5)}' && { s=0; break; }
+				sleep 2
+			done
+			verdict "client view: the client sees the moved $t at $to ($(vline "$t"))" $s
+			sleep 12 # the drop and the settling (SyncUntilRest takes 10 s at most)
+			s=1
+			# Where the client and the server have it now, x y z each: the two places are about equally high, so the
+			# height alone does not tell them apart.
+			seen=$(vline "$t" | sed -n 's/.* x=\([0-9.-]*\) y=\([0-9.-]*\) z=\([0-9.-]*\).*/\1 \2 \3/p')
+			has=$(curl -s -H "Authorization: Bearer $(cat "$work/api.token")" "http://127.0.0.1:$api/api/v1/instances/t1/vehicles" | jq -r --arg id "$v" '.[] | select(.id == $id) | "\(.x) \(.y) \(.z)"')
+			samepose "$seen" "$has" && s=0
+			verdict "client view: $t rests at $to where the server has it, as high as there (client ${seen:-none}, server ${has:-none})" $s
+		done
+		dzo vehicle delete t1 "$v" >/dev/null || true
 	done
-	s=1
-	[ -n "$bike" ] && for _ in $(seq 30); do [ -n "$(vline)" ] && { s=0; break; }; sleep 2; done
-	verdict "client view: the client sees the spawned bike ($(vline))" $s
-	s=0
-	dzo vehicle move t1 "$bike" --x 7560 --z 7500 | grep -q ok || s=1
-	verdict "client view: the bike is moved on the server" $s
-	s=1
-	for _ in $(seq 30); do
-		x=$(vline | sed -n 's/.* x=\([0-9.]*\).*/\1/p')
-		awk -v x="$x" 'BEGIN{exit !(x > 7555 && x < 7565)}' && { s=0; break; }
-		sleep 2
-	done
-	verdict "client view: the client sees the moved bike at the new place ($(vline))" $s
-	s=1
-	y=$(vline | sed -n 's/.* y=\([0-9.-]*\).*/\1/p')
-	g=$(vline | sed -n 's/.* ground=\([0-9.-]*\).*/\1/p')
-	awk -v y="$y" -v g="$g" 'BEGIN{d = y - g; if (d < 0) d = -d; exit !(y != "" && g != "" && d < 2)}' && s=0
-	verdict "client view: the client sees the bike on the ground (y $y, the ground $g)" $s
-	dzo vehicle delete t1 "$bike" >/dev/null || true
+	dzo player tp t1 "$id" --x 7500 --z 7500 | grep -q ok || true
+	sleep 6
 fi
 
 chemlights() { probe | sed -n 's/.*chemlight=\([0-9]*\).*/\1/p'; }
