@@ -257,6 +257,10 @@ looks at the bike again 2 seconds later, because a light bicycle can lie down wh
 bike with a player on it is left alone: the kickstand of a bike with crew is the rider's business. This needs
 dzo-admin 0.13.1.
 
+After a flip or a move the mod tells the players near the vehicle where it is now. It repeats this every half
+second until the vehicle is at rest, for 10 seconds at most. This also works with players inside. Before
+dzo-admin 0.13.2 the players could still see a parked car at its old place.
+
 Known issue: in test runs, a ``Truck_01`` disappeared 10 to 20 seconds after a flip, while a player was near.
 The cause is not known. A flipped vanilla boat did the same until dzo-admin 0.13.1, which puts it on the water.
 
