@@ -1,3 +1,16 @@
+dayz-server-operator (0.16.1-1) trixie; urgency=medium
+
+  * dzo-admin 0.13.2: players see a teleported or flipped vehicle at its new
+    place. Before, a parked vehicle that moved about 60 m or more stayed at
+    the old place for the players near it. This works with players inside
+    the vehicle too. The mod also reports the vehicles with the result of
+    every vehicle command, not only every 60 seconds. The servers need a
+    restart to load the new mod.
+  * Web: an uncovered vehicle leaves the list at once. The panel closes when
+    the uncover went through, and stays open with the error when it failed.
+
+ -- Bernd Zeimetz <bernd@bzed.de>  Sat, 02 Jan 2027 14:10:00 +0100
+
 dayz-server-operator (0.16.0-1) trixie; urgency=medium
 
   * Vehicles keep the clearance of their wheels on flat ground and on a
