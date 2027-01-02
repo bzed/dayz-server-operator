@@ -222,7 +222,7 @@ garage_tests() {
 # an Expansion cover at 7644 7520: DZO-PROBE keys car=... / cover=... in the script log). The garage checks delete only
 # what stands within 25 m of 7600 7502, so both are still there. The vehicle ids come from the API's list.
 keys_tests() {
-	local s car cover newid now now2 out tok
+	local s car cover newid now="" now2="" out tok
 	tok=$(cat "$work/api.token")
 	# kat <type> <x> <covered>: the vehicle list entry of that class within 5 m of x, 7520, as JSON ("" when none).
 	kat() { vjson | jq -c --arg t "$1" --argjson x "$2" --argjson c "$3" '[.[] | select(.type == $t and ((.covered // false) == $c) and ((.x - $x) | fabs) < 5 and ((.z - 7520) | fabs) < 5)][0] // empty'; }
