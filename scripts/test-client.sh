@@ -2130,7 +2130,8 @@ if [ "$bikeview" = 1 ]; then
 	# The client's own script log, the newest one (the glob sorts by name, and the names carry the
 	# date; no pipe: ls | head would die of SIGPIPE under pipefail).
 	for clog in "$sroot/steamapps/compatdata/$capp/pfx/drive_c/users/steamuser/AppData/Local/$cdir/script_"*.log; do :; done
-	vline() { grep -h "DZO-VIEW $1 " "$clog" | tail -1; }
+	# Empty when the client never saw the vehicle: the checks below then fail, the script goes on.
+	vline() { { grep -h "DZO-VIEW $1 " "$clog" || true; } | tail -1; }
 	# The north-west airfield: open and flat, no tree on top of the player.
 	dzo player tp t1 "$id" --x 4600 --z 10290 | grep -q ok || true
 	sleep 6
